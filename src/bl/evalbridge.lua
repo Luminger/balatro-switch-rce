@@ -1,90 +1,119 @@
--- Cross-thread eval bridge: a worker-hosted RPC server asking the MAIN
--- thread's Lua state to run a chunk.
+-- Cross-thread eval: a worker-hosted RPC server asking the MAIN thread's
+-- Lua state to run a chunk.
 --
--- SLOW PATH BY CONSTRUCTION. Read this before using it for anything.
+-- WHAT THIS IS FOR. Main is a shared store and the orchestrator: BL, the
+-- console, the relaunch gate, the save-commit stage records. Work does not
+-- belong there - the race tooling runs in workers, and `eval` targets the
+-- state serving the connection by default. This path exists for the
+-- narrow case of reaching main's STATE.
 --
--- Main is a shared store and the orchestrator: BL, the console, the
--- relaunch gate, the save-commit stage records. It is not, and must not
--- become, a participant in anything time critical. Its loop pumps events,
--- runs update, may paint an entire console frame, and blocks outright for
--- the duration of any native call it makes. A round trip through here has
--- variable and unbounded latency.
+-- IT IS STILL NOT A TIMING PATH, and the reason is main, not the
+-- transport. Main's loop pumps events, runs update, may paint a whole
+-- console frame, and blocks outright for the duration of any native call
+-- it makes. The latency of an answer is whatever main happens to be doing.
+-- The transport underneath is now fast enough to be irrelevant to that.
 --
--- So: cross to main for STATE, never for TIMING. The race tooling runs
--- inside a single worker and synchronises with shared memory and Horizon
--- events, not with channels and not through this module. If you find
--- yourself wanting this on a timing path, the work is in the wrong thread.
+-- TRANSPORT: two bl.xthread rings in shared memory, not love.thread
+-- channels. A channel copies the payload, takes a lock and leaves the
+-- wakeup to the scheduler; the rings move no bytes between threads at all
+-- and cost a single ordering operation per batch. The rings also carry
+-- large messages without special handling, which matters because an eval
+-- chunk can be tens of kilobytes.
 --
--- The deferred-reply design exists precisely because main is unreliable:
--- a parked request must never stall the server that is still answering
--- everyone else. A timeout here is not a failure of this module - it is
--- the observation that main is not answering, which is what an operator
--- needs to know.
---
--- Transport is love.thread channels, but nothing here requires love: the
--- channel objects are injected, so the whole protocol is exercised
--- offline against plain tables.
+-- The deferred-reply design survives because main is unreliable: a parked
+-- request must never stall the server that is still answering everyone
+-- else. A timeout here is the "main is wedged" observation, not a bug.
+local json = require("bl.json")
+
 local M = {}
 
-M.REQUEST_CHANNEL = "bl_eval_request"
-M.RESULT_CHANNEL = "bl_eval_result"
 M.DEFAULT_TIMEOUT = 15
+-- A request ring sized for a chunk at the RPC request cap plus framing,
+-- and a reply ring sized for results that are allowed to be larger.
+M.REQUEST_CAPACITY = 128 * 1024
+M.REPLY_CAPACITY = 256 * 1024
 
--- Result codes travelling back over the channel. Strings, not numbers:
--- they appear in logs and in operator-facing errors.
+-- Status words travelling over the ring. Strings, not numbers: they end up
+-- in logs and in operator-facing errors.
 M.OK, M.ERROR = "ok", "error"
+
+-- Error codes this module originates.
+M.E_UNREACHABLE = 105 -- main cannot be reached at all
+M.E_TIMEOUT = 106     -- main did not answer in time
 
 -- ----------------------------------------------------------- worker side
 
 -- Build the forwarder an RPC server uses for target="main" evals.
 --
--- deps.request / deps.result : channel objects (push/pop/peek)
--- deps.clock                 : monotonic seconds
--- deps.timeout               : seconds before declaring main unresponsive
+-- deps.requests : an xthread producer towards main
+-- deps.replies  : an xthread consumer from main
+-- deps.clock    : monotonic seconds
+-- deps.timeout  : seconds before declaring main unresponsive
 --
 -- Returns a function(params) -> poll | nil, why. The poll returns nil
 -- while the request is outstanding and a JSON-RPC result table when it
 -- settles, which is the contract bl.rpc's deferred replies expect.
 function M.forwarder(deps)
     assert(type(deps) == "table", "evalbridge.forwarder needs a deps table")
-    local request = assert(deps.request, "no request channel")
-    local result = assert(deps.result, "no result channel")
+    local requests = assert(deps.requests, "no request ring")
+    local replies = assert(deps.replies, "no reply ring")
     local clock = assert(deps.clock, "no clock")
-    local timeout = deps.timeout or M.DEFAULT_TIMEOUT
+    local default_timeout = deps.timeout or M.DEFAULT_TIMEOUT
     local seq = 0
-    -- Results for requests this worker has already given up on. Main may
-    -- answer a timed-out request much later; that answer must be dropped,
-    -- never handed to whichever request happens to be waiting next.
+    -- Replies that arrived for a request other than the one currently
+    -- polling. Several clients can have an eval parked at once and main
+    -- answers in whatever order it finishes, so a reply is ROUTED by id
+    -- rather than handed to whoever happens to poll next - which would
+    -- return one client's result to another.
+    local inbox = {}
+    -- Requests nobody is waiting for any more. Main may answer a timed-out
+    -- request much later; that answer is dropped rather than accumulating
+    -- in the inbox forever.
     local abandoned = {}
+
+    -- Drain whatever main has sent, filing each reply under its id.
+    local function drain()
+        for _ = 1, 32 do
+            local message = replies:poll()
+            if not message then break end
+            local value = json.decode(message)
+            if type(value) == "table" and value.id then
+                if abandoned[value.id] then abandoned[value.id] = nil
+                else inbox[value.id] = value end
+            end
+        end
+    end
 
     return function(params)
         seq = seq + 1
         local id = seq
-        local deadline = clock() + (params.timeout or timeout)
-        local ok, why = pcall(function()
-            request:push({id = id, chunk = params.chunk,
-                          quota = params.quota})
-        end)
-        if not ok then return nil, "request channel: " .. tostring(why) end
+        local timeout = params.timeout or default_timeout
+        local deadline = clock() + timeout
+        local payload, err = json.encode({id = id, chunk = params.chunk,
+                                          quota = params.quota})
+        if not payload then return nil, "cannot encode request: " .. tostring(err) end
+        local ok, why = requests:send(payload)
+        if not ok then
+            -- A full ring means main is not draining: that is the same
+            -- condition as a timeout, reported immediately instead of
+            -- after the wait.
+            return nil, "request ring: " .. tostring(why)
+        end
 
         local settled = nil
         return function()
             if settled then return settled end
-            while true do
-                local okp, message = pcall(function() return result:pop() end)
-                if not okp or message == nil then break end
-                if type(message) == "table" and message.id == id then
-                    settled = M.decode(message)
-                    return settled
-                end
-                -- A late answer to a request nobody is waiting for.
-                if type(message) == "table" then abandoned[message.id] = true end
+            drain()
+            local mine = inbox[id]
+            if mine then
+                inbox[id] = nil
+                settled = M.decode(mine)
+                return settled
             end
             if clock() >= deadline then
                 abandoned[id] = true
-                settled = {error = {code = 106, message =
-                    ("the main thread did not answer within %gs"):format(
-                        params.timeout or timeout),
+                settled = {error = {code = M.E_TIMEOUT, message =
+                    ("the main thread did not answer within %gs"):format(timeout),
                     data = {target = "main", eval_id = id}}}
                 return settled
             end
@@ -93,14 +122,14 @@ function M.forwarder(deps)
     end
 end
 
--- Turn a channel message into a JSON-RPC result table.
+-- Turn a reply into a JSON-RPC result table.
 function M.decode(message)
     if type(message) ~= "table" then
-        return {error = {code = 106, message = "malformed eval reply"}}
+        return {error = {code = M.E_TIMEOUT, message = "malformed eval reply"}}
     end
     if message.status == M.OK then
         -- Exactly the shape a local eval produces, so a forwarded chunk is
-        -- indistinguishable from a local one on the wire. (Note the server
+        -- indistinguishable from a local one on the wire. (The server
         -- drops print() output on SUCCESS for local evals too - it only
         -- survives in the error payload. Matching that here is deliberate:
         -- the bridge must not invent a second result shape.)
@@ -115,34 +144,47 @@ end
 
 -- Drain pending eval requests and answer them. Call once per main-thread
 -- tick with a bounded budget: this runs on the thread that also draws, so
--- it must never loop until the channel is empty.
+-- it must never loop until the ring is empty.
 --
 -- run(chunk, quota) -> ok, value, output  (the caller supplies the
 -- evaluator so this module stays free of policy)
 function M.serve(deps, run, budget)
-    local request = assert(deps.request, "no request channel")
-    local result = assert(deps.result, "no result channel")
+    local requests = assert(deps.requests, "no request ring")
+    local replies = assert(deps.replies, "no reply ring")
     local served = 0
     budget = budget or 1
     while served < budget do
-        local okp, message = pcall(function() return request:pop() end)
-        if not okp or message == nil then break end
-        served = served + 1
-        if type(message) == "table" and message.id then
-            local ok, value, output = run(message.chunk, message.quota)
+        local message = requests:poll()
+        if not message then break end
+        local value = json.decode(message)
+        if type(value) == "table" and value.id then
+            served = served + 1
+            local ok, result, output = run(value.chunk, value.quota)
             local reply
             if ok then
-                reply = {id = message.id, status = M.OK,
-                         result = value, output = output}
+                reply = {id = value.id, status = M.OK,
+                         result = result, output = output}
             else
-                reply = {id = message.id, status = M.ERROR,
-                         code = (type(value) == "table" and value.code) or 101,
-                         message = (type(value) == "table" and value.message)
-                                   or tostring(value),
-                         data = type(value) == "table" and value.data or nil}
+                reply = {id = value.id, status = M.ERROR,
+                         code = (type(result) == "table" and result.code) or 101,
+                         message = (type(result) == "table" and result.message)
+                                   or tostring(result),
+                         data = type(result) == "table" and result.data or nil}
             end
-            pcall(function() result:push(reply) end)
+            local encoded, err = json.encode(reply)
+            if not encoded then
+                encoded = json.encode({id = value.id, status = M.ERROR,
+                    code = 104, message = "reply is not encodable: " .. tostring(err)})
+            end
+            -- Staged, not sent: the whole batch is published by the commit
+            -- below, so answering several requests in one tick costs one
+            -- ordering operation rather than one each.
+            replies:stage(encoded)
         end
+    end
+    if served > 0 then
+        replies:commit()
+        requests:release()
     end
     return served
 end

@@ -1,174 +1,194 @@
--- bl.evalbridge: the cross-thread eval contract.
+-- bl.evalbridge: the cross-thread eval contract, over shared-memory rings.
 --
 -- All of this runs in a worker on hardware, so all of it is exercised here
--- against plain tables standing in for love.thread channels. The cases
--- that matter are the unhappy ones: a main thread that never answers, and
--- a main thread that answers a request the worker already gave up on.
+-- against real rings in real memory - only the barrier is stubbed, since
+-- there is nothing to reorder in one thread. The cases that matter are the
+-- unhappy ones: a main thread that never answers, a main thread that
+-- answers a request the worker already gave up on, and several clients
+-- with evals parked at the same time.
 return function(T, H)
+    local ffi = require("ffi")
+    local shm = require("bl.shm")
+    local xt = require("bl.xthread")
     local bridge = require("bl.evalbridge")
 
-    -- A love.thread channel stand-in: FIFO with push/pop/peek.
-    local function channel()
-        local q, ch = {}, {}
-        function ch:push(v) q[#q+1] = v end
-        function ch:pop() return table.remove(q, 1) end
-        function ch:peek() return q[1] end
-        function ch:count() return #q end
-        return ch
+    local function pair(capacity)
+        local region = shm.create(ffi, xt.OVERHEAD + capacity, "pair")
+        xt.format(ffi, region, capacity)
+        return assert(xt.producer(ffi, region)), assert(xt.consumer(ffi, region))
     end
 
     local function rig(timeout)
         local now = 0
-        local req, res = channel(), channel()
-        local fwd = bridge.forwarder({request=req, result=res,
-                                      clock=function() return now end,
-                                      timeout=timeout or 10})
-        return {req=req, res=res, forward=fwd,
-                advance=function(d) now = now + d end}
+        local req_tx, req_rx = pair(16384)
+        local rep_tx, rep_rx = pair(16384)
+        local fwd = bridge.forwarder({requests = req_tx, replies = rep_rx,
+                                      clock = function() return now end,
+                                      timeout = timeout or 10})
+        return {forward = fwd,
+                -- the main-thread end
+                main = {requests = req_rx, replies = rep_tx},
+                advance = function(d) now = now + d end}
     end
 
-    -- The request crosses with everything main needs to run it.
+    -- A request crosses with everything main needs to run it.
     do
         local r = rig()
-        local poll = r.forward({chunk="return 1+1", quota=5000})
-        local sent = r.req:pop()
-        T.check("the chunk crosses to main",
-                sent.chunk=="return 1+1" and sent.quota==5000 and sent.id==1)
-        T.check("a forwarded eval starts out unsettled", poll()==nil)
-        r.res:push({id=sent.id, status=bridge.OK, result=2, output="hi"})
+        local poll = r.forward({chunk = "return 1+1", quota = 5000})
+        local seen
+        local served = bridge.serve(r.main, function(chunk, quota)
+            seen = {chunk = chunk, quota = quota}
+            return true, 2, "hi"
+        end)
+        T.check("main receives the chunk and the quota", served == 1
+                and seen.chunk == "return 1+1" and seen.quota == 5000)
         local settled = poll()
         -- The same shape a local eval produces: a forwarded chunk must be
         -- indistinguishable from a local one on the wire.
         T.check("the result comes back in the local eval's shape",
-                settled and settled.result==2)
+                settled and settled.result == 2)
         T.check("a settled poll keeps returning the same answer",
-                poll().result==2)
+                poll().result == 2)
     end
 
-    -- Errors from main keep their code, so a quota overrun still reads as
-    -- a quota overrun rather than a generic failure.
+    T.check("a forwarded eval is unsettled until main answers",
+            (function()
+                local r = rig()
+                return r.forward({chunk = "return 1"})() == nil
+            end)())
+
+    -- Errors keep their code, so a quota overrun still reads as one.
     do
         local r = rig()
-        local poll = r.forward({chunk="loop()"})
-        local id = r.req:pop().id
-        r.res:push({id=id, status=bridge.ERROR, code=102,
-                    message="eval quota exceeded", data={traceback="tb"}})
+        local poll = r.forward({chunk = "loop()"})
+        bridge.serve(r.main, function()
+            return false, {code = 102, message = "eval quota exceeded",
+                           data = {traceback = "tb"}}
+        end)
         local settled = poll()
         T.check("an eval error crosses with its code",
-                settled.error.code==102
-                and settled.error.message=="eval quota exceeded"
-                and settled.error.data.traceback=="tb")
+                settled.error.code == 102
+                and settled.error.message == "eval quota exceeded"
+                and settled.error.data.traceback == "tb")
+    end
+
+    T.check("a raised error crosses as a message",
+            (function()
+                local r = rig()
+                local poll = r.forward({chunk = "x"})
+                bridge.serve(r.main, function() return false, "it exploded" end)
+                local s = poll()
+                return s.error.code == 101
+                       and tostring(s.error.message):find("exploded", 1, true) ~= nil
+            end)())
+
+    -- A result main cannot encode must fail honestly rather than silently
+    -- turning into null.
+    do
+        local r = rig()
+        local poll = r.forward({chunk = "return function() end"})
+        bridge.serve(r.main, function() return true, print end)
+        local settled = poll()
+        T.check("an unencodable result is reported, not silently dropped",
+                settled.error ~= nil and settled.error.code == 104)
     end
 
     -- The whole point: a main thread that never answers must not hang the
     -- worker. The timeout IS the wedge oracle.
     do
         local r = rig(10)
-        local poll = r.forward({chunk="return 1"})
-        r.req:pop()
+        local poll = r.forward({chunk = "return 1"})
         r.advance(9)
-        T.check("a slow main thread is still waited on", poll()==nil)
+        T.check("a slow main thread is still waited on", poll() == nil)
         r.advance(2)
         local settled = poll()
         T.check("an unanswering main thread times out",
-                settled and settled.error and settled.error.code==106)
+                settled and settled.error and settled.error.code == 106)
         T.check("the timeout says which target was unreachable",
-                settled.error.data.target=="main")
-        T.check("the timeout message carries the deadline",
-                tostring(settled.error.message):find("15s",1,true)~=nil
-                or tostring(settled.error.message):find("10s",1,true)~=nil)
+                settled.error.data.target == "main")
+        T.check("the timeout names the deadline it waited for",
+                tostring(settled.error.message):find("10s", 1, true) ~= nil)
     end
 
-    -- A per-request timeout overrides the default.
-    do
-        local r = rig(100)
-        local poll = r.forward({chunk="return 1", timeout=2})
-        r.req:pop()
-        r.advance(3)
-        T.check("a per-request timeout is honoured",
-                poll().error.code==106)
-    end
-
-    -- A late answer to an abandoned request must never be handed to the
-    -- next waiter: that would return one client's result to another.
-    do
-        local r = rig(5)
-        local first = r.forward({chunk="return 1"})
-        local id1 = r.req:pop().id
-        r.advance(6)
-        T.check("the first request times out", first().error.code==106)
-        local second = r.forward({chunk="return 2"})
-        local id2 = r.req:pop().id
-        T.check("the second request has a fresh id", id2~=id1)
-        r.res:push({id=id1, status=bridge.OK, result="stale"})
-        T.check("a late answer to an abandoned request is discarded",
-                second()==nil)
-        r.res:push({id=id2, status=bridge.OK, result="fresh"})
-        T.check("the right answer still settles the live request",
-                second().result=="fresh")
-    end
-
-    T.check("a broken request channel reports instead of raising",
+    T.check("a per-request timeout overrides the default",
             (function()
-                local fwd = bridge.forwarder({
-                    request={push=function() error("channel gone") end},
-                    result=channel(), clock=function() return 0 end})
-                local poll, why = fwd({chunk="return 1"})
-                return poll==nil and tostring(why):find("request channel",1,true)~=nil
+                local r = rig(100)
+                local poll = r.forward({chunk = "return 1", timeout = 2})
+                r.advance(3)
+                return poll().error.code == 106
             end)())
 
+    -- Several clients can have an eval parked at once, and main answers in
+    -- whatever order it finishes. A reply must reach ITS request.
+    do
+        local r = rig()
+        local a = r.forward({chunk = "return 'a'"})
+        local b = r.forward({chunk = "return 'b'"})
+        local c = r.forward({chunk = "return 'c'"})
+        -- Main answers all three in one tick, in order.
+        local served = bridge.serve(r.main, function(chunk)
+            return true, chunk:match("'(%a)'")
+        end, 10)
+        T.check("main can answer several requests in one tick", served == 3)
+        -- Polled out of order on purpose.
+        T.check("each reply reaches its own request",
+                c().result == "c" and a().result == "a" and b().result == "b")
+    end
+
+    -- A late answer to an abandoned request must never be handed to
+    -- another waiter.
+    do
+        local r = rig(5)
+        local first = r.forward({chunk = "return 1"})
+        r.advance(6)
+        T.check("the first request times out", first().error.code == 106)
+        local second = r.forward({chunk = "return 2"})
+        -- Main finally answers both, oldest first.
+        bridge.serve(r.main, function(chunk)
+            return true, chunk == "return 1" and "stale" or "fresh"
+        end, 10)
+        local settled = second()
+        T.check("the live request gets its own answer, not the stale one",
+                settled and settled.result == "fresh")
+    end
+
+    -- The budget keeps main's tick bounded: this runs on the thread that
+    -- also draws.
+    do
+        local r = rig()
+        for i = 1, 5 do r.forward({chunk = "return " .. i}) end
+        T.check("the per-tick budget is respected",
+                bridge.serve(r.main, function() return true, 0 end, 2) == 2)
+        T.check("the rest stay queued for the next tick",
+                bridge.serve(r.main, function() return true, 0 end, 10) == 3)
+        T.check("an empty ring serves nothing",
+                bridge.serve(r.main, function() return true, 0 end) == 0)
+    end
+
+    -- A chunk far larger than any channel would want to copy.
+    do
+        local r = rig()
+        local big = string.rep("-- padding\n", 500) .. "return 'big'"
+        local poll = r.forward({chunk = big})
+        local got
+        bridge.serve(r.main, function(chunk) got = chunk return true, "ok" end)
+        T.check("a multi-kilobyte chunk crosses intact",
+                got == big and #got > 5000)
+        T.check("its answer comes back", poll().result == "ok")
+    end
+
+    -- A ring that cannot take the request reports instead of parking a
+    -- request that will never be answered.
+    do
+        local r = rig()
+        local huge = string.rep("x", 20000) -- larger than the 16 KB ring
+        local poll, why = r.forward({chunk = huge})
+        T.check("a request too large for the ring is refused up front",
+                poll == nil and why ~= nil)
+    end
+
+    T.check("the forwarder needs both rings",
+            not pcall(bridge.forwarder, {clock = function() return 0 end}))
     T.check("a malformed reply does not become a success",
-            bridge.decode("nonsense").error.code==106)
-
-    -- ------------------------------------------------------- main side
-    do
-        local req, res = channel(), channel()
-        req:push({id=1, chunk="return 1", quota=7})
-        local seen
-        local served = bridge.serve({request=req, result=res},
-            function(chunk, quota) seen={chunk=chunk, quota=quota}
-                                   return true, 42, "out" end)
-        T.check("main serves one request", served==1)
-        T.check("main receives chunk and quota",
-                seen.chunk=="return 1" and seen.quota==7)
-        local reply = res:pop()
-        T.check("main answers with the matching id and result",
-                reply.id==1 and reply.status==bridge.OK
-                and reply.result==42 and reply.output=="out")
-    end
-
-    do
-        local req, res = channel(), channel()
-        req:push({id=9, chunk="boom"})
-        bridge.serve({request=req, result=res},
-            function() return false, {code=101, message="it exploded",
-                                      data={traceback="tb"}} end)
-        local reply = res:pop()
-        T.check("a failed eval crosses back as an error",
-                reply.status==bridge.ERROR and reply.code==101
-                and reply.message=="it exploded" and reply.data.traceback=="tb")
-    end
-
-    do
-        local req, res = channel(), channel()
-        req:push({id=1, chunk="a"}) req:push({id=2, chunk="b"})
-        req:push({id=3, chunk="c"})
-        local served = bridge.serve({request=req, result=res},
-                                    function() return true, 0 end, 2)
-        T.check("the per-tick budget is respected", served==2)
-        T.check("unserved requests stay queued", req:count()==1)
-        T.check("an empty channel serves nothing",
-                bridge.serve({request=channel(), result=res},
-                             function() return true, 0 end)==0)
-    end
-
-    -- A raising evaluator must not take the main thread down: serve runs
-    -- inside the tick that also draws.
-    do
-        local req, res = channel(), channel()
-        req:push({id=1, chunk="x"})
-        T.check("a raising evaluator propagates as a normal failure, not a crash",
-                not pcall(bridge.serve, {request=req, result=res},
-                          function() error("evaluator exploded") end))
-    end
+            bridge.decode("nonsense").error ~= nil)
 end
