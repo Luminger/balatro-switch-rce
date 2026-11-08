@@ -175,6 +175,12 @@ A separately released **native Switch 2 Balatro** binary is a different
 image and cannot inherit these Switch 1 gadget offsets; the resolver fails
 closed on it.
 
+## RPC protocol
+
+The RPC server speaks JSON-RPC 2.0 with a `JSONRPC/1` connection opener:
+see `docs/rpc-protocol.md` for the wire format, methods, error codes and
+the client library (`bl_rpc.py` / `rpc.py`).
+
 ## Live use
 
 The status bar shows the address of each service, for example

@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""JSON-RPC 2.0 client for the Balatro launcher RPC.
+
+Wire: the connection opens with "JSONRPC/1\n", then 4-byte LE length
++ one JSON-RPC 2.0 message per frame, persistent connection.
+
+Library:
+    from bl_rpc import BlRpcClient, RpcError, RpcTransportError
+    with BlRpcClient("192.168.131.152") as c:
+        print(c.eval("return 41+1"))          # -> 42
+        c.load("fs.svc", open("svc.lua").read())
+
+The client owns the marshalling (params in, typed results out) and the
+error taxonomy (spec codes -32700..-32603 plus app codes 100..104). It
+NEVER retransmits: a call that loses its transport raises RpcTransportError
+carrying the unresolved request; settle() resolves its outcome afterwards
+through the server journal, by request digest.
+
+CLI:
+    bl_rpc.py <host> [-p port] ping
+    bl_rpc.py <host> [-p port] eval '<lua chunk>'
+    bl_rpc.py <host> [-p port] eval-quota <quota> '<lua chunk>'
+    bl_rpc.py <host> [-p port] load <module-name> <file>
+    bl_rpc.py <host> [-p port] journal [after-seq]
+    bl_rpc.py <host> [-p port] call <method> '<json params>'
+"""
+from __future__ import annotations
+
+import argparse
+import json as _json
+import socket
+import sys
+from dataclasses import dataclass, field
+from typing import Any
+
+DEFAULT_PORT = 9026
+OPENER = b"JSONRPC/1\n"
+
+APP_ERROR_NAMES = {
+    100: "compile error",
+    101: "runtime error",
+    102: "eval quota exceeded",
+    103: "request too large",
+    104: "unserializable result",
+}
+
+
+def fnv32a(data: bytes) -> str:
+    """FNV-1a over the first 4096 bytes, low byte xor only.
+
+    Byte-for-byte parity with the server's journal digest. Two Lua-isms
+    are replicated exactly: only the hash's LOW byte is xored with each
+    input byte (Lua 5.1 has no bitops), and the FNV multiply is done in
+    DOUBLE arithmetic - Lua numbers are doubles, and h*16777619 exceeds
+    2^53, so exact integer math would diverge from the server.
+    """
+    h = 2166136261
+    for b in data[:4096]:
+        low = h & 0xFF
+        x = low ^ b                     # single-byte xor == the Lua xor8
+        h = (x | (h & 0xFFFFFF00))
+        h = int(float(h) * 16777619.0 % 4294967296.0)
+    return f"{h >> 16:04x}{h & 0xFFFF:04x}"
+
+
+def frame(payload: bytes) -> bytes:
+    return len(payload).to_bytes(4, "little") + payload
+
+
+@dataclass
+class PendingRequest:
+    """An unresolved call: the transport died before the reply arrived."""
+    id: int
+    method: str
+    params: dict | None
+    digest: str
+
+
+class RpcError(Exception):
+    """A JSON-RPC error response. code/message/data per the spec."""
+
+    def __init__(self, code: int, message: str, data: Any = None):
+        self.code = code
+        self.message = message
+        self.data = data
+        name = APP_ERROR_NAMES.get(code)
+        label = f"rpc error {code}" + (f" ({name})" if name else "")
+        super().__init__(f"{label}: {message}"
+                         + (f" :: {data!r}" if data is not None else ""))
+
+
+class RpcTransportError(Exception):
+    """Connection-level failure. The request was NOT confirmed delivered.
+
+    Never re-send: use settle() to learn the outcome of .request through
+    the server journal instead.
+    """
+
+    def __init__(self, message: str, request: PendingRequest | None = None):
+        self.request = request
+        super().__init__(message)
+
+
+@dataclass
+class JournalOutcome:
+    entry: dict
+    resolved: bool = False      # a complete reply is available in .result
+
+    @property
+    def state(self) -> str:
+        return self.entry.get("state", "?")
+
+    @property
+    def result(self) -> Any:
+        """The parsed reply if the journal head captured it whole."""
+        if not self.resolved:
+            return None
+        return self.entry.get("_parsed")
+
+    @property
+    def code(self) -> int:
+        return int(self.entry.get("code", -1))
+
+
+class BlRpcClient:
+    def __init__(self, host: str, port: int = DEFAULT_PORT, timeout: float = 15.0):
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self._sock: socket.socket | None = None
+        self._next_id = 1
+
+    # ------------------------------------------------------------ transport
+    def connect(self) -> None:
+        if self._sock is not None:
+            return
+        try:
+            self._sock = socket.create_connection((self.host, self.port),
+                                                   timeout=self.timeout)
+            self._sock.sendall(OPENER)
+        except OSError as e:
+            self._sock = None
+            raise RpcTransportError(f"connect {self.host}:{self.port}: {e}") from e
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            finally:
+                self._sock = None
+
+    def __enter__(self) -> "BlRpcClient":
+        self.connect()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def _recv_exact(self, n: int) -> bytes:
+        assert self._sock is not None
+        parts = []
+        while n > 0:
+            try:
+                b = self._sock.recv(min(n, 65536))
+            except OSError as e:
+                raise RpcTransportError(f"recv: {e}") from e
+            if not b:
+                raise RpcTransportError("connection closed by peer")
+            parts.append(b)
+            n -= len(b)
+        return b"".join(parts)
+
+    def _read_reply(self) -> dict:
+        length = int.from_bytes(self._recv_exact(4), "little")
+        if length > 8 * 1024 * 1024:
+            raise RpcTransportError(f"implausible reply length {length}")
+        return _json.loads(self._recv_exact(length).decode("utf-8", "replace"))
+
+    # ---------------------------------------------------------------- calls
+    def call(self, method: str, params: dict | None = None,
+             id: int | None = None) -> Any:
+        """One request -> one result. Raises RpcError / RpcTransportError."""
+        self.connect()
+        if id is None:
+            id = self._next_id
+            self._next_id += 1
+        request = {"jsonrpc": "2.0", "id": id, "method": method}
+        if params is not None:
+            request["params"] = params
+        payload = _json.dumps(request, ensure_ascii=False,
+                              separators=(",", ":")).encode()
+        pending = PendingRequest(id=id, method=method, params=params,
+                                 digest=fnv32a(payload))
+        try:
+            self._sock.sendall(frame(payload))
+            reply = self._read_reply()
+        except (RpcTransportError, OSError) as e:
+            self.close()
+            raise RpcTransportError(str(e), pending) from e
+        if reply.get("id") != id:
+            self.close()
+            raise RpcTransportError(
+                f"reply id {reply.get('id')!r} does not match request {id}",
+                pending)
+        if "error" in reply and reply["error"] is not None:
+            err = reply["error"]
+            raise RpcError(err.get("code", -32603),
+                           err.get("message", "unknown error"),
+                           err.get("data"))
+        return reply.get("result")
+
+    def notify(self, method: str, params: dict | None = None) -> None:
+        """A notification: executed server-side, never answered."""
+        self.connect()
+        request = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            request["params"] = params
+        payload = _json.dumps(request, ensure_ascii=False,
+                              separators=(",", ":")).encode()
+        try:
+            self._sock.sendall(frame(payload))
+        except OSError as e:
+            self.close()
+            raise RpcTransportError(str(e)) from e
+
+    # ------------------------------------------------------------- methods
+    def ping(self) -> dict:
+        return self.call("ping")
+
+    def eval(self, chunk: str, quota: int | None = None) -> Any:
+        params: dict[str, Any] = {"chunk": chunk}
+        if quota is not None:
+            params["quota"] = quota
+        return self.call("eval", params)
+
+    def load(self, name: str, source: str) -> dict:
+        return self.call("load", {"name": name, "source": source})
+
+    def journal(self, after_seq: int = 0) -> list[dict]:
+        return self.call("journal", {"after_seq": after_seq})
+
+    def attest(self) -> dict:
+        return self.call("attest")
+
+    # ------------------------------------------------- outcome settlement
+    def settle(self, pending: PendingRequest) -> JournalOutcome:
+        """Resolve a lost request through the journal. Never resends.
+
+        Returns the journal entry for the request's digest: state "done"
+        with a parseable head means the outcome is known (and, if the
+        reply was short enough to fit in the head, fully decoded);
+        "running" means the server is still executing it; an absent
+        entry means it never arrived.
+        """
+        entries = self.journal(0)
+        for entry in entries:
+            if entry.get("digest") == pending.digest:
+                outcome = JournalOutcome(entry)
+                head = entry.get("head")
+                if isinstance(head, str) and head.startswith("{"):
+                    try:
+                        outcome.resolved = True
+                        entry["_parsed"] = _json.loads(head)
+                    except ValueError:
+                        outcome.resolved = False
+                return outcome
+        return JournalOutcome({"state": "absent"})
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("host")
+    ap.add_argument("-p", "--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("-t", "--timeout", type=float, default=15.0)
+    ap.add_argument("command",
+                    choices=["ping", "eval", "eval-quota", "load", "journal",
+                             "call", "attest"])
+    ap.add_argument("args", nargs="*")
+    a = ap.parse_args()
+
+    try:
+        with BlRpcClient(a.host, a.port, a.timeout) as client:
+            if a.command == "ping":
+                print(_json.dumps(client.ping(), indent=2))
+            elif a.command == "eval":
+                print(client.eval(" ".join(a.args)))
+            elif a.command == "eval-quota":
+                if len(a.args) < 2:
+                    ap.error("eval-quota <quota> <lua chunk>")
+                print(client.eval(" ".join(a.args[1:]), quota=int(a.args[0])))
+            elif a.command == "load":
+                if len(a.args) != 2:
+                    ap.error("load <module-name> <file>")
+                name, path = a.args
+                print(_json.dumps(client.load(name, open(path).read()),
+                                  indent=2))
+            elif a.command == "journal":
+                after = int(a.args[0]) if a.args else 0
+                for entry in client.journal(after):
+                    print(_json.dumps(entry, ensure_ascii=False))
+            elif a.command == "attest":
+                print(_json.dumps(client.attest(), indent=2))
+            elif a.command == "call":
+                if len(a.args) < 1:
+                    ap.error("call <method> [json params]")
+                params = _json.loads(a.args[1]) if len(a.args) > 1 else None
+                print(_json.dumps(client.call(a.args[0], params),
+                                  indent=2, ensure_ascii=False))
+    except RpcError as e:
+        print(f"{e}", file=sys.stderr)
+        if e.data is not None:
+            print(_json.dumps(e.data, indent=2, ensure_ascii=False),
+                  file=sys.stderr)
+        return 1
+    except RpcTransportError as e:
+        print(f"transport error (request NOT re-sent): {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

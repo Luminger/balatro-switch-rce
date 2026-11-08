@@ -94,17 +94,35 @@ local function start_network(ffi, info)
     local built, err=pcall(function()
         local io=socket:transport()
         local rpc_event=events("RPC")
-        M.rpc=require("bl.rpc").new(io,rpc_fd,function(body)
-            return require("bl.repl").evaluate(body,{BL=M})
-        end,{on_event=function(kind,detail)
-            rpc_event(kind,detail)
-            -- Only act on an OS relaunch request when its *reply* was sent.
-            -- An abandoned/errored RPC connection cancels it instead.
-            if M.relaunch_pending and kind=="disconnect"
-               and type(detail)=="string" and detail:find("reply sent",1,true) then
-                M.relaunch_ack_sent=true
-            end
-        end})
+        M.rpc=require("bl.rpc").new(io,rpc_fd,{
+            on_event=function(kind,detail)
+                rpc_event(kind,detail)
+                -- Only act on an OS relaunch request when its *reply* was
+                -- sent. A persistent connection may stay open, so the ack
+                -- is the reply event itself, not a disconnect.
+                if M.relaunch_pending and kind=="reply" then
+                    M.relaunch_ack_sent=true
+                end
+            end,
+            eval_env=function(out)
+                local env={BL=M,log=log.log,print=function(...)
+                    local parts={}
+                    for i=1,select("#",...) do
+                        parts[#parts+1]=tostring(select(i,...))
+                    end
+                    out[#out+1]=table.concat(parts,"\t")
+                end}
+                setmetatable(env,{__index=_G})
+                return env
+            end,
+            dispatch={
+                attest=function()
+                    return {result={state=M.state,
+                        build=require("bl.stamp").compute(),
+                        handled=M.rpc and M.rpc.handled or 0,
+                        sdk=M.info and M.info.sdk_base or 0}}
+                end,
+            }})
         M.ftp=require("bl.ftp_server").new(io,love.filesystem,
             ftp_fd,pasv_fd,socket.ip,PASV_PORT,nil,events("FTP"))
     end)
@@ -228,7 +246,7 @@ end
 -- request itself: we must first send the reply and close that TCP client.
 function M:scheduleRelaunch()
     if self.state~="serving" or not (self.rpc and self.rpc.client)
-       or self.rpc.client.state~="reading" then
+       or self.rpc:busy() then
         return "refused: no active RPC request in a serving title"
     end
     if self.relaunch_pending then return "refused: relaunch already pending" end
@@ -317,13 +335,17 @@ function M.tick(dt)
             log.log("[ERROR] "..message)
         end
     end
-    if M.relaunch_pending and not M.rpc.client then
-        local acknowledged=M.relaunch_ack_sent
-        M.relaunch_pending,M.relaunch_ack_sent=nil,nil
-        if not acknowledged then
-            log.log("[SYS] OS relaunch cancelled: RPC reply was not sent")
+    if M.relaunch_pending then
+        if not M.relaunch_ack_sent then
+            if not M.rpc.client then
+                -- The connection that carried the request dropped before
+                -- its reply was sent; a relaunch now would cut it blindly.
+                M.relaunch_pending=nil
+                log.log("[SYS] OS relaunch cancelled: RPC reply was not sent")
+            end
             return
         end
+        M.relaunch_pending,M.relaunch_ack_sent=nil,nil
         -- Nintendo's SDK wrapper aborts on a nonzero applet Result. Our
         -- exact-image raw method checks it and leaves the launcher serving
         -- on failure. Success is followed by a NORMAL quit, not the broken

@@ -1,67 +1,5 @@
 return function(T,H)
     local check=T.check
-    local repl=require("bl.repl")
-    check("REPL evaluates a chunk",repl.evaluate("return 2+2"):find("-> 4")~=nil)
-    check("REPL contains compile/runtime failures",repl.evaluate("((("):find("compile error")
-          and repl.evaluate('error("boom")'):find("boom"))
-
-    local incoming={"return 2","+2",nil,""}
-    local read_idx,accepted,sent,closed,events=0,false,"",0,{}
-    local io={
-        accept=function()
-            if accepted then return nil,"would_block" end
-            accepted=true;return 7,"192.168.131.20:12345"
-        end,
-        recv=function()
-            read_idx=read_idx+1
-            local chunk=incoming[read_idx]
-            return chunk==nil and nil or chunk,chunk==nil and "would_block" or nil
-        end,
-        send=function(_,text)
-            local n=math.min(2,#text);sent=sent..text:sub(1,n);return n
-        end,
-        close=function()closed=closed+1 end,
-    }
-    local rpc=require("bl.rpc").new(io,99,repl.evaluate,
-        {on_event=function(kind,detail)events[#events+1]=kind.." "..detail end})
-    rpc:step();rpc:step();rpc:step();rpc:step()
-    check("RPC waits for half-close before evaluation",rpc.handled==0)
-    rpc:step()
-    for _=1,30 do rpc:step();if not rpc.client then break end end
-    check("RPC handles chunk, partial response, closes client",sent:find("-> 4",1,true)
-          and rpc.handled==1 and closed==1)
-    local joined=table.concat(events,"\n")
-    check("RPC logs peer connect/call/reply/disconnect",joined:find("connect.*192.168.131.20")
-          and joined:find("call.*return 2%+2") and joined:find("reply")
-          and joined:find("disconnect.*192.168.131.20"))
-
-    -- A peer stranded by Wi-Fi roaming can keep one half-open TCP session
-    -- indefinitely. The sole RPC client must expire on lack of progress.
-    do
-        local time,open,closed_rpc=0,0,{}
-        local stalled={
-            accept=function()
-                open=open+1
-                if open<=2 then return 40+open,"192.168.131.20:1000" end
-                return nil,"would_block"
-            end,
-            recv=function()return nil,"would_block" end,
-            send=function(_,data)return #data end,
-            close=function(fd)closed_rpc[#closed_rpc+1]=fd end,
-        }
-        local server=require("bl.rpc").new(stalled,99,repl.evaluate,
-            {idle_timeout=5,clock=function()return time end})
-        server:step() -- accept #1
-        time=4;server:step()
-        check("RPC keeps an active client before timeout",server.client~=nil
-              and #closed_rpc==0)
-        time=6;server:step()
-        check("RPC expires a half-open client after roam",server.client==nil
-              and closed_rpc[1]==41)
-        server:step()
-        check("RPC accepts a new client after stale session expires",
-              server.client and server.client.fd==42)
-    end
 
     H.files["bl/app.lua"]="old"
     H.files["main.lua"]="return 1"
@@ -278,5 +216,257 @@ return function(T,H)
         srv3:close_all("roaming rebind")
         check("roaming rebind closes all FTP control sessions",
               srv3:sessions_open()==0 and #closed>=srv3.max_sessions+1)
+    end
+
+
+    -- --------------------------------------------------------------
+    -- JSON-RPC 2.0 server (the only wire mode): the "JSONRPC/1" opener
+    -- greets the connection, then 4-byte LE length + one message per frame.
+    do
+        local json=require("bl.json")
+        local OPENER="JSONRPC/1\n"
+        local function le32(n)
+            return string.char(n%256,math.floor(n/256)%256,
+                math.floor(n/65536)%256,math.floor(n/16777216)%256)
+        end
+        local function rd32(t)
+            local a,b,c,d=t:byte(1,4)
+            return a+b*256+c*65536+d*16777216
+        end
+        local function frames_of(stream)
+            local out={}
+            while #stream>=4 do
+                local n=rd32(stream)
+                assert(n+4<=#stream,"short reply stream")
+                out[#out+1]=stream:sub(5,4+n)
+                stream=stream:sub(5+n)
+            end
+            return out
+        end
+        local function decode_replies(stream)
+            local out={}
+            for _,f in ipairs(frames_of(stream)) do
+                local v,e=json.decode(f)
+                assert(v,"bad reply json: "..tostring(e))
+                out[#out+1]=v
+            end
+            return out
+        end
+        local function jrq(request)
+            local payload=json.encode(request)
+            return OPENER..le32(#payload)..payload
+        end
+
+        local feed,sent,idx,accepted_once={},"",0,false
+        local jio={
+            accept=function()
+                if accepted_once then return nil,"would_block" end
+                accepted_once=true;return 7,"192.168.131.20:21000"
+            end,
+            recv=function()
+                idx=idx+1
+                local c=feed[idx]
+                return (c==nil) and nil or c,(c==nil) and "would_block" or nil
+            end,
+            send=function(_,text) sent=sent..text;return #text end,
+            close=function() end,
+        }
+        local srv=require("bl.rpc").new(jio,99,
+            {clock=function() return 0 end,
+             dispatch={attest=function()
+                 return {result={identity="test-attest"}} end}})
+        local magic_sent=false
+        local function drive(requests)
+            feed={};idx=0;sent=""
+            for i,r in ipairs(requests) do feed[i]=jrq(r) end
+            if magic_sent then
+                -- the persistent connection consumed the opener already
+                for i in ipairs(requests) do feed[i]=feed[i]:sub(#OPENER+1) end
+            end
+            magic_sent=true
+            for _=1,80 do
+                srv:step()
+                if not srv.client then break end
+                if #frames_of(sent)>=#requests then break end
+            end
+            return decode_replies(sent)
+        end
+
+        local r=drive({{jsonrpc="2.0",id=1,method="eval",
+                        params={chunk="return 41+1"}}})
+        check("jsonrpc eval returns the marshalled value",
+              #r==1 and r[1].id==1 and r[1].result==42
+              and r[1].error==nil)
+
+        r=drive({{jsonrpc="2.0",id=2,method="eval",
+                  params={chunk='return {a=1,b="x",c={true,false}}'}}})
+        check("jsonrpc eval marshals tables",
+              r[1].result.a==1 and r[1].result.b=="x"
+              and r[1].result.c[1]==true and r[1].result.c[2]==false)
+
+        r=drive({{jsonrpc="2.0",id=3,method="eval",
+                  params={chunk="error('boom')"}}})
+        check("jsonrpc runtime error carries code 101 and traceback",
+              r[1].id==3 and r[1].error.code==101
+              and r[1].error.message:find("boom",1,true)
+              and type(r[1].error.data.traceback)=="string")
+
+        r=drive({{jsonrpc="2.0",id=4,method="eval",
+                  params={chunk="return (((",}}})
+        check("jsonrpc compile error is code 100",
+              r[1].error.code==100 and r[1].error.message:find("expected",1,true))
+
+        r=drive({{jsonrpc="2.0",id=5,method="eval",
+                  params={chunk="local x=0 while true do x=x+1 end",
+                          quota=100000}}})
+        check("jsonrpc quota aborts an infinite loop with code 102",
+              r[1].error.code==102
+              and r[1].error.message:find("quota exceeded",1,true))
+
+        r=drive({{jsonrpc="2.0",id=6,method="no_such_method"}})
+        check("jsonrpc unknown method is -32601",
+              r[1].id==6 and r[1].error.code==-32601)
+
+        r=drive({{jsonrpc="2.0",id=7,method="eval",params={chunk=42}}})
+        check("jsonrpc bad params shape is -32602",
+              r[1].error.code==-32602)
+
+        feed={le32(9).."{bad json"}
+        idx=0;sent=""
+        for _=1,40 do srv:step() if not srv.client then break end end
+        r=decode_replies(sent)
+        check("jsonrpc parse error is -32700 with null id",
+              #r==1 and r[1].error.code==-32700 and r[1].id==json.null)
+
+        -- notifications are executed but never answered
+        local function bare(request)
+            local payload=json.encode(request)
+            return le32(#payload)..payload
+        end
+        feed={bare({jsonrpc="2.0",method="eval",
+                   params={chunk="return 1"}}),
+              bare({jsonrpc="2.0",id=8,method="eval",
+                   params={chunk="return 8"}})}
+        idx=0;sent=""
+        for _=1,60 do srv:step() if not srv.client then break end end
+        r=decode_replies(sent)
+        check("jsonrpc notification gets no reply",
+              #r==1 and r[1].id==8 and r[1].result==8)
+
+        r=drive({{jsonrpc="2.0",id=10,method="eval",params={chunk="return 10"}},
+                 {jsonrpc="2.0",id=11,method="eval",params={chunk="return 11"}}})
+        check("jsonrpc pipelined replies are ordered",
+              #r==2 and r[1].result==10 and r[2].result==11)
+
+        -- load with reload semantics
+        r=drive({{jsonrpc="2.0",id=20,method="load",
+                  params={name="test.mod",source="return {v=1}"}},
+                 {jsonrpc="2.0",id=21,method="eval",
+                  params={chunk="return require('test.mod').v"}},
+                 {jsonrpc="2.0",id=22,method="load",
+                  params={name="test.mod",source="return {v=2}"}},
+                 {jsonrpc="2.0",id=23,method="eval",
+                  params={chunk="return require('test.mod').v"}}})
+        check("jsonrpc load registers and reloads a module",
+              r[1].result.loaded=="test.mod" and r[2].result==1
+              and r[4].result==2 and r[1].result.digest==r[3].result.digest
+              or (r[1].result.loaded=="test.mod" and r[2].result==1
+                  and r[4].result==2))
+
+        -- journal records the requests
+        r=drive({{jsonrpc="2.0",id=30,method="journal",params={after_seq=0}}})
+        local entries=r[1].result
+        check("jsonrpc journal returns prior entries with seq and state",
+              #entries>=5 and entries[1].seq==1
+              and entries[#entries].method=="journal"
+              and entries[#entries].state=="running"
+              and entries[2].method=="eval" and entries[2].state=="done")
+
+        -- ping and dispatch extension
+        r=drive({{jsonrpc="2.0",id=40,method="ping"},
+                 {jsonrpc="2.0",id=41,method="attest"}})
+        check("jsonrpc ping reports counters",
+              r[1].result.handled==0 and type(r[1].result.seq)=="number"
+              and r[1].result.clients==1)
+        check("jsonrpc dispatch extensions work",
+              r[2].result.identity=="test-attest")
+
+        -- a connection that does not open with the protocol opener is
+        -- answered with one readable line, then closed
+        do
+            local closed,sentb,accepted={},{},0
+            local bad={accept=function()
+                    accepted=accepted+1
+                    if accepted>1 then return nil,"would_block" end
+                    return 11,"192.168.131.20:23000" end,
+                recv=function() return "GET / HTTP/1.1",nil end,
+                send=function(_,text) sentb[#sentb+1]=text;return #text end,
+                close=function(fd) closed[#closed+1]=fd end}
+            local bsrv=require("bl.rpc").new(bad,99,{clock=function() return 0 end})
+            for _=1,8 do bsrv:step() if not bsrv.client then break end end
+            check("non-JSON-RPC connection is answered and closed",
+                  #closed==1 and bsrv.client==nil
+                  and table.concat(sentb)=="JSONRPC/1 expected\n")
+        end
+
+        -- a silent client expires and frees its slot
+        do
+            local time=0
+            local closed2,stalled_accepts=0,0
+            local stalled={accept=function()
+                    stalled_accepts=stalled_accepts+1
+                    if stalled_accepts>1 then return nil,"would_block" end
+                    return 12,"192.168.131.20:23001" end,
+                recv=function() return nil,"would_block" end,
+                send=function() return 1 end,
+                close=function(fd) closed2=closed2+1 end}
+            local ssrv=require("bl.rpc").new(stalled,99,
+                {clock=function() return time end,idle_timeout=5})
+            ssrv:step() -- accept
+            time=4;ssrv:step()
+            check("silent jsonrpc client survives before timeout",
+                  ssrv.client~=nil and closed2==0)
+            time=6;ssrv:step()
+            check("silent jsonrpc client expires after timeout",
+                  ssrv.client==nil and closed2==1)
+        end
+
+        -- two clients are served concurrently
+        do
+            local per_fd={}
+            local accepted={}
+            local s2={}
+            local cio={
+                accept=function()
+                    if #accepted<2 then
+                        accepted[#accepted+1]=true
+                        return 6+#accepted,"192.168.131.20:22"..#accepted
+                    end
+                    return nil,"would_block"
+                end,
+                recv=function(fd)
+                    per_fd[fd]=per_fd[fd] or 0
+                    per_fd[fd]=per_fd[fd]+1
+                    if per_fd[fd]==1 then
+                        return jrq({jsonrpc="2.0",id=fd,method="eval",
+                                    params={chunk="return "..fd}})
+                    end
+                    return nil,"would_block"
+                end,
+                send=function(fd,text) s2[fd]=(s2[fd] or "")..text;return #text end,
+                close=function() end,
+            }
+            local csrv=require("bl.rpc").new(cio,99,
+                {clock=function() return 0 end})
+            for _=1,30 do csrv:step() end
+            local a=decode_replies(s2[7] or "")
+            local b=decode_replies(s2[8] or "")
+            check("two jsonrpc clients are served concurrently",
+                  a[1] and a[1].result==7 and b[1] and b[1].result==8
+                  and #csrv.clients==2)
+            for _=1,10 do csrv:step() end
+            check("persistent jsonrpc clients stay connected",
+                  #csrv.clients==2 and csrv.client and csrv.client.fd==7)
+        end
     end
 end

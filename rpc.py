@@ -1,50 +1,45 @@
 #!/usr/bin/env python3
-"""Client for the launcher's main-thread Lua RPC server.
+"""JSON-RPC CLI for the launcher's RPC server (the JSONRPC/1 protocol).
 
-One Lua chunk per connection, framed by shutdown(SHUT_WR).
+A thin wrapper over bl_rpc.BlRpcClient: the positional request is a Lua
+chunk (or --file a chunk file) evaluated by the server's eval method.
+Everything else - framing, marshalling, the error taxonomy, and the
+never-resend rule - lives in bl_rpc.py.
 
-There is no authentication and no transport security: every connection gets
-arbitrary Lua execution inside the title.
+There is no authentication and no transport security: every connection
+gets arbitrary Lua execution inside the title.
 
 Usage:
   rpc.py <ip> 'return 2+2'
   rpc.py <ip> --file chunk.lua
+  rpc.py <ip> --file chunk.lua --as my.module     (load, not eval)
+  rpc.py <ip> --method ping | journal | attest
 """
 from __future__ import annotations
 
 import argparse
-import socket
+import json
+import pathlib
 import sys
-from pathlib import Path
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from bl_rpc import (BlRpcClient, RpcError, RpcTransportError)
 
 DEFAULT_PORT = 9026
-
-
-def send(host: str, port: int, payload: bytes, timeout: float = 15.0) -> bytes:
-    with socket.create_connection((host, port), timeout=timeout) as s:
-        s.sendall(payload)
-        s.shutdown(socket.SHUT_WR)          # this is the request terminator
-        chunks = []
-        while True:
-            try:
-                b = s.recv(65536)
-            except socket.timeout:
-                break
-            if not b:
-                break
-            chunks.append(b)
-    return b"".join(chunks)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("host")
-    ap.add_argument("request", nargs="*", help="command or Lua chunk")
+    ap.add_argument("request", nargs="*", help="Lua chunk (or method params)")
     ap.add_argument("-p", "--port", type=int, default=DEFAULT_PORT)
-    ap.add_argument("--file", type=Path, help="send this file's contents as the request")
-    ap.add_argument("--restart", "--reset", action="store_true",
-                    help="UNSAFE LÖVE Lua-state restart: refused locally")
+    ap.add_argument("--file", type=pathlib.Path,
+                    help="send this file's contents as the chunk")
+    ap.add_argument("--as", dest="modname",
+                    help="with --file: load as this module instead of evaluating")
+    ap.add_argument("--method", choices=["ping", "journal", "attest"],
+                    help="call a built-in method instead of eval")
     ap.add_argument("--os-relaunch", action="store_true",
                     help="queue HOS cmd12 title relaunch after the RPC reply; user selection required")
     ap.add_argument("--allow-title-exit", action="store_true",
@@ -54,40 +49,59 @@ def main() -> int:
     ap.add_argument("-t", "--timeout", type=float, default=15.0)
     args = ap.parse_args()
 
-    def do(payload: bytes) -> bytes:
-        out = send(args.host, args.port, payload, args.timeout)
-        return out
-
-    if args.restart:
-        ap.error("remote restart is disabled: love.event.quit('restart') has "
-                 "crashed this title. Relaunch it from HOME, or hot-load an "
-                 "isolated module with repl_load.py; no RPC is sent.")
-
     if (args.allow_title_exit or args.allow_user_prompt) and not args.os_relaunch:
         ap.error("--allow-title-exit/--allow-user-prompt require --os-relaunch")
     if args.os_relaunch:
         if not (args.allow_title_exit and args.allow_user_prompt):
             ap.error("--os-relaunch closes the title and requires an on-console "
                      "user selection; add BOTH --allow-title-exit and "
-                     "--allow-user-prompt after arranging recovery. No RPC sent.")
-        if args.request or args.file:
+                     "--allow-user-prompt after arranging recovery. No RPC is sent.")
+        if args.request or args.file or args.method:
             ap.error("--os-relaunch cannot be combined with a Lua request")
-        output=do(b'return BL:scheduleRelaunch()').decode("utf-8", "replace")
-        sys.stdout.write(output)
-        if not output.startswith("-> OS relaunch queued after RPC reply"):
-            return 1
-        sys.stdout.write("Select a user on the Switch; the acknowledgment "
-                         "does not itself prove a new boot.\n")
-        return 0
 
+    chunk = None
     if args.file:
-        payload = args.file.read_bytes()
-    elif args.request:
-        payload = " ".join(args.request).encode()
-    else:
-        payload = sys.stdin.buffer.read()
+        chunk = args.file.read_text()
+    elif args.request and not args.method:
+        chunk = " ".join(args.request)
 
-    sys.stdout.write(do(payload).decode("utf-8", "replace"))
+    try:
+        with BlRpcClient(args.host, args.port, args.timeout) as client:
+            if args.os_relaunch:
+                output = client.eval("return BL:scheduleRelaunch()")
+                print(f"-> {output}")
+                if not str(output).startswith("OS relaunch queued after RPC reply"):
+                    return 1
+                print("Select a user on the Switch; the acknowledgment "
+                      "does not itself prove a new boot.")
+                return 0
+            if args.method == "ping":
+                print(json.dumps(client.ping(), indent=2))
+            elif args.method == "journal":
+                for entry in client.journal():
+                    print(json.dumps(entry, ensure_ascii=False))
+            elif args.method == "attest":
+                print(json.dumps(client.attest(), indent=2))
+            elif args.modname:
+                if chunk is None:
+                    ap.error("--as requires --file")
+                print(json.dumps(client.load(args.modname, chunk), indent=2))
+            else:
+                if chunk is None:
+                    ap.error("provide a Lua chunk, --file, or --method")
+                result = client.eval(chunk)
+                if isinstance(result, str):
+                    sys.stdout.write(result.rstrip("\n") + "\n")
+                else:
+                    print(json.dumps(result, ensure_ascii=False))
+    except RpcError as e:
+        print(f"{e}", file=sys.stderr)
+        if e.data is not None:
+            print(json.dumps(e.data, indent=2, ensure_ascii=False), file=sys.stderr)
+        return 1
+    except RpcTransportError as e:
+        print(f"transport error (request NOT re-sent): {e}", file=sys.stderr)
+        return 2
     return 0
 
 

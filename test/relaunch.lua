@@ -68,7 +68,7 @@ return function(T,H)
     check('second request may be queued after cancellation',
           app:scheduleRelaunch():find('queued',1,true)~=nil)
     app.rpc.client=nil -- after reply sent; exercise the actual event hook
-    app.rpc.on_event('disconnect','peer fd=3 reply sent')
+    app.rpc.on_event('reply','#7 120B ok')
     love.update(1/60)
     check('only acknowledged request reaches native path on later frame',
           requests==1 and quits==1 and app.state=='relaunching')
