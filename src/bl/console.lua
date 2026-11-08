@@ -28,7 +28,7 @@ M.clock = nil
 -- allocation is what drove GC steps into the native-call borrow window.
 local MONO_PATHS = { "bl/assets/mono.ttf", "resources/fonts/m6x11plus.ttf" }
 local mono = { font=nil, size=nil, cellw=0, cache={}, cached=0, max=768,
-               face="none" }
+               face="none", budget=0 }
 
 local C = {
     bg={0.025,0.018,0.044,0.97}, bar={0.11,0.045,0.19,1},
@@ -84,6 +84,14 @@ end
 local function baked(line)
     local hit = mono.cache[line]
     if hit then return hit end
+    -- Every log line is timestamp-unique, so cache misses are the norm.
+    -- Cap NEW text-object construction per frame: a cache reset used to
+    -- rebuild every visible row in one draw (hundreds of Text:add calls),
+    -- which stalled frames for hundreds of ms under rapid logging and made
+    -- lines appear in delayed bursts. Unbudgeted rows fall back to g.print
+    -- for that frame and bake on a later one.
+    if mono.budget <= 0 then return nil end
+    mono.budget = mono.budget - 1
     if mono.cached >= mono.max then mono.cache, mono.cached = {}, 0 end
     local obj = log.try("newText", love.graphics.newText, mono.font)
     if not obj then return nil end
@@ -192,10 +200,17 @@ end
 
 function M.draw(status)
     local g = love.graphics
+    mono.budget = 8 -- per-frame bake allowance (see baked)
     pcall(g.setCanvas)
     pcall(g.setShader)
     pcall(g.origin)
     pcall(g.setBlendMode, "alpha")
+    -- The title sets scissor rectangles for its own UI; a stale scissor
+    -- clips the console to that region ("log only fills half the screen").
+    -- Disable it before drawing so the console always owns the full output.
+    pcall(g.setScissor)
+    pcall(g.setStencilTest)
+    pcall(g.setColorMask)
     local w,h = g.getWidth(),g.getHeight()
     local f = font(h)
     if f then g.setFont(f) end
@@ -213,6 +228,10 @@ function M.draw(status)
     -- right edge. Credits live in the footer instead.
     local brand = "BALATRO // SWITCH RCE"
     local state = tostring(status or "")
+    -- Halted runs embed whole halt chains (300+ chars); a bar that long
+    -- overflows the screen and repaints garbage over the top log rows.
+    -- The full text lives in the log; the bar only needs the headline.
+    if #state > 96 then state = state:sub(1, 93) .. "..." end
     local clock = M.clock and M.clock() or ""
 
     -- Centred in the bar above its 2px accent rule, by the same rule as the

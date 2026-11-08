@@ -9,6 +9,7 @@ local call    = require("bl.call")
 
 local M = {state="first-frame", log=log, console=console, hooks=hooks}
 local REPL_PORT, FTP_PORT, PASV_PORT = 9026, 5000, 5001
+local IP_CHECK_SECONDS = 2
 -- No "LIVE" label: when the services are up, the endpoints themselves say
 -- so. Only pre-serving and failure states need naming.
 local LABEL = {["first-frame"]="BOOTING", identifying="SCANNING",
@@ -92,9 +93,18 @@ local function start_network(ffi, info)
     socket.phase=nil
     local built, err=pcall(function()
         local io=socket:transport()
+        local rpc_event=events("RPC")
         M.rpc=require("bl.rpc").new(io,rpc_fd,function(body)
             return require("bl.repl").evaluate(body,{BL=M})
-        end,{on_event=events("RPC")})
+        end,{on_event=function(kind,detail)
+            rpc_event(kind,detail)
+            -- Only act on an OS relaunch request when its *reply* was sent.
+            -- An abandoned/errored RPC connection cancels it instead.
+            if M.relaunch_pending and kind=="disconnect"
+               and type(detail)=="string" and detail:find("reply sent",1,true) then
+                M.relaunch_ack_sent=true
+            end
+        end})
         M.ftp=require("bl.ftp_server").new(io,love.filesystem,
             ftp_fd,pasv_fd,socket.ip,PASV_PORT,nil,events("FTP"))
     end)
@@ -108,6 +118,7 @@ local function start_network(ffi, info)
         :format(socket.ip or "?",REPL_PORT,socket.ip or "?",FTP_PORT,PASV_PORT))
     M.recovering,M.net_pending_logged,M.last_retry_error,M.io_errors,M.wake_pending=
         false,false,nil,0,false
+    M.next_ip_check=love.timer.getTime()+IP_CHECK_SECONDS
     log.phase("net:serving")
     return true
 end
@@ -142,13 +153,26 @@ local function bring_up()
     end
     M.info=info
     M.call=call.install(love,ffi,love.graphics.present,info)
+    -- LÖVE's window screensaver flag is not Horizon's auto-sleep setting.
+    -- Use the exact-image applet SelfController API, with Result + readback;
+    -- a failure leaves the launcher running, not the title aborted.
+    local bound,awake_or_why,awake_why=pcall(function() return require("bl.awake").new(M) end)
+    if bound and awake_or_why then
+        M.awake=awake_or_why
+        local enabled,why=M.awake:enable()
+        if enabled then log.log("[SYS] applet auto-sleep disabled (read back)")
+        else log.log("[SYS] auto-sleep remains enabled: "..tostring(why)) end
+    else
+        log.log("[SYS] auto-sleep unavailable: "..tostring(bound and awake_why or awake_or_why))
+    end
     return start_network(ffi,info)
 end
 
 local function halt_network(why)
+    M.relaunch_pending,M.relaunch_ack_sent=nil,nil
     log.log("[ERROR] network stopped: "..tostring(why))
     if M.rpc then pcall(M.rpc.close,M.rpc,"server stopped") end
-    if M.ftp then pcall(M.ftp.close,M.ftp,"server stopped") end
+    if M.ftp then pcall(M.ftp.close_all or M.ftp.close,M.ftp,"server stopped") end
     if M.net then
         for _,fd in ipairs({M.rpc_fd,M.ftp_fd,M.pasv_fd}) do
             if fd then pcall(M.net.close,M.net,fd) end
@@ -160,9 +184,10 @@ end
 
 local function reconnect(reason)
     if M.state~="serving" then return end
+    M.relaunch_pending,M.relaunch_ack_sent=nil,nil
     log.log("[NET] rebinding after "..reason)
     if M.rpc then pcall(M.rpc.close,M.rpc,"network resume") end
-    if M.ftp then pcall(M.ftp.close,M.ftp,"network resume") end
+    if M.ftp then pcall(M.ftp.close_all or M.ftp.close,M.ftp,"network resume") end
     if M.net then
         for _,fd in ipairs({M.rpc_fd,M.ftp_fd,M.pasv_fd}) do
             if fd then pcall(M.net.close,M.net,fd) end
@@ -177,8 +202,42 @@ local function reconnect(reason)
 end
 
 local function visibility_event(visible)
-    if not visible then M.was_hidden=true
-    elseif M.was_hidden then M.was_hidden=false;M.wake_pending=true end
+    if not visible then
+        M.was_hidden=true
+        if M.awake then
+            local ok,why=M.awake:disable()
+            if not ok then log.log("[SYS] auto-sleep release: "..tostring(why)) end
+        end
+    elseif M.was_hidden then
+        M.was_hidden=false;M.wake_pending=true
+        if M.awake then
+            local ok,why=M.awake:enable()
+            if not ok then log.log("[SYS] auto-sleep restore: "..tostring(why)) end
+        end
+    end
+end
+
+local function shutdown()
+    if M.awake then
+        local ok,why=M.awake:disable()
+        if not ok then log.log("[SYS] auto-sleep release: "..tostring(why)) end
+    end
+end
+
+-- Called only from the main-thread RPC evaluator. Scheduling is not the
+-- request itself: we must first send the reply and close that TCP client.
+function M:scheduleRelaunch()
+    if self.state~="serving" or not (self.rpc and self.rpc.client)
+       or self.rpc.client.state~="reading" then
+        return "refused: no active RPC request in a serving title"
+    end
+    if self.relaunch_pending then return "refused: relaunch already pending" end
+    if self.ftp and self.ftp:sessions_open()>0 then
+        return "refused: FTP session active"
+    end
+    self.relaunch_pending=true
+    self.relaunch_ack_sent=false
+    return "OS relaunch queued after RPC reply (not LÖVE restart)"
 end
 
 local function attempt(label,fn,...)
@@ -202,8 +261,29 @@ function M.tick(dt)
     M.last_tick,M.last_wall=monotonic,clock_ok and wall or nil
     if M.wake_pending and M.state=="serving" then
         M.wake_pending=false
+        if M.awake then
+            local ok,why=M.awake:on_resume()
+            if ok==nil then log.log("[SYS] auto-sleep wake check: "..tostring(why)) end
+        end
         reconnect("sleep/wake or focus resume")
         return
+    end
+    -- A Wi-Fi roam can change the DHCP address without changing focus, time
+    -- continuity or the listen sockets' poll status. Check NIFM at a bounded
+    -- interval: rebind every listener and drop old sessions on an address
+    -- change or loss, rather than showing an unreachable stale IP forever.
+    if M.state=="serving" and monotonic >= (M.next_ip_check or 0) then
+        M.next_ip_check=monotonic+IP_CHECK_SECONDS
+        local old_ip=M.net.ip
+        local ready,why=M.net:refresh_ip()
+        if not ready then
+            reconnect("NIFM IP unavailable: "..tostring(why))
+            return
+        end
+        if M.net.ip~=old_ip then
+            reconnect("IP changed "..tostring(old_ip).." -> "..tostring(M.net.ip))
+            return
+        end
     end
     if M.state=="first-frame" then
         if M.frame_ready then
@@ -237,6 +317,34 @@ function M.tick(dt)
             log.log("[ERROR] "..message)
         end
     end
+    if M.relaunch_pending and not M.rpc.client then
+        local acknowledged=M.relaunch_ack_sent
+        M.relaunch_pending,M.relaunch_ack_sent=nil,nil
+        if not acknowledged then
+            log.log("[SYS] OS relaunch cancelled: RPC reply was not sent")
+            return
+        end
+        -- Nintendo's SDK wrapper aborts on a nonzero applet Result. Our
+        -- exact-image raw method checks it and leaves the launcher serving
+        -- on failure. Success is followed by a NORMAL quit, not the broken
+        -- love.event.quit('restart') Lua-state teardown.
+        local ok,requested,why=pcall(function()
+            return require("bl.relaunch").request(M)
+        end)
+        if not ok or not requested then
+            log.log("[ERROR] OS relaunch request: "..tostring(ok and why or requested))
+            return
+        end
+        log.log("[SYS] OS accepted title relaunch; exiting normally")
+        if M.ftp then pcall(M.ftp.close_all,M.ftp,"title relaunch") end
+        shutdown()
+        for _,fd in ipairs({M.rpc_fd,M.ftp_fd,M.pasv_fd}) do
+            if fd then pcall(M.net.close,M.net,fd) end
+        end
+        M.rpc,M.ftp=nil,nil
+        M.state="relaunching"
+        love.event.quit()  -- normal process exit; OS owns the queued relaunch
+    end
 end
 
 function M.boot()
@@ -244,7 +352,7 @@ function M.boot()
     rawset(_G,"__BL",M)
     console.clock = M.clock
     hooks.install({update=M.tick,status=status,focus=visibility_event,
-                   visible=visibility_event,
+                   visible=visibility_event,quit=shutdown,
                    frame_drawn=function() M.frame_ready=true end})
     return M
 end

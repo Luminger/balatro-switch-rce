@@ -47,7 +47,9 @@ function M.install(handlers)
             if console.visible then
                 local status_ok, text = pcall(handlers.status or function() return "" end)
                 local ok, err = pcall(console.draw, status_ok and text or "status unavailable")
-                if not ok and not M.console_failed then
+                if ok then
+                    M.console_failed = false  -- re-arm: report every failure
+                elseif not M.console_failed then
                     M.console_failed = true
                     log.log("[ERROR] console draw: " .. tostring(err))
                 end
@@ -76,6 +78,16 @@ function M.install(handlers)
                 if handlers[event] then log.try(event, handlers[event], value) end
                 if real then return real(value, ...) end
             end
+        end
+    end
+
+    wrappers.quit = function(real)
+        return function(...)
+            -- A true love.quit return cancels the quit. Only release the
+            -- applet auto-sleep section if the application really exits.
+            local cancel=real and real(...)
+            if not cancel and handlers.quit then log.try("quit",handlers.quit) end
+            return cancel
         end
     end
 
@@ -143,7 +155,7 @@ function M.install(handlers)
     -- These events can arrive before main.lua assigns any callbacks. Own
     -- them immediately; unlike update/draw there is no app implementation
     -- that we need to wait for.
-    for _,name in ipairs({"focus","visible"}) do
+    for _,name in ipairs({"focus","visible","quit"}) do
         if not M.installed[name] then
             local wrapped=wrappers[name](nil)
             rawset(love_t,name,wrapped)

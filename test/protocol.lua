@@ -35,13 +35,41 @@ return function(T,H)
           and joined:find("call.*return 2%+2") and joined:find("reply")
           and joined:find("disconnect.*192.168.131.20"))
 
+    -- A peer stranded by Wi-Fi roaming can keep one half-open TCP session
+    -- indefinitely. The sole RPC client must expire on lack of progress.
+    do
+        local time,open,closed_rpc=0,0,{}
+        local stalled={
+            accept=function()
+                open=open+1
+                if open<=2 then return 40+open,"192.168.131.20:1000" end
+                return nil,"would_block"
+            end,
+            recv=function()return nil,"would_block" end,
+            send=function(_,data)return #data end,
+            close=function(fd)closed_rpc[#closed_rpc+1]=fd end,
+        }
+        local server=require("bl.rpc").new(stalled,99,repl.evaluate,
+            {idle_timeout=5,clock=function()return time end})
+        server:step() -- accept #1
+        time=4;server:step()
+        check("RPC keeps an active client before timeout",server.client~=nil
+              and #closed_rpc==0)
+        time=6;server:step()
+        check("RPC expires a half-open client after roam",server.client==nil
+              and closed_rpc[1]==41)
+        server:step()
+        check("RPC accepts a new client after stale session expires",
+              server.client and server.client.fd==42)
+    end
+
     H.files["bl/app.lua"]="old"
     H.files["main.lua"]="return 1"
     H.files["bl_log.txt"]="log evidence"
     local fs=love.filesystem
     local getInfo=fs.getInfo
     fs.getInfo=function(p)
-        if p=="bl" or p=="workers" or p=="bl/assets" then
+        if p=="bl" or p=="workers" or p=="bl/assets" or p=="payload" then
             return {type="directory",size=0} end
         return getInfo(p)
     end
@@ -63,6 +91,24 @@ return function(T,H)
     check("FTP still refuses non-asset binaries and game saves",
           ftp:handle("STOR /bl/assets/payload.so")=="550 invalid path"
           and ftp:handle("STOR /save.jkr")=="550 invalid path")
+    -- payload/<pkg>/ carries experiment modules in their own require()
+    -- namespace. It must be writable, must require the package level (so
+    -- payload/ cannot become a second flat module directory), and must not
+    -- open any path outside itself.
+    local _,payloadput=ftp:handle("STOR /payload/ssl/init.lua")
+    check("FTP can write an experiment package module",
+          payloadput and payloadput.complete("return {}")=="226 stored"
+          and H.files["payload/ssl/init.lua"]=="return {}")
+    check("FTP refuses payload paths without a package directory",
+          ftp:handle("STOR /payload/loose.lua")=="550 invalid path"
+          and ftp:handle("STOR /payload/ssl/sub/deep.lua")=="550 invalid path"
+          and ftp:handle("STOR /payload/ssl/blob.bin")=="550 invalid path")
+    check("FTP MKD only creates allowlisted directories",
+          ftp:handle("MKD /payload/ssl"):find('257 "/payload/ssl"',1,true)
+          and ftp:handle("MKD /payload/ssl/nested")=="550 invalid directory"
+          and ftp:handle("MKD /saves")=="550 invalid directory")
+    local _,rootlist=ftp:handle("LIST /")
+    check("FTP root listing advertises payload",rootlist.data:find("payload",1,true)~=nil)
     local _,assetlist=ftp:handle("LIST /bl/assets")
     check("FTP lists the asset directory",assetlist and assetlist.data~=nil)
     local _,list=ftp:handle("LIST /bl")
@@ -176,6 +222,32 @@ return function(T,H)
               (sent[71] or ""):find("return 7",1,true)~=nil)
     end
 
+    -- A stale FTP control session also consumes one of the four slots.
+    -- Even an established data socket must expire if no bytes move.
+    do
+        local now,closed,accepted=0,{},0
+        local io_idle={
+            accept=function(fd)
+                if fd==100 and accepted==0 then
+                    accepted=1;return 81,"192.168.131.20:4000"
+                end
+                return nil,"would_block"
+            end,
+            recv=function()return nil,"would_block" end,
+            send=function(_,data)return #data end,
+            close=function(fd)closed[#closed+1]=fd end,
+        }
+        local server=require("bl.ftp_server").new(io_idle,fs,100,101,
+            "192.168.131.151",5001,function()return now end)
+        server:step();server:step() -- accept and write greeting
+        now=89;server:step()
+        check("FTP keeps a control session before its idle timeout",
+              server:sessions_open()==1)
+        now=91;server:step()
+        check("FTP expires a stale control session",
+              server:sessions_open()==0 and closed[#closed]==81)
+    end
+
     -- A second client must be accepted rather than hang, and the cap must be
     -- enforced with a status instead of a silent queue.
     do
@@ -203,5 +275,8 @@ return function(T,H)
         end
         check("sessions beyond the cap are refused with a status",refused)
         check("refused sessions are closed, not leaked",#closed>0)
+        srv3:close_all("roaming rebind")
+        check("roaming rebind closes all FTP control sessions",
+              srv3:sessions_open()==0 and #closed>=srv3.max_sessions+1)
     end
 end

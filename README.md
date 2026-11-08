@@ -209,3 +209,10 @@ also ships inside every built save archive.
 this project is not affiliated with or endorsed by them. This is a proof
 of concept for consoles you own. The authors take no responsibility for
 what you do with it.
+
+## FS exploit research
+
+The fsp-srv race/exploit research that used to live under `payloads/fs/`
+has moved to its own repository: `balatro-fs-race`. This repository is the
+launcher only: RPC/FTP/native-call bridge, console UI, and the sleep
+helper payloads under `payloads/`.

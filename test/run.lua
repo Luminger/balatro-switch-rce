@@ -13,7 +13,8 @@ function T.check(name, condition, detail)
 end
 
 for _,name in ipairs({"log_console", "resolution", "native_core", "native_ffi",
-                      "socket", "protocol", "app_network"}) do
+                      "socket", "protocol", "app_network", "awake", "relaunch",
+                      "svc_survey"}) do
     print("== "..name)
     H.install();H.reset_modules()
     require("test."..name)(T,H)

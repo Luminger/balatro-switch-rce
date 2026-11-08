@@ -12,9 +12,15 @@ return function(T,H)
     H.files["bl/app.lua"]="return 3"
     resolved()
     local starts,listeners,closes,unhealthy=0,0,0,false
+    local current_ip="192.168.131.151"
     package.loaded["bl.socket"]={new=function()
         starts=starts+1
-        return {ip="192.168.131.151",initialize=function()return true end,
+        return {ip=current_ip,initialize=function(self)return self:refresh_ip() end,
+            refresh_ip=function(self)
+                self.ip=current_ip
+                if not current_ip then return nil,"pending: no IP" end
+                return true
+            end,
             listener=function(_,port)listeners=listeners+1;return port end,
             close=function()closes=closes+1;return 0 end,
             transport=function()return {
@@ -96,6 +102,31 @@ return function(T,H)
     frames(1)
     check("listener error recovery reuses initialized service",
           app.state=="serving" and listeners==12 and starts==1)
+
+    current_ip="192.168.131.152"
+    now=14.6
+    frames(1)
+    check("roamed DHCP address change triggers listener rebind",
+          app.state=="connecting" and closes==12)
+    now=14.8
+    frames(1)
+    check("roamed IP is advertised after rebind",
+          app.state=="serving" and listeners==15
+          and app.net.ip=="192.168.131.152" and starts==1)
+    current_ip=nil
+    now=17
+    frames(1)
+    check("lost Wi-Fi IP closes stale listeners",app.state=="connecting"
+          and app.net.ip==nil and closes==15)
+    now=17.2
+    frames(1)
+    check("reconnect waits without an IP",app.state=="connecting"
+          and listeners==15)
+    current_ip="192.168.131.153"
+    now=17.5
+    frames(1)
+    check("new IP recovers without title relaunch",app.state=="serving"
+          and listeners==18 and app.net.ip=="192.168.131.153" and starts==1)
 
     -- There is exactly one native-call implementation now, so app.lua picks
     -- no dispatch and has no fallback: bl/socket.lua defaults to

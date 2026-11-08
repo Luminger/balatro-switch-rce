@@ -23,11 +23,17 @@ end
 -- Self-update surface: launcher code plus launcher assets, nothing else.
 -- Still an explicit allowlist, so a traversal-sanitised path cannot reach
 -- Balatro's own save files or arbitrary savedata names.
+--
+-- payload/<pkg>/ is for experiment modules that are NOT part of the launcher:
+-- they get their own require() namespace so a research module can never
+-- shadow a bl/ module, and bl.stamp keeps ignoring them, so staging an
+-- experiment does not change the launcher fingerprint.
 local function writable(p)
     return p == "conf.lua" or p == "main.lua" or
            p:match("^bl/[%w_%-]+%.lua$") ~= nil or
            p:match("^workers/[%w_%-]+%.lua$") ~= nil or
-           p:match("^bl/assets/[%w_%-]+%.ttf$") ~= nil
+           p:match("^bl/assets/[%w_%-]+%.ttf$") ~= nil or
+           p:match("^payload/[%w_%-]+/[%w_%-]+%.lua$") ~= nil
 end
 
 local function readable(p)
@@ -35,7 +41,8 @@ local function readable(p)
 end
 
 local function folder(p)
-    return p == "" or p == "bl" or p == "workers" or p == "bl/assets"
+    return p == "" or p == "bl" or p == "workers" or p == "bl/assets" or
+           p == "payload" or p:match("^payload/[%w_%-]+$") ~= nil
 end
 
 function M.new(fs, options)
@@ -59,6 +66,19 @@ function M.new(fs, options)
         if cmd == "NOOP" then return "200 ok" end
         if cmd == "PWD" or cmd == "XPWD" then return ('257 "/%s"'):format(self.cwd) end
         if cmd == "CDUP" then self.cwd = ""; return "250 directory changed" end
+        -- Only allowlisted experiment directories, and only directories:
+        -- MKD cannot create a path that STOR would then refuse to write.
+        if cmd == "MKD" or cmd == "XMKD" then
+            local p = path(self.cwd, arg)
+            if not p or not folder(p) or p == "" then return "550 invalid directory" end
+            local info = fs.getInfo(p)
+            if info then
+                return info.type == "directory" and ('257 "/%s"'):format(p)
+                       or "550 not a directory"
+            end
+            local ok = fs.createDirectory and fs.createDirectory(p)
+            return ok and ('257 "/%s"'):format(p) or "550 create failed"
+        end
         if cmd == "CWD" then
             local p = path(self.cwd, arg)
             if p and folder(p) then self.cwd = p; return "250 directory changed" end
@@ -83,8 +103,8 @@ function M.new(fs, options)
         if cmd == "LIST" or cmd == "NLST" then
             local p = path(self.cwd, arg)
             if not p or not folder(p) then return "550 invalid directory" end
-            local entries = p == "" and { "bl", "workers", "conf.lua", "main.lua",
-                                            "bl_log.txt", "bl_phase.txt" }
+            local entries = p == "" and { "bl", "workers", "payload", "conf.lua",
+                                            "main.lua", "bl_log.txt", "bl_phase.txt" }
                             or fs.getDirectoryItems(p)
             local out = {}
             for _, entry in ipairs(entries or {}) do
@@ -121,6 +141,12 @@ function M.new(fs, options)
                 complete = function(data)
                     if type(data) ~= "string" or #data > MAX_UPLOAD then
                         return "552 upload exceeds limit"
+                    end
+                    -- love.filesystem.write will not create missing parents,
+                    -- and payload/<pkg>/ does not exist on a fresh save.
+                    local dir = p:match("^(.*)/[^/]+$")
+                    if dir and not fs.getInfo(dir) and fs.createDirectory then
+                        fs.createDirectory(dir)
                     end
                     local ok = fs.write(p, data)
                     return ok and "226 stored" or "550 write failed"

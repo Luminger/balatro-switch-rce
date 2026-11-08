@@ -40,8 +40,8 @@ return {
 
             -- Full-ABI pair for bl.ffi_call: sets/saves x0..x7 + d0..d7 + SP,
             -- plus the only clean post-blr d0 spill in this image. Gadgets are
-            -- byte-identical to 1.0.1f; these offsets were located by an
-            -- exact byte search in the 1.0.1o SDK image.
+            -- byte-identical to 1.0.1f; these offsets were located by exact
+            -- byte search in ghidra nintendo:/balatro-1.0.1o/ea901c316f140da5.
             ctx_restore = 0x5e17a4,
             ctx_save = 0x5e1830,
             fp_capture = 0x5ddd08,

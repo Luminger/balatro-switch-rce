@@ -10,6 +10,8 @@ function M.new(io, listener, evaluate, options)
                   max_request=options.max_request or 32768,
                   max_reply=options.max_reply or 65536,
                   chunk=options.chunk or 4096,
+                  idle_timeout=options.idle_timeout or 20,
+                  clock=options.clock or function() return love.timer.getTime() end,
                   on_event=options.on_event, client=nil, handled=0}
     local function emit(kind, detail)
         if self.on_event then pcall(self.on_event,kind,detail) end
@@ -27,12 +29,20 @@ function M.new(io, listener, evaluate, options)
 
     function self:step()
         local st=self.client
+        if st and self.clock()-st.last_progress>self.idle_timeout then
+            -- A half-open TCP client after an AP roam can remain readable as
+            -- would_block indefinitely. One client otherwise monopolises
+            -- the entire RPC service; expire it if no bytes move.
+            self:close("idle timeout")
+            return "timeout"
+        end
         if not st then
             local fd, peer_or_err=self.io.accept(self.listener)
             if not fd then
                 return peer_or_err=="would_block" and "idle" or ("accept: "..tostring(peer_or_err))
             end
-            self.client={fd=fd,peer=peer_or_err,parts={},bytes=0,state="reading"}
+            self.client={fd=fd,peer=peer_or_err,parts={},bytes=0,state="reading",
+                         last_progress=self.clock()}
             emit("connect", ("%s fd=%s"):format(peer_or_err or "peer unknown",tostring(fd)))
             return "accepted"
         end
@@ -40,6 +50,7 @@ function M.new(io, listener, evaluate, options)
         if st.state=="reading" then
             local data,err=self.io.recv(st.fd,self.chunk)
             if data and #data>0 then
+                st.last_progress=self.clock()
                 st.bytes=st.bytes+#data
                 if st.bytes>self.max_request then
                     st.parts,st.reply,st.sent=nil,"request too large\n",0
@@ -63,6 +74,7 @@ function M.new(io, listener, evaluate, options)
                 if type(reply)~="string" then reply="invalid reply\n" end
                 self.handled=self.handled+1
                 st.reply=(#reply<=self.max_reply) and reply or "reply too large\n"
+                st.last_progress=self.clock()
                 emit("reply", ("#%d %dB"):format(self.handled,#st.reply))
                 st.sent=0
                 st.state="writing"
@@ -84,6 +96,7 @@ function M.new(io, listener, evaluate, options)
             return "invalid send count"
         end
         st.sent=st.sent+n
+        st.last_progress=self.clock()
         if st.sent==#st.reply then self:close("reply sent");return "done" end
         return "partial-send"
     end

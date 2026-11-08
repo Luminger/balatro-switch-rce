@@ -16,6 +16,7 @@
 local ftp = require("bl.ftp")
 local M = {}
 local CHUNK, MAX_COMMAND, DATA_WAIT = 4096, 8192, 15
+local CONTROL_IDLE, TRANSFER_IDLE = 90, 30
 local MAX_SESSIONS = 4
 
 -- "192.168.1.5:51000" -> "192.168.1.5". Ports differ between the control
@@ -107,7 +108,8 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
         end
         local st = {fd=fd,peer=peer_or_err,core=ftp.new(fs,{ip=ip,port=passive_port}),
                     input="",out="",plan=nil,data_fd=nil,pasv=false,
-                    closing=false,parts=nil,total=0,data_pos=1}
+                    closing=false,parts=nil,total=0,data_pos=1,
+                    last_progress=clock()}
         self.sessions[#self.sessions+1]=st
         self.client=st
         emit("connect", ("%s fd=%s %d/%d"):format(peer_or_err or "peer unknown",
@@ -119,6 +121,13 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
     -- One session's bounded slice of work.
     local function advance(st)
         self.client = st
+        local timeout=st.plan and TRANSFER_IDLE or CONTROL_IDLE
+        if clock()-st.last_progress>timeout then
+            -- A roamed-away control/data socket need not report HUP promptly.
+            -- Expire it so four stale sessions cannot fill the FTP cap.
+            forget(st,"idle timeout")
+            return "idle-timeout"
+        end
 
         -- Drain one bounded control write per frame. Send the 150 response
         -- before accepting/transferring passive data, as ordinary FTP
@@ -134,6 +143,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
                 forget(st,"bad control send count");return "bad control send count"
             end
             st.out = st.out:sub(n+1)
+            st.last_progress=clock()
             return "control-written"
         end
         if st.closing then forget(st,"QUIT");return "closed" end
@@ -149,6 +159,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
                 local fd, peer_or_err = purge_passive(host_of(st.peer))
                 if not fd then return "waiting-data" end
                 st.data_fd,st.data_peer=fd,peer_or_err
+                st.last_progress=clock()
                 emit("data-connect", ("%s fd=%s"):format(peer_or_err or "peer unknown",tostring(fd)))
                 st.parts,st.total,st.data_pos={},0,1
                 return "data-accepted"
@@ -174,6 +185,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
                     return "data-send-error"
                 end
                 st.data_pos=st.data_pos+n
+                st.last_progress=clock()
                 return "data-writing"
             end
             if st.plan.op=="receive" then
@@ -192,6 +204,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
                         return "oversize"
                     end
                     st.parts[#st.parts+1]=data
+                    st.last_progress=clock()
                     return "data-reading"
                 end
                 local result=st.plan.complete(table.concat(st.parts))
@@ -218,6 +231,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
             end
             if #data==0 then forget(st,"client EOF");return "control-eof" end
             st.input=st.input..data
+            st.last_progress=clock()
             if #st.input>MAX_COMMAND then
                 enqueue(st,"500 command too long")
                 st.input="";st.closing=true
@@ -233,6 +247,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
         emit("command", ("%s %s"):format(st.peer or "peer unknown",preview))
         local reply,plan=st.core:handle(line)
         self.commands=self.commands+1
+        st.last_progress=clock()
         if reply:match("^227 ") then st.pasv=true end
         if reply:match("^227 ") then
             -- Arming a passive transfer: clear anything already queued, so a
