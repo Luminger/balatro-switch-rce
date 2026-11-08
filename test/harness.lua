@@ -24,7 +24,13 @@ function H.install()
     H.drawn, H.printed, H.rects = 0, {}, {}
     _G.love = {
         filesystem = {
-            getInfo = function(n) return H.files[n] and { size = #H.files[n], type = "file" } or nil end,
+            getInfo = function(n)
+                local v = H.files[n]
+                if v == nil then return nil end
+                -- a stored table models a directory (or explicit metadata)
+                if type(v) == "table" then return v end
+                return { size = #v, type = "file" }
+            end,
             read = function(n) return H.files[n] end,
             write = function(n, d) H.files[n] = d; return true end,
             append = function(n, d) H.files[n] = (H.files[n] or "") .. d; return true end,
@@ -34,10 +40,20 @@ function H.install()
             -- only its own directories (the real love.filesystem merges
             -- savedata with the romfs game source).
             getDirectoryItems = function(dir)
-                local out = {}
+                local out, seen = {}, {}
+                local prefix = (dir or "") == "" and "" or (dir .. "/")
                 for path in pairs(H.files) do
                     local d, name = path:match("^(.*)/([^/]+)$")
-                    if (d or "") == (dir or "") then out[#out + 1] = name or path end
+                    if (d or "") == (dir or "") then
+                        out[#out + 1] = name or path
+                    elseif path:sub(1, #prefix) == prefix then
+                        -- a nested key aggregates as a directory entry
+                        local seg = path:sub(#prefix + 1):match("^([^/]+)")
+                        if seg and not seen[seg] then
+                            seen[seg] = true
+                            out[#out + 1] = seg
+                        end
+                    end
                 end
                 table.sort(out)
                 return out

@@ -4,54 +4,131 @@ return function(T,H)
     H.files["bl/app.lua"]="old"
     H.files["main.lua"]="return 1"
     H.files["bl_log.txt"]="log evidence"
+    H.files[".lovegame/x"]="junk"
     local fs=love.filesystem
     local getInfo=fs.getInfo
     fs.getInfo=function(p)
-        if p=="bl" or p=="workers" or p=="bl/assets" or p=="payload" then
+        if p=="" or p=="bl" or p=="workers" or p=="bl/assets" or p=="payload" then
             return {type="directory",size=0} end
         return getInfo(p)
     end
     local ftp=require("bl.ftp").new(fs,{ip="192.168.131.151",port=5001})
     check("FTP advertises PASV",ftp:handle("PASV"):find("192,168,131,151,19,137")~=nil)
-    check("FTP blocks traversal and log overwrite",ftp:handle("STOR /../main.lua")=="550 invalid path"
-          and ftp:handle("STOR /bl_log.txt")=="550 invalid path")
+    check("FTP advertises EPSV",
+          ftp:handle("EPSV")=="229 Entering Extended Passive Mode (|||5001|)")
+    -- No content allowlist anymore: the log and any save path are writable.
+    local _,upload=ftp:handle("STOR /bl_log.txt")
+    check("STOR can overwrite the log",
+          upload and upload.complete("new log")=="226 stored"
+          and H.files["bl_log.txt"]=="new log")
+    local _,anywhere=ftp:handle("STOR /.lovegame/data")
+    check("STOR reaches arbitrary save paths",
+          anywhere and anywhere.complete("x")=="226 stored"
+          and H.files[".lovegame/data"]=="x")
+    check("traversal and NUL stay rejected",
+          ftp:handle("STOR /../bl/app.lua")=="550 invalid path"
+          and ftp:handle("RETR /bl/app\0.lua")=="550 invalid path")
     local r,plan=ftp:handle("RETR bl_log.txt")
-    check("FTP can retrieve persistent log",r:find("150") and plan.data=="log evidence")
-    local _,upload=ftp:handle("STOR /bl/updated.lua")
-    check("FTP can write launcher module",upload.complete("return 42")=="226 stored"
-          and H.files["bl/updated.lua"]=="return 42")
-    -- The console font ships in savedata and must be self-updatable exactly
-    -- like code, without widening the allowlist to arbitrary savedata.
-    local _,fontput=ftp:handle("STOR /bl/assets/mono.ttf")
-    check("FTP can replace the bundled console font",
-          fontput and fontput.complete("\0\1fontbytes")=="226 stored"
-          and H.files["bl/assets/mono.ttf"]=="\0\1fontbytes")
-    check("FTP still refuses non-asset binaries and game saves",
-          ftp:handle("STOR /bl/assets/payload.so")=="550 invalid path"
-          and ftp:handle("STOR /save.jkr")=="550 invalid path")
-    -- payload/<pkg>/ carries experiment modules in their own require()
-    -- namespace. It must be writable, must require the package level (so
-    -- payload/ cannot become a second flat module directory), and must not
-    -- open any path outside itself.
-    local _,payloadput=ftp:handle("STOR /payload/ssl/init.lua")
-    check("FTP can write an experiment package module",
-          payloadput and payloadput.complete("return {}")=="226 stored"
-          and H.files["payload/ssl/init.lua"]=="return {}")
-    check("FTP refuses payload paths without a package directory",
-          ftp:handle("STOR /payload/loose.lua")=="550 invalid path"
-          and ftp:handle("STOR /payload/ssl/sub/deep.lua")=="550 invalid path"
-          and ftp:handle("STOR /payload/ssl/blob.bin")=="550 invalid path")
-    check("FTP MKD only creates allowlisted directories",
-          ftp:handle("MKD /payload/ssl"):find('257 "/payload/ssl"',1,true)
-          and ftp:handle("MKD /payload/ssl/nested")=="550 invalid directory"
-          and ftp:handle("MKD /saves")=="550 invalid directory")
-    local _,rootlist=ftp:handle("LIST /")
-    check("FTP root listing advertises payload",rootlist.data:find("payload",1,true)~=nil)
-    local _,assetlist=ftp:handle("LIST /bl/assets")
-    check("FTP lists the asset directory",assetlist and assetlist.data~=nil)
-    local _,list=ftp:handle("LIST /bl")
-    check("FTP LIST has Unix-style rows",list.data:find("%-rw%-r%-%-r%-%-")
-          and list.data:find("updated.lua"))
+    check("FTP can retrieve any file",r:find("150") and plan.data=="new log")
+    -- DELE anywhere; the harness remove covers it
+    H.files["bl/old_module.lua"]="deprecated"
+    check("DELE removes any file",
+          ftp:handle("DELE /bl/old_module.lua"):find("250 deleted",1,true)
+          and H.files["bl/old_module.lua"]==nil)
+    check("DELE refuses directories and missing files",
+          ftp:handle("DELE /bl")=="550 not a file"
+          and ftp:handle("DELE /bl/ghost.lua")=="550 not found")
+    check("RMD of an absent path is refused",
+          ftp:handle("RMD /save")=="550 not found")
+
+    -- ---------------------------------------------------------- mounts
+    -- A second backend routed under save/account/<uid>, mirroring the
+    -- Switch's save-data taxonomy; the root stays the default backend.
+    H.files["uidA:/profile/settings.meta"]="uidA settings"
+    H.files["uidA:/profile"]="dir-marker"
+    local backend_calls={}
+    local uidafs={
+        getInfo=function(p)
+            backend_calls[#backend_calls+1]="getInfo:"..p
+            if p=="profile" then return {type="directory",size=0} end
+            if p=="profile/settings.meta" then return {type="file",size=13} end
+            local v=H.files["uidA:/"..p]
+            if v==nil then return nil end
+            if type(v)=="table" then return v end
+            return {type="file",size=#v}
+        end,
+        read=function(p) return p=="profile/settings.meta" and "uidA settings" or nil end,
+        write=function(p,d) H.files["uidA:/"..p]=d; return true end,
+        remove=function(p) H.files["uidA:/"..p]=nil; return true end,
+        createDirectory=function(p) H.files["uidA:/"..p]={type="directory"}; return true end,
+        getDirectoryItems=function(p)
+            return p=="" and {"profile"} or {"settings.meta"}
+        end,
+    }
+    local mftp=require("bl.ftp").new(fs,{ip="192.168.131.151",port=5001,
+        mounts={{prefix="save/account/0123abcd",fs=uidafs}}})
+    check("CWD descends the synthetic mount tree",
+          mftp:handle("CWD /save/account/0123abcd")=="250 directory changed"
+          and mftp:handle("PWD")=='257 "/save/account/0123abcd"')
+    local _,mlist=mftp:handle("LIST /save/account/0123abcd")
+    check("mounted LIST routes to the backend",
+          mlist.data:find("profile") and mlist.data:find("drwx"))
+    local _,mlist2=mftp:handle("LIST /save/account/0123abcd/profile")
+    check("mounted subdirectory LIST works",
+          mlist2.data:find("settings.meta") and mlist2.data:find("%-rw"))
+    local _,mretr=mftp:handle("RETR /save/account/0123abcd/profile/settings.meta")
+    check("mounted RETR reads through the backend",mretr.data=="uidA settings")
+    local _,mstor=mftp:handle("STOR /save/account/0123abcd/new.txt")
+    check("mounted STOR writes through the backend",
+          mstor and mstor.complete("hello")=="226 stored"
+          and H.files["uidA:/new.txt"]=="hello")
+    check("mounted DELE removes through the backend",
+          mftp:handle("DELE /save/account/0123abcd/new.txt")
+              :find("250 deleted",1,true)
+          and H.files["uidA:/new.txt"]==nil)
+    check("mount tree cannot be created over or removed",
+          mftp:handle("MKD /save/account")=="550 already exists"
+          and mftp:handle("RMD /save/account")==
+              "550 the mount tree is not a real directory")
+    local _,synthetic=mftp:handle("LIST /save/account")
+    check("synthetic account listing shows mounted uids",
+          synthetic.data:find("0123abcd"))
+    local _,mroot=mftp:handle("LIST /")
+    check("root listing is real and includes the mount tree",
+          mroot.data:find("bl") and mroot.data:find("save")
+          and mroot.data:find("bl_log.txt"))
+    check("RMD refuses the synthetic mount tree",
+          mftp:handle("RMD /save")=="550 the mount tree is not a real directory")
+    check("mounted SIZE reports backend metadata",
+          mftp:handle("SIZE /save/account/0123abcd/profile/settings.meta")=="213 13")
+    check("root paths still reach the default backend",
+          mftp:handle("RETR /bl_log.txt"):find("150",1,true))
+    -- ftp_server forwards session mount options to each control session
+    do
+        local mounted_core
+        local fake_core_new
+        local okm,mod=pcall(require,"bl.ftp")
+        local saved_new=mod.new
+        mod.new=function(fsi,opts)
+            mounted_core={fs=fsi,mounts=opts and opts.mounts}
+            return saved_new(fsi,opts)
+        end
+        local io3={
+            accept=function() return 60,"192.168.131.20:9" end,
+            recv=function() return nil,"would_block" end,
+            send=function(_,d) return #d end,
+            close=function() end,
+        }
+        local srv3=require("bl.ftp_server").new(io3,fs,100,101,
+            "192.168.131.151",5001,nil,function()end,
+            {mounts={{prefix="save/account/0123abcd",fs=uidafs}}})
+        for _=1,4 do srv3:step() end
+        mod.new=saved_new
+        check("ftp_server threads mounts into session cores",
+              mounted_core and mounted_core.mounts
+              and mounted_core.mounts[1].prefix=="save/account/0123abcd")
+        srv3:close_all("test")
+    end
 
     local ctl="USER nx\r\nPASS secret\r\nPASV\r\nSTOR /bl/fromftp.lua\r\n"..
               "PASV\r\nRETR /bl/fromftp.lua\r\nQUIT\r\n"

@@ -26,7 +26,7 @@ local function host_of(peer)
     return peer:match("^([^:]+):") or peer
 end
 
-function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clock, on_event)
+function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clock, on_event, session_options)
     assert(io and fs and control_listener and passive_listener and ip and passive_port)
     clock = clock or function() return love.timer.getTime() end
     local self = { io=io, fs=fs, control_listener=control_listener,
@@ -106,7 +106,9 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
                 tostring(peer_or_err),#self.sessions,self.max_sessions))
             return "refused"
         end
-        local st = {fd=fd,peer=peer_or_err,core=ftp.new(fs,{ip=ip,port=passive_port}),
+        local st = {fd=fd,peer=peer_or_err,
+                    core=ftp.new(fs,{ip=ip,port=passive_port,
+                                     mounts=session_options and session_options.mounts}),
                     input="",out="",plan=nil,data_fd=nil,pasv=false,
                     closing=false,parts=nil,total=0,data_pos=1,
                     last_progress=clock()}
@@ -248,11 +250,11 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
         local reply,plan=st.core:handle(line)
         self.commands=self.commands+1
         st.last_progress=clock()
-        if reply:match("^227 ") then st.pasv=true end
-        if reply:match("^227 ") then
-            -- Arming a passive transfer: clear anything already queued, so a
-            -- connection from an abandoned session cannot be mistaken for
-            -- this client's.
+        if reply:match("^22[79] ") then
+            -- Arming a passive transfer (PASV or EPSV): clear anything
+            -- already queued, so a connection from an abandoned session
+            -- cannot be mistaken for this client's.
+            st.pasv=true
             local _,_,dropped=purge_passive(nil)
             if dropped>0 then
                 emit("error",("discarded %d stale data connection(s)"):format(dropped))
