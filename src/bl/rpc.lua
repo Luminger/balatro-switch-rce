@@ -79,6 +79,11 @@ function M.new(io, listener, options)
                   dispatch=options.dispatch,
                   eval_env=options.eval_env,
                   eval_quota=options.eval_quota or DEFAULT_QUOTA,
+                  -- Where this server's own Lua state lives, and how (if
+                  -- at all) it can reach the main thread. A worker-hosted
+                  -- server sets target="worker" and supplies a forwarder.
+                  eval_target=options.eval_target or "main",
+                  eval_forward=options.eval_forward,
                   clients={}, client=nil, handled=0,
                   journal={}, journal_seq=0, started_at=nil}
 
@@ -169,6 +174,36 @@ function M.new(io, listener, options)
         return env
     end
 
+    -- Which Lua state should run this chunk.
+    --
+    -- Default "host": the state that serves this connection. Work belongs
+    -- where it runs - the race tooling lives in workers, and a worker must
+    -- never reach across a thread boundary for anything on a timing path.
+    --
+    -- "main" is the launcher's own state: a SHARED STORE and the
+    -- orchestrator (BL, the console, relaunch), never a fast path. Main
+    -- pumps events, runs update, may paint a whole console frame and
+    -- blocks outright for the duration of any native call it makes, so a
+    -- main-target round trip has variable, unbounded latency. Use it for
+    -- state, never for timing.
+    --
+    -- An unreachable target is an error, never a silent substitution: a
+    -- chunk that runs in the wrong state would read the wrong globals and
+    -- quietly produce the wrong answer.
+    local function route_eval(params)
+        local target = params.target
+        if target == nil then target = "host" end
+        if target == "host" then target = self.eval_target end
+        if target ~= "main" and target ~= "worker" then
+            return nil, rpc_error(-32602,
+                'params.target must be "host", "main" or "worker"')
+        end
+        if target == self.eval_target then return "local" end
+        if target == "main" and self.eval_forward then return "forward" end
+        return nil, rpc_error(105, ("eval target %q is not reachable from "
+            .. "this server (running in %q)"):format(target, self.eval_target))
+    end
+
     local function method_eval(params)
         params = params or {}
         if type(params.chunk) ~= "string" or #params.chunk == 0 then
@@ -183,6 +218,20 @@ function M.new(io, listener, options)
         end
         if #params.chunk > self.max_request then
             return {error = rpc_error(103, "chunk exceeds the request cap")}
+        end
+        local route, rerr = route_eval(params)
+        if not route then return {error = rerr} end
+        if route == "forward" then
+            -- Deferred, because main answers on its own schedule and may
+            -- not answer at all. The forwarder owns the deadline and
+            -- reports a timeout as a normal error result; a timed-out
+            -- main-target eval is the "main thread is wedged" oracle.
+            local poll, ferr = self.eval_forward(params)
+            if not poll then
+                return {error = rpc_error(105, tostring(ferr or
+                    "cannot reach the main thread"))}
+            end
+            return {pending = poll}
         end
         local chunk, cerr = loadstring(params.chunk, "@jsonrpc-eval")
         if not chunk then
@@ -269,7 +318,9 @@ function M.new(io, listener, options)
     end
 
     local function method_ping()
-        return {result = {protocol = "JSONRPC/1", seq = self.journal_seq,
+        return {result = {protocol = "JSONRPC/1", host = self.eval_target,
+                          forwards = self.eval_forward ~= nil,
+                          seq = self.journal_seq,
                           handled = self.handled, clients = #self.clients,
                           uptime = self.clock() - (self.started_at or self.clock())}}
     end
@@ -331,6 +382,17 @@ function M.new(io, listener, options)
         if not ok then
             result = {error = rpc_error(-32603, "internal error: " .. tostring(result))}
         end
+        if result ~= nil and result.pending then
+            -- Deferred reply: the handler is waiting on something outside
+            -- this VM. Park it on the client and keep servicing everyone
+            -- else, so one slow eval cannot stall the whole server - which
+            -- matters most in exactly the case this exists for, a main
+            -- thread that may never answer.
+            st.pending = {poll = result.pending, entry = entry, id = id,
+                          notification = is_notification}
+            emit("defer", ("#%d %s"):format(entry.seq, tostring(entry.method)))
+            return
+        end
         if is_notification then
             journal_end(entry, result.error and result.error.code or 0, nil)
             return
@@ -339,10 +401,33 @@ function M.new(io, listener, options)
         reply({id = id, result = result.result, error = result.error})
     end
 
+    -- Poll a parked reply. Returns true when it is still outstanding.
+    local function service_pending(st)
+        local p = st.pending
+        if not p then return false end
+        local ok, result = pcall(p.poll)
+        if ok and result == nil then return true end   -- still working
+        if not ok then
+            result = {error = rpc_error(-32603, "internal error: " .. tostring(result))}
+        end
+        st.pending = nil
+        if p.notification then
+            journal_end(p.entry, result.error and result.error.code or 0, nil)
+            return false
+        end
+        respond(st, p.entry, {id = p.id, result = result.result,
+                              error = result.error})
+        if #st.outbox > 0 and st.state == "reading" then st.state = "writing" end
+        return false
+    end
+
     -- Consume complete frames from the read buffer. Returns a fatal label
     -- for a connection-killing condition, nil when starved.
     local function parse_frames(st)
         while #st.buf >= 4 do
+            -- One outstanding request per connection: a parked reply must
+            -- be sent before the next frame on the same socket is read.
+            if st.pending then return nil end
             local n = rd32(st.buf)
             if n > self.max_request then return "frame too large" end
             if #st.buf < 4 + n then return nil end
@@ -361,6 +446,12 @@ function M.new(io, listener, options)
 
     -- ------------------------------------------------------ per-client step
     local function service(st)
+        if st.pending then
+            -- The server is working on this client's request, so it is not
+            -- idle: refresh progress before the timeout check below.
+            st.last_progress = self.clock()
+            if service_pending(st) then return "pending" end
+        end
         if self.clock() - st.last_progress > self.idle_timeout then
             -- A half-open TCP client after an AP roam can remain readable as
             -- would_block indefinitely and starve the client slots; expire

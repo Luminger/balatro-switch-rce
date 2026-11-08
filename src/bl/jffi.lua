@@ -115,30 +115,91 @@ end
 -- still referenced - which surfaces much later as a corrupt gray head
 -- faulting in propagatemark. The collector is therefore stopped BEFORE any
 -- allocation, and the snapshot/restore window contains no allocation at all.
+-- Per-victim call state, reused across calls.
+--
+-- The straightforward spelling rebuilt all of this every time: a fresh
+-- coroutine, two tostring()+pattern lookups to recover object addresses,
+-- and two ffi.casts. On this VM that cost about 40 us per native call -
+-- ffi.cast alone is roughly 1.4 us here, because the DynASM FFI blocks are
+-- missing and every cast takes the slow C path.
+--
+-- None of it actually varies. The victim's GCfunc address is fixed, and a
+-- coroutine that loops instead of running to completion keeps ONE
+-- lua_State for the life of the process, so its address and the pointer to
+-- the borrowed field can be cached too.
+--
+-- The persistent coroutine never finishes: it yields after each call and is
+-- resumed for the next one. That is also what keeps the borrowed field
+-- restorable - the state stays alive and suspended, exactly as before,
+-- rather than dying and being collected.
+local states = setmetatable({}, { __mode = "k" })
+
+local function state_for(ffi, victim)
+    local st = states[victim]
+    if st then return st end
+    local obj = M.obj_addr(victim)
+    if not obj then return nil, "no GCfunc address" end
+    local co = coroutine.create(function()
+        while true do victim(); coroutine.yield() end
+    end)
+    local L = M.obj_addr(co)
+    if not L then return nil, "no lua_State address for the coroutine" end
+    st = {co = co, L = L,
+          func_slot = u64(ffi, obj + M.FUNC_F),
+          l_slot = u64(ffi, L + M.L_SLOT)}
+    states[victim] = st
+    return st
+end
+
+-- Exposed so a caller can confirm the cached state belongs to the victim it
+-- thinks it does, and for tests.
+function M.state(ffi, victim) return state_for(ffi, victim) end
+
 function M.call_ptr(ffi, victim, thunk, ctrl)
+    -- The collector is stopped before ANY allocation, not merely before the
+    -- borrow. Building the cached state allocates (a coroutine, and the
+    -- tostring() inside obj_addr), and keeping that inside the stopped
+    -- region preserves the simple, auditable rule rather than relying on a
+    -- case analysis of which allocations happen to be safe.
     collectgarbage("stop")
     local function resume_gc(a, b) collectgarbage("restart"); return a, b end
 
-    local co = coroutine.create(function() return victim() end)
-    local L = M.obj_addr(co)
-    if not L then return resume_gc(nil, "no lua_State address for the coroutine") end
-    local restore, why = hijack(ffi, victim, thunk)
-    if not restore then return resume_gc(nil, why) end
+    local st, why = state_for(ffi, victim)
+    if not st then return resume_gc(nil, why) end
 
-    -- Preallocate everything the window needs; no allocation past this point.
-    local slot = u64(ffi, L + M.L_SLOT)
-    local borrowed = ffi.cast("uint64_t", ctrl.addr)
-    local results = {}
+    local L = st.L
+    local slot, func_slot = st.l_slot, st.func_slot
 
+    -- The thunk and the control block are the same on every call for a
+    -- given victim, so their conversions are cached rather than redone. On
+    -- this VM a cast is around 1.4 us, which was a large share of what a
+    -- native call cost.
+    if st.thunk_raw ~= thunk then
+        st.thunk_word, st.thunk_raw = ffi.cast("uint64_t", thunk), thunk
+    end
+    if st.ctrl_raw ~= ctrl.addr then
+        st.borrowed, st.ctrl_raw = ffi.cast("uint64_t", ctrl.addr), ctrl.addr
+    end
+
+    local saved_func = func_slot[0]
+    func_slot[0] = st.thunk_word
+
+    -- No allocation past this point: no closure, no result table. The
+    -- borrow window must contain none, and both of those used to allocate.
     local saved_slot = slot[0]
-    slot[0] = borrowed
-    results[1], results[2] = coroutine.resume(co)
+    slot[0] = st.borrowed
+    local ok, err = coroutine.resume(st.co)
     slot[0] = saved_slot
 
-    restore()
+    func_slot[0] = saved_func
     collectgarbage("restart")
 
-    if not results[1] then return nil, "resume failed: " .. tostring(results[2]) end
+    if not ok then
+        -- A dead coroutine cannot be reused; drop the cached state so the
+        -- next call rebuilds rather than resuming a corpse forever.
+        states[victim] = nil
+        return nil, "resume failed: " .. tostring(err)
+    end
     -- The victim returns no values, so resume yields exactly `true`; the
     -- laundered BC_FUNCC result count is checked by the caller instead.
     return { ret = 0, L = L }

@@ -157,8 +157,15 @@ M.u64_eq, M.u64_is_zero = u64_eq, u64_is_zero
 -- because of defect 1 above.
 M.SENTINEL_HI, M.SENTINEL_LO = 0xbadc0ffe, 0xe0ddf00d
 
+local sentinel_cached = nil
 local function sentinel(ffi)
-    return ffi.cast("uint64_t", M.SENTINEL_HI) * U32 + M.SENTINEL_LO
+    -- A fixed 64-bit constant, but building it costs a cast and two
+    -- arithmetic ops on cdata every time it is asked for, and it is asked
+    -- for on every call. M.reset() clears it along with the arena.
+    if not sentinel_cached then
+        sentinel_cached = ffi.cast("uint64_t", M.SENTINEL_HI) * U32 + M.SENTINEL_LO
+    end
+    return sentinel_cached
 end
 M.sentinel = sentinel
 
@@ -398,6 +405,11 @@ end
 
 -- ------------------------------------------------------------------- arena
 local arena = nil
+-- Per-image constants that used to be recomputed on every single call: the
+-- capture gadget's instruction word (the image does not change) and the
+-- result sentinel (a fixed 64-bit value whose construction costs several
+-- casts). Both are keyed so a different image cannot pick up a stale value.
+local cap_cache = {}
 
 local function reserve(ffi)
     if not arena then
@@ -411,11 +423,29 @@ local function reserve(ffi)
             return raw + (0x10 - raw % 0x10) % 0x10
         end
         arena.ctx_addr = align(arena.ctx)
+        -- Cached 64-bit views of the three arena buffers.
+        --
+        -- ffi.cast costs about 1.4 us on this VM - the DynASM FFI blocks
+        -- are missing, so every cast takes the slow C path - while a store
+        -- through an existing pointer costs about 0.2. construct() used to
+        -- spend 143 us of a 183 us call doing roughly 120 casts. Casting
+        -- once per buffer and indexing from then on removes essentially all
+        -- of that, and changes nothing about what gets written.
+        arena.ctx_w = ffi.cast("uint64_t *", ffi.cast("uintptr_t", arena.ctx_addr))
+        arena.ctx_b = ffi.cast("uint8_t *", ffi.cast("uintptr_t", arena.ctx_addr))
+        arena.stack_addr = tonumber(ffi.cast("uintptr_t", arena.stack))
+        arena.stack_w = ffi.cast("uint64_t *",
+                                 ffi.cast("uintptr_t", arena.stack_addr))
+        arena.ctrl_w = ffi.cast("uint64_t *",
+                                ffi.cast("uintptr_t", arena.ctrl.addr))
+        -- Which prepared frame is currently installed, so a repeat call to
+        -- the same target can skip rebuilding it.
+        arena.installed = nil
     end
     return arena
 end
 
-function M.reset() arena = nil; M.ready = nil end
+function M.reset() arena = nil; M.ready = nil; sentinel_cached = nil end
 
 -- Allocate the arena without calling anything. Offline tests use this so the
 -- ctx template buffer exists before construct() copies from it.
@@ -474,94 +504,116 @@ end
 function M.construct(ffi, info, plan, target, gp, fp)
     gp, fp = gp or {}, fp or {}
     local sdk, off, L = info.sdk_base, info.off, M.layout
-    local target_word = ffi.cast("uint64_t", ffi.cast("uintptr_t", target))
-    assert(not u64_is_zero(ffi, target_word), "null native callee")
+    -- Addresses are plain Lua numbers below 2^53 here, and assigning a
+    -- number to a uint64_t slot converts it exactly. The casts this used to
+    -- do cost about 1.4 us each on this VM, for no change in the bytes
+    -- written, so a number is used directly and only a cdata target is
+    -- converted.
+    local target_word = target
+    if type(target) ~= "number" then
+        target_word = ffi.cast("uint64_t", ffi.cast("uintptr_t", target))
+        assert(not u64_is_zero(ffi, target_word), "null native callee")
+    else
+        assert(target ~= 0, "null native callee")
+    end
     local held = reserve(ffi)
     local ctrl, ctx = held.ctrl, held.ctx_addr
-    local raw = tonumber(ffi.cast("uintptr_t", held.stack))
+    local raw = held.stack_addr
     local P  = raw + 0x10000 + (16 - raw % 16) % 16   -- 64 KiB callee headroom
     local F  = P - L.FAKE_FRAME_SIZE                  -- fiber frame, SP=F on entry
     local S0 = P + 0x50                               -- target's SP (16-aligned)
     local Q  = S0 + L.CAPTURE_FRAME                   -- second pop_gp staging
-    local function put(addr, v) p64(ffi, addr)[0] = ffi.cast("uint64_t", v) end
+    -- Writes go through the arena's cached 64-bit views: an index replaces
+    -- a pair of casts. One helper per buffer, because the three buffers sit
+    -- at unrelated addresses and inferring the target from the address
+    -- would be a guess. Everything written below is 8-byte aligned by
+    -- construction.
+    local stack_w, ctx_w, ctrl_w = held.stack_w, held.ctx_w, held.ctrl_w
+    local function puts(addr, v) stack_w[(addr - raw) / 8] = v end
+    local function putc(addr, v) ctx_w[(addr - ctx) / 8] = v end
+    local function putb(addr, v) ctrl_w[(addr - ctrl.addr) / 8] = v end
 
     -- Zero the context, then write only the argument and control fields. See
     -- the note at the top: no register the callee can observe needs a live
     -- value, x18 included, and that was measured rather than assumed.
-    ffi.fill(ffi.cast("uint8_t*", ffi.cast("uintptr_t", ctx)), M.CTX.SIZE, 0)
+    ffi.fill(held.ctx_b, M.CTX.SIZE, 0)
 
     -- Arguments. Unused banks are zeroed so a stale value can never be read
     -- as an argument by a callee we mis-declared.
     for i = 0, 7 do
-        put(ctx + M.CTX.X(i), gp[i] or 0)
-        put(ctx + M.CTX.D(i), fp[i] or 0)
+        putc(ctx + M.CTX.X(i), gp[i] or 0)
+        putc(ctx + M.CTX.D(i), fp[i] or 0)
     end
 
     local cap_rva, x19
     if plan.ret.path == "fp" then
         cap_rva = off.fp_capture
         -- fp_capture: x8 -> [x8+0x30] = callee; d0 stored at [x19].
-        put(ctrl.addr + L.FP_SLOT + 0x30, target_word)
-        put(ctx + M.CTX.X(8), ctrl.addr + L.FP_SLOT)
+        putb(ctrl.addr + L.FP_SLOT + 0x30, target_word)
+        putc(ctx + M.CTX.X(8), ctrl.addr + L.FP_SLOT)
         x19 = ctrl.addr + L.RESULT
     else
         cap_rva = off.fiber_capture
         -- fiber_capture: blr x22 (1.0.1f) or blr x21 (1.0.1o); x0 -> [x19+0x10].
-        local cap_word = tonumber(ffi.cast("const uint32_t*",
-            ffi.cast("uintptr_t", sdk + cap_rva))[0])
+        local cap_word = cap_cache[sdk + cap_rva]
+        if not cap_word then
+            cap_word = tonumber(ffi.cast("const uint32_t*",
+                ffi.cast("uintptr_t", sdk + cap_rva))[0])
+            cap_cache[sdk + cap_rva] = cap_word
+        end
         if cap_word == 0xd63f02c0 then        -- blr x22
-            put(ctx + M.CTX.X(22), target_word)
+            putc(ctx + M.CTX.X(22), target_word)
         elseif cap_word == 0xd63f02a0 then    -- blr x21
-            put(ctx + M.CTX.X(21), target_word)
+            putc(ctx + M.CTX.X(21), target_word)
         else
             error(("unrecognised capture gadget: %08x"):format(cap_word))
         end
-        put(ctx + M.CTX.X(8), 0)
+        putc(ctx + M.CTX.X(8), 0)
         x19 = ctrl.addr
     end
-    put(ctx + M.CTX.X(19), x19)
-    put(ctx + M.CTX.X(29), F)
-    put(ctx + M.CTX.SP, S0)
-    put(ctx + M.CTX.LR, sdk + cap_rva)
+    putc(ctx + M.CTX.X(19), x19)
+    putc(ctx + M.CTX.X(29), F)
+    putc(ctx + M.CTX.SP, S0)
+    putc(ctx + M.CTX.LR, sdk + cap_rva)
 
     -- Fake fiber frame: the first switch restores x19/x30 and SP=F+0xf0=P.
-    put(F + 0x08, ctrl.addr)                  -- x19, survives into pop_gp
-    put(F + 0x58, F)                          -- x29, diagnostics only
-    put(F + 0x60, sdk + off.fiber_pop_gp)     -- x30
+    puts(F + 0x08, ctrl.addr)                  -- x19, survives into pop_gp
+    puts(F + 0x58, F)                          -- x29, diagnostics only
+    puts(F + 0x60, sdk + off.fiber_pop_gp)     -- x30
 
     -- First pop_gp: x0 = &ctx, then ret into the context restore gadget.
-    put(P + 0x00, ctx)
-    for i = 1, 7 do put(P + i * 8, 0) end
-    put(P + 0x40, F)                          -- x29
-    put(P + 0x48, sdk + off.ctx_restore)      -- x30
+    puts(P + 0x00, ctx)
+    for i = 1, 7 do puts(P + i * 8, 0) end
+    puts(P + 0x40, F)                          -- x29
+    puts(P + 0x48, sdk + off.ctx_restore)      -- x30
 
     -- The capture gadget's pop window, read AFTER the target returns. Both
     -- variants use frame 0x30 and take x29/x30 from [S0]/[S0+8].
-    put(S0 + 0x00, F)                         -- x29
-    put(S0 + 0x08, sdk + off.fiber_pop_gp)    -- x30 -> second pop_gp
-    put(S0 + 0x10, 0)                         -- x22 (int) / x21 (fp)
-    put(S0 + 0x18, 0)                         -- x21 (int)
-    put(S0 + 0x20, 0)                         -- x20
-    put(S0 + 0x28, ctrl.addr)                 -- x19
+    puts(S0 + 0x00, F)                         -- x29
+    puts(S0 + 0x08, sdk + off.fiber_pop_gp)    -- x30 -> second pop_gp
+    puts(S0 + 0x10, 0)                         -- x22 (int) / x21 (fp)
+    puts(S0 + 0x18, 0)                         -- x21 (int)
+    puts(S0 + 0x20, 0)                         -- x20
+    puts(S0 + 0x28, ctrl.addr)                 -- x19
 
     -- Second pop_gp: the two fiber slot pointers, in reverse order, then the
     -- switch that restores this same invocation's launder frame.
-    put(Q + 0x00, ctrl.addr + L.FAKE)
-    put(Q + 0x08, ctrl.addr + L.SAVED)
-    for i = 2, 7 do put(Q + i * 8, 0) end
-    put(Q + 0x40, F)
-    put(Q + 0x48, sdk + off.fiber_switch)
+    puts(Q + 0x00, ctrl.addr + L.FAKE)
+    puts(Q + 0x08, ctrl.addr + L.SAVED)
+    for i = 2, 7 do puts(Q + i * 8, 0) end
+    puts(Q + 0x40, F)
+    puts(Q + 0x48, sdk + off.fiber_switch)
 
     -- Launder inputs: x1 from ctrl+0x38 (must be nonzero), callee from
     -- ctrl+0x48, x0 from ctrl+0x50, and a forced zero result count on return.
-    ctrl.u64(0)[0] = ctrl.addr + 0x80
-    ctrl.u64(0x80 + jffi.VT_CALLEE)[0] = sdk + off.launder
-    ctrl.u64(off.launder_arg1)[0] = ctrl.addr + L.FAKE   -- must be nonzero
-    ctrl.u64(off.launder_callee)[0] = sdk + off.fiber_switch
-    ctrl.u64(off.launder_arg0)[0] = ctrl.addr + L.SAVED
-    ctrl.u64(L.SAVED)[0] = 0                             -- first switch fills
-    ctrl.u64(L.FAKE)[0] = F                              -- first switch input
-    ctrl.u64(L.RESULT)[0] = sentinel(ffi)                -- capture overwrites
+    ctrl_w[0] = ctrl.addr + 0x80
+    ctrl_w[(0x80 + jffi.VT_CALLEE) / 8] = sdk + off.launder
+    ctrl_w[off.launder_arg1 / 8] = ctrl.addr + L.FAKE    -- must be nonzero
+    ctrl_w[off.launder_callee / 8] = sdk + off.fiber_switch
+    ctrl_w[off.launder_arg0 / 8] = ctrl.addr + L.SAVED
+    ctrl_w[L.SAVED / 8] = 0                              -- first switch fills
+    ctrl_w[L.FAKE / 8] = F                               -- first switch input
+    ctrl_w[L.RESULT / 8] = sentinel(ffi)                 -- capture overwrites
     return { ctrl = ctrl, ctx = ctx, stack = held.stack, fake_frame = F,
              fake_sp = P, target_sp = S0, unwind_sp = Q,
              capture = sdk + cap_rva, path = plan.ret.path }

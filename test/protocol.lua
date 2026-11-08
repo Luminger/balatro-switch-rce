@@ -665,5 +665,119 @@ return function(T,H)
             check("persistent jsonrpc clients stay connected",
                   #csrv.clients==2 and csrv.client and csrv.client.fd==7)
         end
+
+        -- ------------------------------------------------ eval targeting
+        -- A worker-hosted server runs in its own VM but must still be able
+        -- to run chunks in the main thread's state, where BL lives. An
+        -- unreachable target is an error: silently running a chunk in the
+        -- wrong state would read the wrong globals and answer wrongly.
+        do
+            local function rig(opts)
+                local fed, out, taken = {}, "", 0
+                local io2={
+                    accept=function()
+                        if taken>0 then return nil,"would_block" end
+                        taken=1;return 5,"10.0.0.9:1"
+                    end,
+                    recv=function()
+                        local c=table.remove(fed,1)
+                        return c or nil, c and nil or "would_block"
+                    end,
+                    send=function(_,t) out=out..t;return #t end,
+                    close=function() end}
+                opts.clock=opts.clock or function() return 0 end
+                local srv2=require("bl.rpc").new(io2,99,opts)
+                return {srv=srv2,
+                        ask=function(req,steps)
+                            local text=jrq(req)
+                            if taken>0 then text=text:sub(#OPENER+1) end
+                            fed[#fed+1]=text
+                            for _=1,(steps or 60) do srv2:step() end
+                            return decode_replies(out)
+                        end,
+                        pump=function(n)
+                            for _=1,(n or 1) do srv2:step() end
+                            return decode_replies(out)
+                        end}
+            end
+
+            -- Main-hosted server (the in-process fallback).
+            local m=rig({})
+            local r1=m.ask({jsonrpc="2.0",id=1,method="eval",
+                            params={chunk="return 1",target="main"}})
+            check("a main-hosted server runs main-target evals locally",
+                  r1[1] and r1[1].result==1)
+            local r2=m.ask({jsonrpc="2.0",id=2,method="eval",
+                            params={chunk="return 1",target="worker"}})
+            check("a main-hosted server refuses worker-target evals",
+                  r2[2] and r2[2].error and r2[2].error.code==105)
+            local r3=m.ask({jsonrpc="2.0",id=3,method="eval",
+                            params={chunk="return 1",target="elsewhere"}})
+            check("an unknown eval target is rejected as a bad param",
+                  r3[3] and r3[3].error and r3[3].error.code==-32602)
+            local r4=m.ask({jsonrpc="2.0",id=4,method="ping"})
+            check("ping reports where the server runs",
+                  r4[4].result.host=="main" and r4[4].result.forwards==false)
+
+            -- Worker-hosted server with a forwarder to main.
+            local release
+            local w=rig({eval_target="worker",
+                eval_forward=function(params)
+                    local answered=false
+                    release=function(v) answered=v end
+                    return function()
+                        if answered then return {result=answered} end
+                        return nil
+                    end
+                end})
+            local w1=w.ask({jsonrpc="2.0",id=1,method="eval",
+                            params={chunk="return 1",target="worker"}})
+            check("a worker-hosted server runs worker-target evals locally",
+                  w1[1] and w1[1].result==1)
+            check("ping reports a forwarding worker host",
+                  w.ask({jsonrpc="2.0",id=2,method="ping"})[2]
+                      .result.host=="worker")
+
+            -- The deferred path: no reply until the forwarder settles,
+            -- and the server keeps stepping in the meantime.
+            local before=w.ask({jsonrpc="2.0",id=3,method="eval",
+                                params={chunk="return BL.state",target="main"}},20)
+            check("a forwarded eval does not reply while main is working",
+                  #before==2)
+            check("the client stays connected while its reply is parked",
+                  w.srv.client~=nil)
+            release("serving")
+            local after=w.pump(5)
+            check("the forwarded result is delivered when main answers",
+                  #after==3 and after[3].id==3 and after[3].result=="serving")
+
+            -- A forwarder that cannot reach main at all fails immediately
+            -- rather than parking forever.
+            local dead=rig({eval_target="worker",
+                eval_forward=function() return nil,"channel gone" end})
+            local d=dead.ask({jsonrpc="2.0",id=1,method="eval",
+                              params={chunk="return 1",target="main"}})
+            check("an unreachable main thread fails the eval at once",
+                  d[1] and d[1].error and d[1].error.code==105
+                  and tostring(d[1].error.message):find("channel gone",1,true))
+
+            -- The default target is the SERVING state, not main. Work
+            -- belongs where it runs: the race tooling lives in workers and
+            -- must never reach across a thread boundary by accident.
+            local forwarded=false
+            local dflt=rig({eval_target="worker",
+                eval_forward=function()
+                    forwarded=true
+                    return function() return {result="from-main"} end
+                end})
+            local dr=dflt.ask({jsonrpc="2.0",id=1,method="eval",
+                               params={chunk="return 7*6"}})
+            check("eval defaults to the serving state, not main",
+                  not forwarded and dr[1] and dr[1].result==42)
+            local ex=dflt.ask({jsonrpc="2.0",id=2,method="eval",
+                               params={chunk="return 1",target="host"}})
+            check('an explicit "host" target also stays local',
+                  not forwarded and ex[2] and ex[2].result==1)
+        end
     end
 end
