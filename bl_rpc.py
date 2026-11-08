@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json as _json
 import socket
+import time
 import sys
 from dataclasses import dataclass, field
 from typing import Any
@@ -253,6 +254,53 @@ class BlRpcClient:
     def journal(self, after_seq: int = 0) -> list[dict]:
         return self.call("journal", {"after_seq": after_seq})
 
+    def timings(self, after_seq: int = 0) -> list[dict]:
+        """Console-side durations for recent requests.
+
+        A round trip measured here includes the network, this client, and
+        whatever the console's scheduler was doing - on a handheld over
+        Wi-Fi that is most of it. The server stamps t0 when it starts a
+        request and t1 when the reply is framed, both from the console's
+        own clock, so the difference is what the work actually cost.
+
+        That distinction matters for anything timing-sensitive: a
+        measurement taken from this side cannot tell a slow operation
+        from a slow network, and calibrating against the wrong one tunes
+        for the wrong thing.
+
+        Returns [{seq, method, duration, state, code}] oldest first, for
+        entries that have completed.
+        """
+        out = []
+        for entry in self.journal(after_seq):
+            t0, t1 = entry.get("t0"), entry.get("t1")
+            if t0 is None or t1 is None:
+                continue
+            out.append({"seq": entry.get("seq"),
+                        "method": entry.get("method"),
+                        "duration": t1 - t0,
+                        "state": entry.get("state"),
+                        "code": entry.get("code")})
+        return out
+
+    def timed(self, method: str, params: dict | None = None):
+        """Call, then report what it cost on the console.
+
+        Returns (result, duration_seconds). The duration is the server's
+        own t1 - t0 for this exact request, matched by sequence number -
+        not a round trip, and not another request that happened to follow.
+        duration is None when the journal no longer holds the entry (it is
+        a 64-deep ring, so a busy server can age one out).
+        """
+        before = self.call("ping")["seq"]
+        result = self.call(method, params)
+        duration = None
+        for entry in self.timings(before):
+            if entry["method"] == method and entry["seq"] > before:
+                duration = entry["duration"]
+                break
+        return result, duration
+
     def attest(self) -> dict:
         return self.call("attest")
 
@@ -291,6 +339,9 @@ def main() -> int:
                     choices=["ping", "eval", "eval-file", "eval-quota",
                              "load", "journal", "call", "attest"])
     ap.add_argument("args", nargs="*")
+    ap.add_argument("--time", action="store_true",
+                    help="also report what the call cost on the console, "
+                         "measured by the server's own clock")
     ap.add_argument("--target", choices=("host", "main", "worker"),
                     help="which Lua state evaluates the chunk; default is "
                          "the state serving the connection")
@@ -301,7 +352,23 @@ def main() -> int:
             if a.command == "ping":
                 print(_json.dumps(client.ping(), indent=2))
             elif a.command == "eval":
-                print(client.eval(" ".join(a.args), target=a.target))
+                if a.time:
+                    params = {"chunk": " ".join(a.args)}
+                    if a.target:
+                        params["target"] = a.target
+                    t0 = time.monotonic()
+                    result, duration = client.timed("eval", params)
+                    trip = time.monotonic() - t0
+                    print(result)
+                    # Both numbers, because the gap between them IS the
+                    # information: it is network and scheduling, not work.
+                    print("console %s   round trip %.1f ms"
+                          % ("%.3f ms" % (duration * 1000)
+                             if duration is not None else "unknown",
+                             trip * 1000),
+                          file=sys.stderr)
+                else:
+                    print(client.eval(" ".join(a.args), target=a.target))
             elif a.command == "eval-file":
                 if len(a.args) != 1:
                     ap.error("eval-file <path>")

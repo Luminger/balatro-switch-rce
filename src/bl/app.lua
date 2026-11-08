@@ -58,8 +58,24 @@ local function status()
     return label
 end
 
+-- Which service events are worth a line.
+--
+-- The console shows about forty rows, and a single FTP session used to
+-- spend ten of them on USER/TYPE/PASV/data-connect bookkeeping - enough
+-- to push the boot banner and the module hashes off the screen before an
+-- operator could read them. Those are the lines that say WHAT IS RUNNING,
+-- so they are the ones worth protecting.
+--
+-- Kept: anything that went wrong, anything that moved bytes, and the
+-- arrival and departure of a session. Dropped: the protocol chatter in
+-- between, which the peer already knows and which says nothing an
+-- operator could act on.
+local LOUD = {connect=true, disconnect=true, transfer=true,
+              error=true, reject=true, timeout=true}
+
 local function events(tag)
     return function(kind, detail)
+        if not LOUD[kind] then return end
         log.log(("[%s] %s %s"):format(tag,kind,tostring(detail or "")))
     end
 end
@@ -150,7 +166,7 @@ local function start_rpc(ffi, info, socket, _unused)
             .. "serving from the main thread")
         return nil
     end
-    local ok, host_or_why = pcall(function()
+    local ok, host_or_why, lines = pcall(function()
         return rpc_host.start_worker({
             thread = love.thread,
             worker = require("bl.worker"),
@@ -169,7 +185,11 @@ local function start_rpc(ffi, info, socket, _unused)
             port = REPL_PORT,
             ip = socket.ip,
             build_id = require("bl.stamp").compute(),
-            on_status = function(line) log.log("[RPCW] " .. line) end,
+            -- Startup chatter is COLLECTED, not logged. A healthy start
+            -- is worth one line; the step-by-step transcript is only
+            -- interesting when it stops partway, and that is exactly when
+            -- it gets printed.
+            on_status = function() end,
         })
     end)
     if not ok then
@@ -180,13 +200,30 @@ local function start_rpc(ffi, info, socket, _unused)
         -- Degradation is logged loudly: a console serving RPC from the
         -- main thread still works, but it loses the property the worker
         -- exists for, and that must never be silent.
-        log.log("[RPC] worker unavailable, serving from the MAIN THREAD "
+        report_worker_failure("RPC", lines and host_or_why or "unavailable", lines)
+        log.log("[RPC] serving from the MAIN THREAD "
             .. "(no recovery channel if main wedges)")
         return nil
     end
     log.stage("rpc-worker", ("port=%d hz=%.0f"):format(REPL_PORT,
         host_or_why.timer_hz or 0))
     return host_or_why
+end
+
+-- Explain a worker that would not start.
+--
+-- The step-by-step transcript is collected rather than logged while a
+-- worker is coming up, because a healthy start is worth one line and
+-- twelve would cost an operator the boot banner and the module hashes.
+-- When it does NOT come up, every one of those lines is the diagnosis,
+-- so they are printed then.
+local function report_worker_failure(tag, why, lines)
+    log.log(("[%s] worker did not start: %s"):format(tag, tostring(why)))
+    if type(lines) == "table" then
+        for _, line in ipairs(lines) do
+            log.log(("[%s]   %s"):format(tag, line))
+        end
+    end
 end
 
 -- Start FTP in its own thread, falling back to this one.
@@ -204,7 +241,7 @@ local function start_ftp(ffi, info, socket)
             .. "serving from the main thread")
         return nil
     end
-    local ok, host_or_why = pcall(function()
+    local ok, host_or_why, lines = pcall(function()
         return ftp_host.start_worker({
             thread = love.thread,
             worker = require("bl.worker"),
@@ -222,7 +259,7 @@ local function start_ftp(ffi, info, socket)
             port = FTP_PORT, passive_port = PASV_PORT,
             ip = socket.ip,
             build_id = require("bl.stamp").compute(),
-            on_status = function(line) log.log("[FTPW] " .. line) end,
+            on_status = function() end,
         })
     end)
     if not ok then
@@ -230,7 +267,8 @@ local function start_ftp(ffi, info, socket)
         return nil
     end
     if not host_or_why then
-        log.log("[FTP] worker unavailable, serving from the MAIN THREAD")
+        report_worker_failure("FTP", lines and host_or_why or "unavailable", lines)
+        log.log("[FTP] serving from the MAIN THREAD")
         return nil
     end
     -- From here main is no longer the only writer. Its log and stage
@@ -253,7 +291,18 @@ end
 local function service_ftp_worker(host)
     ftp_host.drain_status(host, function(line)
         ftp_host.note_event(host, line)
-        log.log("[FTPW] " .. line)
+        -- The worker reports every event because main counts sessions
+        -- from them; only the ones worth reading reach the log, and they
+        -- are printed in the same shape as an in-process FTP so the
+        -- output does not depend on which thread happens to be serving.
+        local kind, detail = line:match("^EV (%S+) ?(.*)$")
+        if kind then
+            if LOUD[kind] then
+                log.log(("[FTP] %s %s"):format(kind, detail))
+            end
+        else
+            log.log("[FTP] " .. line)
+        end
     end)
     if host.stopped then
         log.log("[FTP] worker stopped; no FTP until the next rebind")
@@ -267,7 +316,11 @@ end
 
 local function service_rpc_worker(host)
     rpc_host.drain_status(host, function(line)
-        log.log("[RPCW] " .. line)
+        -- RPC's own per-request events stay off the console for the same
+        -- reason FTP's do: they are the busiest thing the launcher does
+        -- and they say nothing an operator can act on.
+        if line:find("RELAUNCH-ACK", 1, true) then return end
+        log.log("[RPC] " .. line)
     end)
     if host.relaunch_ack then
         host.relaunch_ack = false
@@ -366,10 +419,18 @@ local function start_network(ffi, info)
     end
     M.rpc_fd,M.ftp_fd,M.pasv_fd=fds.rpc,fds.ftp,fds.pasv
     M.listeners=order
-    log.log(("[NET] RPC %s:%d (%s) / FTP %s:%d / PASV :%d ready, no auth")
-        :format(socket.ip or "?",REPL_PORT,
-                M.rpc_worker and "worker thread" or "main thread",
-                socket.ip or "?",FTP_PORT,PASV_PORT))
+    -- One line each, naming the thing an operator cannot otherwise see:
+    -- which thread serves, and the timer frequency the worker measured
+    -- (its timeouts are scaled by it, so a wrong one is worth noticing).
+    if M.rpc_worker then
+        log.log(("[RPC] worker thread serving, timer %.4f MHz")
+            :format((M.rpc_worker.timer_hz or 0)/1e6))
+    end
+    if M.ftp_worker then
+        log.log(("[FTP] worker thread serving, filesystem lock shared with main"))
+    end
+    log.log(("[NET] RPC %s:%d / FTP %s:%d / PASV :%d ready, no auth")
+        :format(socket.ip or "?",REPL_PORT,socket.ip or "?",FTP_PORT,PASV_PORT))
     M.recovering,M.net_pending_logged,M.last_retry_error,M.io_errors,M.wake_pending=
         false,false,nil,0,false
     M.next_ip_check=love.timer.getTime()+IP_CHECK_SECONDS

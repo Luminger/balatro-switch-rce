@@ -81,6 +81,15 @@ fully contained in the head); `running` means still executing; absent
 means it never arrived. `bl_rpc.BlRpcClient.settle(pending)` implements
 this; there is deliberately no re-send API.
 
+`journal` entries carry `t0` and `t1` from the CONSOLE's clock, so
+`t1 - t0` is what a request actually cost there. A duration measured by
+the client includes the network and the console's scheduler, which over
+Wi-Fi to a handheld is most of it - measured here, `return 41+1` cost
+0.17 ms on the console inside a 141 ms round trip. Anything
+timing-sensitive has to use the server's number, or it tunes for the
+network. `bl_rpc.BlRpcClient.timed()` returns both, and `rpc.py --time`
+prints them side by side.
+
 `attest` is registered by whichever side serves. A worker-hosted server
 reports `{state, host, build, port, sdk, forwards}`; the in-process
 fallback reports `{state, build, handled, sdk}`.

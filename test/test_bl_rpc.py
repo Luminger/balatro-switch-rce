@@ -147,3 +147,71 @@ class CallTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TimingTests(unittest.TestCase):
+    """Console-side durations.
+
+    A round trip measured by the client includes the network and the
+    console's scheduler; over Wi-Fi to a handheld that is most of it. The
+    server stamps t0 and t1 from its own clock, so the difference is what
+    the work cost. Calibrating against the wrong one tunes for the wrong
+    thing, which is the whole reason these exist.
+    """
+
+    class FakeClient(bl_rpc.BlRpcClient):
+        def __init__(self, entries, seq=10):
+            self._entries = entries
+            self._seq = seq
+            self.calls = []
+
+        def call(self, method, params=None):
+            self.calls.append((method, params))
+            if method == "ping":
+                return {"seq": self._seq}
+            if method == "journal":
+                after = (params or {}).get("after_seq", 0)
+                return [e for e in self._entries if e["seq"] > after]
+            return "result-of-" + method
+
+    def test_timings_reports_server_side_duration(self):
+        c = self.FakeClient([
+            {"seq": 11, "method": "eval", "t0": 100.0, "t1": 100.25,
+             "state": "done", "code": 0},
+        ])
+        t = c.timings()
+        self.assertEqual(len(t), 1)
+        self.assertAlmostEqual(t[0]["duration"], 0.25)
+        self.assertEqual(t[0]["method"], "eval")
+
+    def test_incomplete_entries_are_skipped(self):
+        # A request still running has no t1; reporting it as duration 0
+        # would be a measurement of nothing.
+        c = self.FakeClient([
+            {"seq": 11, "method": "eval", "t0": 1.0, "state": "running"},
+            {"seq": 12, "method": "ping", "t0": 2.0, "t1": 2.5,
+             "state": "done", "code": 0},
+        ])
+        t = c.timings()
+        self.assertEqual([e["seq"] for e in t], [12])
+
+    def test_timed_matches_its_own_request(self):
+        # The duration must belong to THIS call, not to whatever else the
+        # server happened to run.
+        c = self.FakeClient([
+            {"seq": 9, "method": "eval", "t0": 0.0, "t1": 9.0,
+             "state": "done", "code": 0},     # older, must not be picked
+            {"seq": 11, "method": "eval", "t0": 100.0, "t1": 100.5,
+             "state": "done", "code": 0},
+        ], seq=10)
+        result, duration = c.timed("eval", {"chunk": "return 1"})
+        self.assertEqual(result, "result-of-eval")
+        self.assertAlmostEqual(duration, 0.5)
+
+    def test_timed_reports_unknown_rather_than_guessing(self):
+        # The journal is a 64-deep ring; a busy server ages entries out.
+        # An absent entry is unknown, not zero.
+        c = self.FakeClient([], seq=10)
+        result, duration = c.timed("eval", {"chunk": "return 1"})
+        self.assertEqual(result, "result-of-eval")
+        self.assertIsNone(duration)

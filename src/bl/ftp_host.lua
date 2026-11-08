@@ -50,7 +50,7 @@ function M.start_worker(deps)
         offsets[#offsets + 1] = ("[%q]=%d"):format(k, v)
     end
 
-    local host, why = worker_host.start(deps, {
+    local host, why, lines = worker_host.start(deps, {
         program = M.WORKER_PROGRAM,
         ctl = M.CTL_CHANNEL,
         status = M.STATUS_CHANNEL,
@@ -67,7 +67,7 @@ function M.start_worker(deps)
             {"lock_address", region.address},
             {"lock_timeout", deps.lock_timeout},
         }})
-    if not host then return nil, why end
+    if not host then return nil, why, lines end
 
     host.kind = "worker"
     host.port, host.passive_port = deps.port, deps.passive_port

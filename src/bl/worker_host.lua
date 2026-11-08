@@ -65,12 +65,15 @@ function M.start(deps, spec)
                 host.ready = true
                 return host
             end
-            if message:find("FATAL", 1, true) then return nil, message end
+            if message:find("FATAL", 1, true) then
+                return nil, message, host.lines
+            end
             message = status:pop()
         end
         if deps.wait then deps.wait(0.02) end
     end
-    return nil, ("worker did not report READY within %ss"):format(timeout)
+    return nil, ("worker did not report READY within %ss"):format(timeout),
+           host.lines
 end
 
 -- Drain the worker's status channel. Called from main's tick, so it is
