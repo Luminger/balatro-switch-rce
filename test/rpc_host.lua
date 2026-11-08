@@ -222,4 +222,90 @@ return function(T, H)
                 ctl.queue[1] == "stop" and host.stopping == "network resume")
         T.check("stopping nothing is safe", pcall(rpc_host.stop, nil))
     end
+
+    -- --------------------------------------------------- the FTP host
+    -- Same shape, but it brings a SECOND filesystem writer into being,
+    -- and two concurrent writers crash this port. So it must refuse to
+    -- start unless the lock could be established.
+    do
+        local ftp_host = require("bl.ftp_host")
+        local lockmod = require("bl.lock")
+        local ffi = require("ffi")
+
+        local function ftp_rig(over)
+            local deps = rig()
+            deps.worker = {measure_hz = function() return 31250000 end}
+            deps.lock = lockmod
+            deps.shm = {create = function(_, size)
+                local buf = ffi.new("uint8_t[?]", size + 64)
+                local raw = tonumber(ffi.cast("uintptr_t", buf))
+                local base = raw + ((64 - raw % 64) % 64)
+                return {address = base, size = size, buf = buf}
+            end}
+            -- A real ffi: the lock is built over actual memory here, so
+            -- its loads and stores are genuinely exercised.
+            deps.ffi = ffi
+            deps.port, deps.passive_port = 5000, 5001
+            for k, v in pairs(over or {}) do deps[k] = v end
+            return deps
+        end
+
+        local deps = ftp_rig()
+        deps.on_wait = function()
+            deps.thread.getChannel(ftp_host.STATUS_CHANNEL):push("READY")
+        end
+        local host, why = ftp_host.start_worker(deps)
+        T.check("the ftp worker starts and reports ready", host ~= nil, why)
+        T.check("it runs the ftp worker program",
+                host and host.program == "bl/ftp_worker.lua")
+        T.check("both ports are carried",
+                host.port == 5000 and host.passive_port == 5001)
+        T.check("main gets its end of the shared lock",
+                host.lock ~= nil and host.lock.party == lockmod.PARTY_MAIN)
+
+        local ctl = deps.thread.getChannel(ftp_host.CTL_CHANNEL)
+        local cfg = {}
+        local q = {}
+        -- read back what was pushed
+        local v = ctl:pop()
+        while v ~= nil do q[#q+1] = v v = ctl:pop() end
+        for i = 1, #q - 1, 2 do cfg[q[i]] = q[i+1] end
+        T.check("the worker is told where the lock lives",
+                cfg.lock_address ~= nil)
+        T.check("the worker is told both ports",
+                cfg.port == 5000 and cfg.passive_port == 5001)
+
+        -- Without ordering primitives there is no lock, and without a lock
+        -- a second writer is the crash. Refuse rather than start.
+        local nosync = ftp_rig({sync = {bind = function()
+            return nil, "no barrier gadget" end}})
+        local h2, why2 = ftp_host.start_worker(nosync)
+        T.check("no sync primitives means no ftp worker at all",
+                h2 == nil and tostring(why2):find("sync", 1, true) ~= nil)
+
+        local nohz = ftp_rig({worker = {measure_hz = function()
+            return nil, "gadget mismatch" end}})
+        T.check("an uncalibrated timer stops the ftp worker starting",
+                ftp_host.start_worker(nohz) == nil)
+
+        -- Session counting: main cannot see the worker's sockets, and the
+        -- relaunch gate refuses while a transfer is in flight.
+        local h3 = {}
+        T.check("a fresh host reports no sessions",
+                ftp_host.sessions_open(h3) == 0)
+        ftp_host.note_event(h3, "EV connect 10.0.0.9:5555 fd=3 1/4")
+        ftp_host.note_event(h3, "EV connect 10.0.0.9:5556 fd=4 2/4")
+        T.check("connects are counted", ftp_host.sessions_open(h3) == 2)
+        ftp_host.note_event(h3, "EV disconnect 10.0.0.9:5555 fd=3 QUIT")
+        T.check("disconnects are counted", ftp_host.sessions_open(h3) == 1)
+        ftp_host.note_event(h3, "EV command 10.0.0.9:5556 LIST")
+        T.check("other events do not move the count",
+                ftp_host.sessions_open(h3) == 1)
+        ftp_host.note_event(h3, "EV disconnect 10.0.0.9:5556 fd=4 QUIT")
+        ftp_host.note_event(h3, "EV disconnect stray")
+        T.check("the count cannot go negative",
+                ftp_host.sessions_open(h3) == 0)
+        ftp_host.note_event(h3, "not an event line")
+        T.check("a non-event line is ignored", ftp_host.sessions_open(h3) == 0)
+    end
 end

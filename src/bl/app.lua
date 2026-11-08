@@ -8,6 +8,7 @@ local resolve = require("bl.resolve")
 local call    = require("bl.call")
 local services= require("bl.services")
 local rpc_host= require("bl.rpc_host")
+local ftp_host= require("bl.ftp_host")
 
 local M = {state="first-frame", log=log, console=console, hooks=hooks}
 local REPL_PORT, FTP_PORT, PASV_PORT = 9026, 5000, 5001
@@ -35,8 +36,13 @@ local function status()
         -- A dagger marks RPC served from the main thread: it works, but
         -- it is the degraded mode, and that should be visible on the
         -- console rather than buried in the log.
-        local mark = M.rpc_worker and "" or "*"
-        return ("RPC %s:%d%s    FTP %s:%d"):format(ip,REPL_PORT,mark,ip,FTP_PORT)
+        -- A star marks a service still served from the main thread: it
+        -- works, but it is the degraded mode and should be visible on the
+        -- console rather than buried in the log.
+        local rmark = M.rpc_worker and "" or "*"
+        local fmark = M.ftp_worker and "" or "*"
+        return ("RPC %s:%d%s    FTP %s:%d%s"):format(ip,REPL_PORT,rmark,
+                                                    ip,FTP_PORT,fmark)
     end
     local label = LABEL[M.state] or M.state:upper()
     if M.state=="ui-only" then
@@ -177,11 +183,82 @@ local function start_rpc(ffi, info, socket, _unused)
     return host_or_why
 end
 
+-- Start FTP in its own thread, falling back to this one.
+--
+-- Unlike RPC, this worker brings a SECOND filesystem writer into
+-- existence, and two concurrent writers crash this port's PhysFS. So the
+-- worker only starts if a two-party lock could be established, and main
+-- immediately puts its own log and stage writes behind the same lock. If
+-- either half fails, FTP stays in this thread, where there is only one
+-- writer and the question does not arise.
+local function start_ftp(ffi, info, socket)
+    if not (love.thread and love.thread.newThread) then return nil end
+    if not require("bl.ffi_call").ready then
+        log.log("[FTP] native bridge unproven in this process; "
+            .. "serving from the main thread")
+        return nil
+    end
+    local ok, host_or_why = pcall(function()
+        return ftp_host.start_worker({
+            thread = love.thread,
+            worker = require("bl.worker"),
+            shm = require("bl.shm"),
+            sync = require("bl.sync"),
+            lock = require("bl.lock"),
+            ffi = ffi, info = info,
+            call_api = M.call,
+            call = function(target, args)
+                return require("bl.ffi_call").gp_invoke(
+                    ffi, love.graphics.present, info, target, args or {})
+            end,
+            clock = love.timer.getTime,
+            wait = love.timer.sleep,
+            port = FTP_PORT, passive_port = PASV_PORT,
+            ip = socket.ip,
+            build_id = require("bl.stamp").compute(),
+            on_status = function(line) log.log("[FTPW] " .. line) end,
+        })
+    end)
+    if not ok then
+        log.log("[FTP] worker start raised: " .. tostring(host_or_why))
+        return nil
+    end
+    if not host_or_why then
+        log.log("[FTP] worker unavailable, serving from the MAIN THREAD")
+        return nil
+    end
+    -- From here main is no longer the only writer. Its log and stage
+    -- records go through the same lock the worker holds; doing this after
+    -- the worker is already running would leave a window where both write
+    -- freely, which is exactly the crash.
+    local locked = require("bl.lockedfs").wrap(love.filesystem,
+        host_or_why.lock, {timeout = 5, clock = love.timer.getTime})
+    log.set_filesystem(locked)
+    M.locked_fs = locked
+    log.stage("ftp-worker", ("port=%d pasv=%d"):format(FTP_PORT, PASV_PORT))
+    return host_or_why
+end
+
 -- Run one tick of the worker-hosted RPC from the main thread.
 --
 -- Two jobs, both bounded: answer whatever main-target evals the worker has
 -- forwarded, and drain its status channel so worker lines reach the
 -- console log. Neither may run unbounded - this is the thread that draws.
+local function service_ftp_worker(host)
+    ftp_host.drain_status(host, function(line)
+        ftp_host.note_event(host, line)
+        log.log("[FTPW] " .. line)
+    end)
+    if host.stopped then
+        log.log("[FTP] worker stopped; no FTP until the next rebind")
+        -- Main is the only writer again, so the lock is no longer needed
+        -- and keeping it would mean blocking on a partner that is gone.
+        log.set_filesystem(nil)
+        M.locked_fs = nil
+        M.ftp_worker = nil
+    end
+end
+
 local function service_rpc_worker(host)
     rpc_host.drain_status(host, function(line)
         log.log("[RPCW] " .. line)
@@ -238,17 +315,11 @@ local function start_network(ffi, info)
     log.log("[NET] IP "..tostring(socket.ip).."; socket pool initialized")
     -- One all-or-nothing bind: a partial bind would leak listeners, and a
     -- leaked listener holds its port until the process really restarts.
-    -- The RPC port is deliberately NOT bound here: the worker binds it in
-    -- its own VM, and binding it twice would leave a listener owned by
-    -- nobody. The in-process fallback binds it only if the worker could
-    -- not start.
-    local fds, order=services.bind(socket,{
-        {name="ftp", port=FTP_PORT},
-        {name="pasv", port=PASV_PORT}})
-    if not fds then
-        socket.phase=nil
-        return startup_error(tostring(order))
-    end
+    -- No port is bound here yet. Each service binds its own in whichever
+    -- VM actually serves it: binding twice would leave a listener owned
+    -- by nobody, and a leaked listener holds its port until the process
+    -- really restarts.
+    local fds, order={}, {}
     socket.phase=nil
     local deps={io=socket:transport(), fs=love.filesystem,
                 rpc=require("bl.rpc"), ftp=require("bl.ftp_server")}
@@ -267,8 +338,18 @@ local function start_network(ffi, info)
             order[#order+1]=rpc_fd
             M.rpc=services.rpc(deps,rpc_fd,rpc_options())
         end
-        M.ftp=services.ftp(deps,fds,{ip=socket.ip, passive_port=PASV_PORT,
-                                     on_event=events("FTP")})
+        M.ftp_worker=start_ftp(ffi,info,socket)
+        if not M.ftp_worker then
+            local ftp_fd, ftp_why=socket:listener(FTP_PORT)
+            assert(ftp_fd, "FTP listener: "..tostring(ftp_why))
+            local pasv_fd, pasv_why=socket:listener(PASV_PORT)
+            assert(pasv_fd, "PASV listener: "..tostring(pasv_why))
+            fds.ftp, fds.pasv=ftp_fd, pasv_fd
+            order[#order+1]=ftp_fd
+            order[#order+1]=pasv_fd
+            M.ftp=services.ftp(deps,fds,{ip=socket.ip, passive_port=PASV_PORT,
+                                         on_event=events("FTP")})
+        end
     end)
     if not built then
         if M.rpc_worker then rpc_host.stop(M.rpc_worker,"startup failed") end
@@ -379,7 +460,9 @@ local function halt_network(why)
     M.relaunch_pending,M.relaunch_ack_sent=nil,nil
     log.log("[ERROR] network stopped: "..tostring(why))
     if M.rpc_worker then rpc_host.stop(M.rpc_worker,"server stopped") end
-    M.rpc_worker=nil
+    if M.ftp_worker then ftp_host.stop(M.ftp_worker,"server stopped") end
+    M.rpc_worker,M.ftp_worker=nil,nil
+    log.set_filesystem(nil)
     services.close_server(M.rpc,"server stopped")
     services.close_server(M.ftp,"server stopped")
     services.unbind(M.net,M.listeners)
@@ -392,7 +475,9 @@ local function reconnect(reason)
     M.relaunch_pending,M.relaunch_ack_sent=nil,nil
     log.log("[NET] rebinding after "..reason)
     if M.rpc_worker then rpc_host.stop(M.rpc_worker,"network resume") end
-    M.rpc_worker=nil
+    if M.ftp_worker then ftp_host.stop(M.ftp_worker,"network resume") end
+    M.rpc_worker,M.ftp_worker=nil,nil
+    log.set_filesystem(nil)
     services.close_server(M.rpc,"network resume")
     services.close_server(M.ftp,"network resume")
     services.unbind(M.net,M.listeners)
@@ -429,6 +514,15 @@ end
 
 -- Called only from the main-thread RPC evaluator. Scheduling is not the
 -- request itself: we must first send the reply and close that TCP client.
+-- How many FTP sessions are open, wherever FTP is being served. Main
+-- cannot see a worker's sockets, so the worker reports its connects and
+-- disconnects and this counts them.
+function M:ftp_sessions_open()
+    if self.ftp_worker then return ftp_host.sessions_open(self.ftp_worker) end
+    if self.ftp then return self.ftp:sessions_open() end
+    return 0
+end
+
 function M:scheduleRelaunch()
     if self.state~="serving" then
         return "refused: no active RPC request in a serving title"
@@ -439,7 +533,7 @@ function M:scheduleRelaunch()
     -- relaunch rather than to whatever reply happens to follow.
     if self.rpc_worker then
         if self.relaunch_pending then return "refused: relaunch already pending" end
-        if self.ftp and self.ftp:sessions_open()>0 then
+        if self:ftp_sessions_open()>0 then
             return "refused: FTP session active"
         end
         if not rpc_host.arm_relaunch(self.rpc_worker) then
@@ -453,7 +547,7 @@ function M:scheduleRelaunch()
         return "refused: no active RPC request in a serving title"
     end
     if self.relaunch_pending then return "refused: relaunch already pending" end
-    if self.ftp and self.ftp:sessions_open()>0 then
+    if self:ftp_sessions_open()>0 then
         return "refused: FTP session active"
     end
     self.relaunch_pending=true
@@ -537,8 +631,15 @@ function M.tick(dt)
         rok,rstatus=pcall(M.rpc.step,M.rpc)
         if not rok then halt_network("RPC: "..tostring(rstatus));return end
     end
-    local fok,fstatus=pcall(M.ftp.step,M.ftp)
-    if not fok then halt_network("FTP: "..tostring(fstatus));return end
+    local fstatus
+    if M.ftp_worker then
+        local fok,why=pcall(service_ftp_worker,M.ftp_worker)
+        if not fok then log.log("[FTPW] main-side service error: "..tostring(why)) end
+    elseif M.ftp then
+        local fok
+        fok,fstatus=pcall(M.ftp.step,M.ftp)
+        if not fok then halt_network("FTP: "..tostring(fstatus));return end
+    end
     local bad_listener=(type(rstatus)=="string" and rstatus:find("^accept:")) or
                        (type(fstatus)=="string" and fstatus:find("^accept:"))
     M.io_errors=bad_listener and ((M.io_errors or 0)+1) or 0
@@ -578,6 +679,7 @@ function M.tick(dt)
         end
         log.log("[SYS] OS accepted title relaunch; exiting normally")
         if M.rpc_worker then rpc_host.stop(M.rpc_worker,"title relaunch") end
+        if M.ftp_worker then ftp_host.stop(M.ftp_worker,"title relaunch") end
         services.close_server(M.ftp,"title relaunch")
         shutdown()
         services.unbind(M.net,M.listeners)
