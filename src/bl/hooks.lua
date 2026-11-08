@@ -41,12 +41,25 @@ function M.install(handlers)
             -- Self-healing works because update and draw heal each other:
             -- whichever hook survives re-wraps the one that was replaced.
             M.verify()
+            local status_ok, text = pcall(handlers.status or function() return "" end)
+            local status = status_ok and text or "status unavailable"
+            -- Frame gating: the console's content only changes on a clock
+            -- tick, a log event or a status change. When nothing changed,
+            -- skip the ENTIRE draw - including the clear in the shadowed
+            -- main.lua - and return false so the custom love.run in
+            -- main.lua also skips present(): an undrawn buffer must never
+            -- be presented (that is what flickered). The front buffer
+            -- simply keeps displaying the last presented frame, which the
+            -- port's own error handler has always relied on at 10 fps.
+            if console.visible and console.needs_frame
+               and not console.needs_frame(status) then
+                return false
+            end
             if real and pcall(real, ...) and handlers.frame_drawn then
                 pcall(handlers.frame_drawn)
             end
             if console.visible then
-                local status_ok, text = pcall(handlers.status or function() return "" end)
-                local ok, err = pcall(console.draw, status_ok and text or "status unavailable")
+                local ok, err = pcall(console.draw, status)
                 if ok then
                     M.console_failed = false  -- re-arm: report every failure
                 elseif not M.console_failed then
@@ -54,6 +67,7 @@ function M.install(handlers)
                     log.log("[ERROR] console draw: " .. tostring(err))
                 end
             end
+            return true
         end
     end
 

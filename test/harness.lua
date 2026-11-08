@@ -22,6 +22,7 @@ end
 function H.install()
     H.files, H.channels, H.threads = {}, {}, {}
     H.drawn, H.printed, H.rects = 0, {}, {}
+    H.canvas_blits, H.deny_canvas, H.active_canvas = 0, false, nil
     _G.love = {
         filesystem = {
             getInfo = function(n)
@@ -106,26 +107,44 @@ function H.install()
             end,
             draw = function(obj,x,y)
                 H.drawn = H.drawn + 1
+                local on_canvas = H.active_canvas ~= nil
+                if type(obj) == "table" and obj.is_canvas then
+                    H.canvas_blits = H.canvas_blits + 1
+                    H.canvas_blit_targets = H.canvas_blit_targets or {}
+                    H.canvas_blit_targets[H.canvas_blits] = on_canvas
+                    return
+                end
                 local chars = {}
                 for _, gl in ipairs(obj.glyphs or {}) do chars[#chars+1]=gl.ch end
                 H.printed[#H.printed+1] = {text=table.concat(chars),x=x,y=y,
-                                             baked=true,glyphs=#(obj.glyphs or {})}
+                                             baked=true,glyphs=#(obj.glyphs or {}),
+                                             on_canvas=on_canvas}
             end,
-            setFont = function() end, setCanvas = function() end, setShader = function() end,
+            setFont = function() end, setShader = function() end,
+            newCanvas = function(w, h)
+                if H.deny_canvas then error("canvas unavailable", 0) end
+                return { is_canvas = true, w = w, h = h }
+            end,
+            setCanvas = function(c) H.active_canvas = c end,
             setBlendMode = function() end, origin = function() end, setColor = function() end,
             clear = function() end,
             -- Recorded so layout tests can assert bands and rules, not just text.
             rectangle = function(mode,x,y,w,hh)
-                H.rects[#H.rects+1]={mode=mode,x=x,y=y,w=w,h=hh}
+                H.rects[#H.rects+1]={mode=mode,x=x,y=y,w=w,h=hh,
+                                      on_canvas=H.active_canvas~=nil}
             end,
             print = function(text,x,y)
                 H.drawn = H.drawn + 1
-                H.printed[#H.printed+1] = {text=tostring(text),x=x,y=y}
+                local on_canvas = H.active_canvas ~= nil
+                H.printed[#H.printed+1] = {text=tostring(text),x=x,y=y,
+                                          on_canvas=on_canvas}
             end,
             printf = function(text,x,y,limit,align)
                 H.drawn = H.drawn + 1
+                local on_canvas = H.active_canvas ~= nil
                 H.printed[#H.printed+1] = {text=tostring(text),x=x,y=y,
-                                             limit=limit,align=align}
+                                             limit=limit,align=align,
+                                             on_canvas=on_canvas}
             end,
             present = function() H.presented = H.presented + 1 end,
             isActive = function() return true end,

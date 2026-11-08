@@ -85,6 +85,10 @@ end
 
 -- Lines are stored already stamped, so the screen, the savedata file and an
 -- RPC reader all see identical text; nothing re-derives a time later.
+-- Bumped by every rendered line; the console's frame cache rebuilds when
+-- it changes, so a new log event forces exactly one repaint.
+M.generation = 0
+
 function M.log(msg)
     msg = tostring(msg)
     local stamp = M.timestamp()
@@ -92,6 +96,7 @@ function M.log(msg)
         local stamped = stamp .. "  " .. line
         M.lines[#M.lines + 1] = stamped
         append_file(stamped)
+        M.generation = M.generation + 1
     end
     while #M.lines > M.max do table.remove(M.lines, 1) end
     return msg

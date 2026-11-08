@@ -59,7 +59,7 @@ return function(T,H)
     log.lines={}
     for i=1,180 do log.lines[i]=("event %03d"):format(i) end
     local console=require("bl.console")
-    console.clock=function() return "12:34:56" end
+    console.clock=function() return "2026-11-08 12:34:56 UTC" end
     console.draw("RPC 192.168.131.151:9026    FTP 192.168.131.151:5000")
     local brand,credit,recent,evicted=false,false,false,true
     local bar_y=H.printed[1].y
@@ -157,6 +157,7 @@ return function(T,H)
           console.grid==nil)
     H.printed={}
     log.lines[181]="event 181"
+    console.invalidate() -- direct line mutation bypasses the generation
     console.draw("RPC 192.168.131.151:9026    FTP 192.168.131.151:5000")
     check("status bar stays pinned when events advance",H.printed[1].y==bar_y)
     H.printed={}
@@ -173,6 +174,7 @@ return function(T,H)
     for i=1,6 do log.lines[i]=("event %03d"):format(i) end
     log.lines[7]=long
     H.printed={}
+    console.invalidate()
     console.draw("RPC 192.168.131.151:9026    FTP 192.168.131.151:5000")
     local cell=console.metrics().cell
     check("console renders with a monospace cell",console.metrics().mono and cell>0)
@@ -210,4 +212,77 @@ return function(T,H)
     check("short lines are not folded",console.fold("event 001",80,14)==nil)
     local same=console.fold(stamped,80,tag_indent)
     check("folding is cached per width",same==rows)
+
+    -- The real app clock carries the date and the process timezone
+    check("app clock shows date, time and timezone",
+          (function()
+              local app=require("bl.app")
+              local c=app.clock()
+              -- %Z is the process-local zone (UTC on console, the host's
+              -- zone in tests); only require that SOMETHING is reported
+              return c:match("^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d ")
+                  and #c>19 and not c:find("%%")
+          end)())
+
+    -- Frame gating: an unchanged frame neither draws nor presents (the
+    -- custom love.run skips present for gated frames); a change draws
+    do
+        local status="RPC 192.168.131.151:9026    FTP 192.168.131.151:5000"
+        console.invalidate()
+        check("a changed frame is needed",
+              console.needs_frame(status)==true)
+        H.printed,H.rects={},{}
+        console.draw(status)
+        check("the repaint renders",#H.printed>0)
+        check("a clean frame is not needed",
+              console.needs_frame(status)==false,
+              "needs_frame after draw")
+        console.clock=function() return "12:34:57" end
+        check("a clock tick needs a frame again",
+              console.needs_frame(status)==true)
+        console.draw(status)
+        log.log("gate probe event")
+        check("a new log line needs a frame",
+              console.needs_frame(status)==true)
+        console.draw(status)
+        check("idle again after the draw",
+              console.needs_frame(status)==false)
+        console.clock=function() return "12:34:58" end
+        -- the hooks wrapper must skip the WHOLE draw on a gated frame
+        -- (including the clear in the shadowed main.lua) and report it,
+        -- so the custom run loop also skips present()
+        local real_calls,frame_drawn=0,0
+        local hooks=require("bl.hooks")
+        hooks.install({
+            status=function() return status end,
+            frame_drawn=function() frame_drawn=frame_drawn+1 end,
+        })
+        local drew
+        local hooked=hooks.wrappers.draw(function()
+            real_calls=real_calls+1
+            love.graphics.clear(0,0,0,1)
+        end)
+        -- the clock change is still pending, so the first hooked frame
+        -- draws (clear + repaint) and reports true
+        drew=hooked()
+        check("a changed frame draws and is reported",
+              drew==true and real_calls==1 and frame_drawn==1,
+              ("drew=%s real=%d drawn=%d"):format(tostring(drew),
+                                                   real_calls,frame_drawn))
+        drew=hooked()
+        drew=hooked()
+        check("gated frames skip the clear and the console",
+              drew==false and real_calls==1 and frame_drawn==1,
+              ("drew=%s real=%d drawn=%d"):format(tostring(drew),
+                                                   real_calls,frame_drawn))
+        console.invalidate()
+        drew=hooked()
+        check("a change draws again through the hook",
+              drew==true and real_calls==2 and frame_drawn==2,
+              ("drew=%s real=%d drawn=%d"):format(tostring(drew),
+                                                   real_calls,frame_drawn))
+        console.draw(status) -- drain
+    end
+
+
 end

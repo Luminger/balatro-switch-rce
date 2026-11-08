@@ -198,20 +198,48 @@ local function event_color(line)
     return C.dim
 end
 
-function M.draw(status)
+-- Frame gating. The console's content only changes when the clock's
+-- second ticks, a log line arrives, the status changes or the resolution
+-- moves - yet the stock loop repaints AND PRESENTS at the title's frame
+-- rate. The custom love.run in the shadowed main.lua only enters the
+-- graphics block when the console needs a frame, so an unchanged frame
+-- neither draws nor presents: the front buffer simply keeps displaying
+-- (the port's error handler has always relied on exactly that between
+-- its 10 fps presents). Every presented frame is therefore a fully
+-- drawn one - presenting an undrawn back buffer is what flickered.
+-- The canvas approach was abandoned: this port's canvas stack produced
+-- three separate hardware-only rendering defects (userdata detection,
+-- silent target-reset, wrong color compositing).
+local frame = { w=0, h=0, clock=nil, status=nil, gen=-1, force=true }
+
+function M.invalidate() frame.force = true end
+
+-- The custom run loop calls this before entering the graphics block.
+-- status is the same string draw gets.
+function M.needs_frame(status)
+    if not M.visible then return true end
     local g = love.graphics
-    mono.budget = 8 -- per-frame bake allowance (see baked)
+    local w, h = g.getWidth(), g.getHeight()
+    local clock = M.clock and M.clock() or ""
+    local gen = log.generation or 0
+    return frame.force or frame.w ~= w or frame.h ~= h
+        or frame.clock ~= clock or frame.status ~= status
+        or frame.gen ~= gen
+end
+
+local function state_reset(g)
     pcall(g.setCanvas)
     pcall(g.setShader)
     pcall(g.origin)
     pcall(g.setBlendMode, "alpha")
-    -- The title sets scissor rectangles for its own UI; a stale scissor
-    -- clips the console to that region ("log only fills half the screen").
-    -- Disable it before drawing so the console always owns the full output.
     pcall(g.setScissor)
     pcall(g.setStencilTest)
     pcall(g.setColorMask)
-    local w,h = g.getWidth(),g.getHeight()
+end
+
+-- The full repaint, into whatever canvas is active.
+local function paint(g, w, h, status, clock)
+    mono.budget = 8 -- per-rebuild bake allowance (see baked)
     local f = font(h)
     if f then g.setFont(f) end
     local glyph_h = f and f:getHeight() or M.font_size
@@ -232,7 +260,6 @@ function M.draw(status)
     -- overflows the screen and repaints garbage over the top log rows.
     -- The full text lives in the log; the bar only needs the headline.
     if #state > 96 then state = state:sub(1, 93) .. "..." end
-    local clock = M.clock and M.clock() or ""
 
     -- Centred in the bar above its 2px accent rule, by the same rule as the
     -- footer: derive the baseline from the glyph height, never a constant.
@@ -301,6 +328,23 @@ function M.draw(status)
         put(g,rows[i].text,margin,y)
         y=y+step
     end
+end
+
+function M.draw(status)
+    local g = love.graphics
+    local w, h = g.getWidth(), g.getHeight()
+    local clock = M.clock and M.clock() or ""
+    local gen = log.generation or 0
+    local dirty = frame.force or frame.w ~= w or frame.h ~= h
+        or frame.clock ~= clock or frame.status ~= status
+        or frame.gen ~= gen
+    state_reset(g)
+    paint(g, w, h, status, clock)
+    frame.clock, frame.status = clock, status
+    -- re-read: the repaint itself may log, which bumps the generation
+    frame.gen = log.generation or gen
+    frame.w, frame.h = w, h
+    frame.force = false
 end
 
 return M

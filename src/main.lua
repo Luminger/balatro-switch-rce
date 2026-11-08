@@ -23,6 +23,48 @@ function love.load()
     end
 end
 
+-- Custom run loop. The stock LÖVE loop clears, draws and presents every
+-- frame; ours only enters the graphics block when the console actually
+-- needs one (a clock tick, a log event, a status change - see
+-- bl.console's needs_frame), and presents ONLY frames that were drawn.
+-- Presenting an undrawn buffer is what flickered; skipping both the
+-- draw and the present leaves the front buffer displaying the last
+-- frame, which this port's error handler has always relied on between
+-- its 10 fps presents. Events and love.update (the RPC/FTP state
+-- machines) keep running at the full loop rate.
+function love.run()
+    if love.load then
+        local ok, args = pcall(love.arg.parseGameArguments, arg)
+        pcall(love.load, ok and args or {}, arg)
+    end
+    if love.timer then love.timer.step() end
+    local dt = 0
+    return function()
+        if love.event then
+            love.event.pump()
+            for name, a, b, c, d, e, f in love.event.poll() do
+                if name == "quit" then
+                    if not love.quit or not love.quit() then
+                        return a or 0
+                    end
+                end
+                pcall(love.handlers[name], a, b, c, d, e, f)
+            end
+        end
+        if love.timer then dt = love.timer.step() end
+        if love.update then pcall(love.update, dt) end
+        if love.graphics and love.graphics.isActive() then
+            -- the hooks draw wrapper returns false for a gated frame:
+            -- neither draw nor present happened, keep the front buffer
+            local ok, drew = pcall(love.draw)
+            if ok and drew ~= false then
+                love.graphics.present()
+            end
+        end
+        if love.timer then love.timer.sleep(0.001) end
+    end
+end
+
 function love.update(dt)
     -- The launcher's hook does the work; nothing of ours belongs here.
 end

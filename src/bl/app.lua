@@ -18,8 +18,11 @@ local LABEL = {["first-frame"]="BOOTING", identifying="SCANNING",
 
 -- The clock is rendered separately, right-aligned by the console.
 function M.clock()
-    local ok, now = pcall(os.date,"%H:%M:%S")
-    return ok and now or "--:--:--"
+    -- Date and timezone beside the time: the process environment reports
+    -- UTC (the console's user timezone is not exported to the C locale),
+    -- so the label is the honest process-local zone, not a guess.
+    local ok, now = pcall(os.date, "%Y-%m-%d %H:%M:%S %Z")
+    return ok and now or "----.--.-- --:--:-- ---"
 end
 
 -- Serving: each service is shown as the address a client actually types,
