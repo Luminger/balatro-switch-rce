@@ -83,17 +83,14 @@ end
 -- any extra dispatch methods.
 function M.rpc(deps, listener, opts)
     local rpc = assert(deps.rpc, "no rpc module")
-    opts = opts or {}
-    return rpc.new(assert(deps.io, "no transport"), assert(listener, "no rpc listener"), {
-        clock = opts.clock,
-        idle_timeout = opts.idle_timeout,
-        max_clients = opts.max_clients,
-        on_event = opts.on_event,
-        on_stage = opts.on_stage,
-        eval_env = opts.eval_env,
-        eval_quota = opts.eval_quota,
-        dispatch = opts.dispatch,
-    })
+    assert(deps.io, "no transport")
+    assert(listener, "no rpc listener")
+    -- The options table is handed over WHOLE rather than copied key by
+    -- key. An explicit list bought nothing and silently dropped every
+    -- option added later: eval_target and eval_forward were lost that way,
+    -- so a worker-hosted server quietly reported itself as main-hosted and
+    -- refused to forward. bl.rpc reads the keys it knows about.
+    return rpc.new(deps.io, listener, opts or {})
 end
 
 -- Construct the FTP server.

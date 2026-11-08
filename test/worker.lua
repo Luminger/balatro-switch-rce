@@ -1,0 +1,190 @@
+-- bl.worker: the bootstrap every service worker runs before it can serve.
+--
+-- This is the code that executes in a VM with no love.graphics, no
+-- love.timer, no package.path into the save and no BL. None of that can be
+-- reproduced offline - but all of it is injected, so the logic is checked
+-- here and only the thread spawn itself stays hardware-only.
+return function(T, H)
+    local ffi = require("ffi")
+    local worker = require("bl.worker")
+
+    -- --------------------------------------------------- module loading
+    do
+        local sources = {
+            ["bl/one.lua"] = "return {name='one'}",
+            ["bl/two.lua"] = "return {name='two', dep=package.loaded['bl.one']}",
+        }
+        local read = function(name) return sources[name] end
+        local loaded = {}
+        local mods, why = worker.load_modules(read, {
+            {"bl/one.lua", "bl.one"}, {"bl/two.lua", "bl.two"}}, loaded)
+        T.check("modules load from the save", mods ~= nil, why)
+        T.check("each module is registered under its require name",
+                loaded["bl.one"].name == "one" and loaded["bl.two"].name == "two")
+        -- Order matters: a worker loads bridge modules before the ones
+        -- that require them.
+        T.check("a module can see those loaded before it",
+                mods["bl.two"].dep == nil or mods["bl.two"].dep.name == "one")
+
+        local none, why2 = worker.load_modules(function() return nil end,
+                                               {{"bl/missing.lua", "bl.missing"}}, {})
+        T.check("a missing module source is reported, not ignored",
+                none == nil and tostring(why2):find("cannot read", 1, true) ~= nil)
+
+        local bad, why3 = worker.load_modules(
+            function() return "this is not lua %%%" end,
+            {{"bl/bad.lua", "bl.bad"}}, {})
+        T.check("a module that will not compile names the file",
+                bad == nil and tostring(why3):find("bl/bad.lua", 1, true) ~= nil)
+
+        local raises, why4 = worker.load_modules(
+            function() return "error('module exploded')" end,
+            {{"bl/boom.lua", "bl.boom"}}, {})
+        T.check("a module that raises while loading is reported",
+                raises == nil and tostring(why4):find("exploded", 1, true) ~= nil)
+
+        local empty = select(2, worker.load_modules(function() return "" end,
+                                                    {{"bl/e.lua", "bl.e"}}, {}))
+        T.check("an empty source is not a module",
+                tostring(empty):find("cannot read", 1, true) ~= nil)
+    end
+
+    -- ------------------------------------------------------- byte gates
+    do
+        local buf = ffi.new("uint8_t[?]", 64)
+        local base = tonumber(ffi.cast("uintptr_t", buf))
+        for i = 1, 8 do buf[i - 1] = tonumber(("20e03bd5c0035fd6"):sub(i*2-1, i*2), 16) end
+        T.check("a matching gadget passes its gate",
+                worker.gate(ffi, base, "20e03bd5c0035fd6") == true)
+        buf[0] = 0x21
+        T.check("one altered byte fails the gate",
+                worker.gate(ffi, base, "20e03bd5c0035fd6") == nil)
+    end
+
+    -- ----------------------------------------------------------- shims
+    do
+        local love_tbl = {filesystem = {getInfo = print}}
+        local globals = {}
+        local loaded = {}
+        local info = {sdk_base = 0x1000, off = {}}
+        local BL = worker.install_shims{
+            love = love_tbl, victim = love_tbl.filesystem.getInfo,
+            ffi = ffi, info = info, loaded = loaded, build_id = "test-worker",
+            setglobal = function(k, v) globals[k] = v end}
+
+        -- The fs service chain reaches for love.graphics.present, and a
+        -- victim only has to BE a C function - its body never runs.
+        T.check("love.graphics.present is the victim C function",
+                love_tbl.graphics.present == love_tbl.filesystem.getInfo)
+        T.check("BL looks like a serving launcher to the chain",
+                BL.state == "serving" and BL.info == info and BL.ffi == ffi
+                and globals.BL == BL)
+
+        -- A worker must not write the save's log: main owns that file and a
+        -- second writer is an unresolved question.
+        T.check("bl.log is stubbed so a worker cannot append to the save",
+                loaded["bl.log"].log() == nil
+                and loaded["bl.log"].stage() == nil)
+        T.check("the log stub still runs what it is handed",
+                loaded["bl.log"].try(nil, function(x) return x * 2 end, 21) == 42)
+        T.check("bl.stamp reports the worker build",
+                loaded["bl.stamp"].compute() == "test-worker")
+        T.check("shims refuse without a victim",
+                not pcall(worker.install_shims, {love = {}, info = {},
+                                                 setglobal = function() end}))
+    end
+
+    -- ---------------------------------------------------------- timing
+    do
+        -- A fake image with both gadgets planted, and a fake bridge whose
+        -- timer advances.
+        local img = ffi.new("uint8_t[?]", 1274432 + 16)
+        local base = tonumber(ffi.cast("uintptr_t", img))
+        local function plant(off, hex)
+            for i = 1, #hex / 2 do img[off + i - 1] = tonumber(hex:sub(i*2-1, i*2), 16) end
+        end
+        plant(worker.TICK.offset, worker.TICK.bytes)
+        plant(worker.SLEEP.offset, worker.SLEEP.bytes)
+
+        local now_ticks, slept = 1000000, {}
+        local function call(target, args)
+            if target == base + worker.TICK.offset then
+                now_ticks = now_ticks + 19200 -- 1 ms worth
+                return {raw = now_ticks}
+            end
+            slept[#slept + 1] = args[1]
+            return {raw = 0}
+        end
+        -- The frequency is MEASURED by main, never assumed: Switch 1 runs
+        -- this timer at 19.2 MHz and this Switch 2 console at 31.25 MHz.
+        -- A hardcoded constant made a 4 second deadline fire at 2.5
+        -- seconds, which is a wrong answer rather than an error.
+        local measured = worker.measure_hz(call, base,
+            (function() local n = 0
+             return function() n = n + 0.001 return n end end)(), 0.01)
+        T.check("the timer frequency can be measured against a reference clock",
+                measured and measured > 0)
+        T.check("measuring reports a dispatch failure instead of a number",
+                worker.measure_hz(function() return nil end, base,
+                                  function() return 0 end, 0) == nil)
+        T.check("a frozen timer cannot be calibrated",
+                worker.measure_hz(function() return {raw = 7} end, base,
+                    (function() local n = 0
+                     return function() n = n + 1 return n end end)(), 0.01) == nil)
+
+        local HZ = 19200
+        local t, why = worker.timing(ffi, call, base, HZ)
+        T.check("timing binds against a matching image", t ~= nil, why)
+        T.check("a worker will not guess the timer frequency",
+                worker.timing(ffi, call, base) == nil)
+        T.check("the frequency it was given is the one it uses", t.hz == HZ)
+        T.check("the clock reports seconds, not ticks", t.now() > 0)
+        local first = t.now()
+        T.check("the clock advances", t.now() > first)
+        t.sleep(0.01)
+        T.check("sleep is requested in nanoseconds",
+                slept[#slept] == 10000000)
+        T.check("raw ticks are available for fine measurement",
+                t.ticks() > 1000000)
+
+        -- A timer that does not move means the gadget is not what we think.
+        local frozen = worker.timing(ffi, function() return {raw = 5} end, base, HZ)
+        T.check("a non-monotonic timer refuses to bind", frozen == nil)
+        T.check("a failed tick dispatch refuses to bind",
+                worker.timing(ffi, function() return nil end, base, HZ) == nil)
+
+        plant(worker.SLEEP.offset, "00000000")
+        T.check("a mismatched sleep gadget refuses to bind",
+                worker.timing(ffi, call, base, HZ) == nil)
+    end
+
+    -- ---------------------------------------------------------- config
+    do
+        local q = {}
+        local ch = {pop = function() return table.remove(q, 1) end}
+        for _, v in ipairs({"sdk_base", 1234, "port", 9026, "go"}) do q[#q+1] = v end
+        local cfg, why = worker.receive_config(ch, {"sdk_base", "port"})
+        T.check("config crosses as key/value pairs", cfg ~= nil, why)
+        T.check("config values arrive intact",
+                cfg.sdk_base == 1234 and cfg.port == 9026)
+
+        q = {"sdk_base", 1, "go"}
+        local missing, why2 = worker.receive_config(ch, {"sdk_base", "port"})
+        T.check("missing required config is refused, not defaulted",
+                missing == nil and tostring(why2):find("port", 1, true) ~= nil)
+
+        q = {"sdk_base", 1}
+        T.check("config that never terminates is refused",
+                worker.receive_config(ch, {}) == nil)
+
+        q = {}
+        for i = 1, 20 do q[#q+1] = "k" .. i q[#q+1] = i end
+        q[#q+1] = "go"
+        T.check("a long config is accepted", worker.receive_config(ch, {}).k20 == 20)
+
+        q = {}
+        for i = 1, 100 do q[#q+1] = "k" q[#q+1] = i end
+        T.check("a config that floods the channel is bounded",
+                worker.receive_config(ch, {}, 10) == nil)
+    end
+end

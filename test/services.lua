@@ -132,6 +132,18 @@ return function(T, H)
                 and captured.opts.max_clients==2 and captured.opts.eval_env==env
                 and captured.opts.eval_quota==123
                 and captured.opts.dispatch.attest~=nil)
+        -- Options are passed through whole. An explicit copy list dropped
+        -- eval_target and eval_forward when they were added, so a worker
+        -- server reported itself as main-hosted and refused to forward -
+        -- a silent wrong answer rather than an error.
+        local fwd = function() end
+        services.rpc({io={}, rpc=rpcmod}, 1,
+                     {eval_target="worker", eval_forward=fwd, future_option=7})
+        T.check("worker eval options are not dropped",
+                captured.opts.eval_target=="worker"
+                and captured.opts.eval_forward==fwd)
+        T.check("an option this module has never heard of still arrives",
+                captured.opts.future_option==7)
         T.check("rpc refuses a missing listener",
                 not pcall(services.rpc, {io={}, rpc=rpcmod}, nil, {}))
         T.check("rpc refuses a missing transport",

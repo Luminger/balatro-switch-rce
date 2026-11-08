@@ -51,6 +51,45 @@ allocating VM's collector. A buffer shared by address must be anchored for
 the consumer's whole lifetime, or allocated from something the collector
 does not own.
 
+### REV-5: the fast path exists and is measured (closes REV-1's open item)
+
+REV-1 left "the fast path" open. It is built and hardware-measured.
+
+**Native calls got 4x cheaper first.** A call cost 183 us - not the
+instruction, reaching it. This VM has the DynASM FFI blocks missing, so
+there is no direct call path, and in that same VM an ffi.cast costs ~1.4 us
+against ~0.2 us for a store through an existing pointer. construct() spent
+143 us on ~120 casts; call_ptr spent 40 us building a coroutine and two
+tostring()+pattern lookups per call. All of it was invariant and is now
+cached. 183 us -> 43 us, which benefits every native call the launcher
+makes, sockets included.
+
+**bl/shm.lua + bl/xthread.lua + bl/sync.lua.** love.thread threads share an
+address space, so there is no shared-memory object and NOTHING TO LEAK -
+which is why the address arbiter (svcWaitForAddress/svcSignalToAddress) was
+chosen over event handles, whose leak means TargetLocked until a real
+process restart.
+
+Because any ordering operation is a native call, the design amortises them:
+messages stage and publish together, space is handed back in batches, the
+read path needs no barrier at all (ARM orders a load against the load that
+produced its address), and a wake happens only when a consumer has
+announced in shared memory that it is asleep.
+
+Measured on console: empty poll 0.45 us and zero native calls; batched
+round trip 6.1 us/msg; unbatched 84 us; 60 KB messages at 324 MB/s; the
+arbiter's 50 ms timeout accurate to 0.3 ms.
+
+**bl/evalbridge.lua now rides the rings** and routes replies by id (the
+channel version would hand one client's result to another when more than
+one eval was parked). Hardware: three evals served in one tick and polled
+out of order, each getting its own answer; 225 us per round trip including
+loadstring and the eval; a 5 s timeout landing exactly.
+
+Still true: this is main's STATE, never a timing path. Time-critical work
+stays inside one worker and uses these rings directly.
+
+
 ### REV-2: spawn in a thread first, fall back to main only on failure
 Operator: "there's no reason for the threads not to work". Agreed - the
 fallback is not a hedge against the design, it is a cheap guard against the
