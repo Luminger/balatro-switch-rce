@@ -1,0 +1,136 @@
+-- bl.lockedfs: every filesystem call behind the cross-thread lock.
+--
+-- The thing being prevented is a crash, so the checks are about whether
+-- the lock is actually taken - a call that slips past it is not a wrong
+-- answer, it is a dead console.
+return function(T, H)
+    local lockedfs = require("bl.lockedfs")
+
+    local function fake_lock()
+        local l = {held = false, calls = 0, refuse = false}
+        function l:guard(f, timeout, clock, ...)
+            self.calls = self.calls + 1
+            if self.refuse then return false, "lock timeout: the other thread did not release" end
+            self.held = true
+            local r = {pcall(f, ...)}
+            self.held = false
+            if not r[1] then return false, r[2] end
+            return true, r[2]
+        end
+        return l
+    end
+
+    local function fake_fs(log)
+        local files = {}
+        return {
+            read = function(n) log[#log+1] = {"read", n} return files[n] end,
+            write = function(n, d) log[#log+1] = {"write", n, d} files[n] = d return true end,
+            append = function(n, d) log[#log+1] = {"append", n} files[n] = (files[n] or "") .. d return true end,
+            remove = function(n) log[#log+1] = {"remove", n} files[n] = nil return true end,
+            getInfo = function(n) log[#log+1] = {"getInfo", n} return files[n] and {size = #files[n]} end,
+            getDirectoryItems = function(n) log[#log+1] = {"items", n} return {"a", "b"} end,
+        }, files
+    end
+
+    -- Every call goes through the lock, including reads: the crash is in
+    -- PhysFS's bookkeeping, and a read walks what a write is mutating.
+    do
+        local calls = {}
+        local fs = fake_fs(calls)
+        local lock = fake_lock()
+        local wrapped = lockedfs.wrap(fs, lock)
+
+        T.check("write is locked",
+                wrapped.write("f.txt", "data") == true and lock.calls == 1)
+        T.check("read is locked too",
+                wrapped.read("f.txt") == "data" and lock.calls == 2)
+        wrapped.append("f.txt", "more")
+        wrapped.getInfo("f.txt")
+        wrapped.getDirectoryItems("/")
+        wrapped.remove("f.txt")
+        T.check("append, getInfo, listing and remove are all locked",
+                lock.calls == 6)
+        T.check("the wrapped call reaches the real filesystem",
+                #calls == 6 and calls[1][1] == "write" and calls[6][1] == "remove")
+        T.check("arguments cross unchanged",
+                calls[1][2] == "f.txt" and calls[1][3] == "data")
+    end
+
+    -- A method the wrapper does not know about must be ABSENT rather than
+    -- silently forwarded: an unlocked call is the failure being prevented.
+    do
+        local fs = fake_fs({})
+        fs.newFile = function() return "raw handle" end
+        local wrapped = lockedfs.wrap(fs, fake_lock())
+        T.check("an unknown method is not exposed unlocked",
+                wrapped.newFile == nil)
+        T.check("a method the filesystem lacks is not invented",
+                lockedfs.wrap({read = function() end}, fake_lock()).write == nil)
+    end
+
+    -- A refused lock must be an ordinary failure, never a silent
+    -- unprotected call.
+    do
+        local calls = {}
+        local fs = fake_fs(calls)
+        local lock = fake_lock()
+        lock.refuse = true
+        local wrapped = lockedfs.wrap(fs, lock)
+        local ok, why = wrapped.write("f.txt", "data")
+        T.check("a refused lock fails the call", ok == nil)
+        T.check("the reason says the lock timed out",
+                tostring(why):find("lock timeout", 1, true) ~= nil)
+        T.check("nothing reached the filesystem unprotected", #calls == 0)
+        T.check("refusals are counted", wrapped.refused == 1)
+    end
+
+    -- An error inside the filesystem is reported, not turned into success.
+    do
+        local lock = fake_lock()
+        local wrapped = lockedfs.wrap(
+            {write = function() error("disk exploded") end}, lock)
+        local ok, why = wrapped.write("f", "d")
+        T.check("a raising filesystem call is reported",
+                ok == nil and tostring(why):find("exploded", 1, true) ~= nil)
+        T.check("the lock was still released", lock.held == false)
+    end
+
+    -- read-modify-write is not safe just because each step is.
+    do
+        local calls = {}
+        local fs = fake_fs(calls)
+        local lock = fake_lock()
+        local wrapped = lockedfs.wrap(fs, lock)
+        fs.write("f.txt", "one")
+        local inside
+        local ok, value = wrapped:atomic(function()
+            inside = lock.held
+            local old = fs.read("f.txt")
+            fs.write("f.txt", old .. "+two")
+            return fs.read("f.txt")
+        end)
+        T.check("a sequence can be run as one critical section",
+                ok == true and value == "one+two")
+        T.check("the lock was held for the whole sequence", inside == true)
+        T.check("one acquisition covered the sequence", lock.calls == 1)
+    end
+
+    T.check("wrapping needs both a filesystem and a lock",
+            not pcall(lockedfs.wrap, nil, fake_lock())
+            and not pcall(lockedfs.wrap, {}, nil))
+
+    -- The log writes through whatever filesystem it is given, so it can be
+    -- put behind the same lock once a second writer exists.
+    do
+        local log = require("bl.log")
+        local calls = {}
+        local fs = fake_fs(calls)
+        log.set_filesystem(fs)
+        log.log("hello")
+        T.check("the log writes through the installed filesystem",
+                #calls > 0 and calls[1][1] == "append")
+        log.set_filesystem(nil)
+        T.check("clearing it falls back to love.filesystem",
+                log.set_filesystem(nil) == false)
+    end
+end

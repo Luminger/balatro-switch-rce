@@ -33,13 +33,32 @@ function M.timestamp()
     return ("%s.%03d"):format(ok and clock or "--:--:--", ms)
 end
 
+-- The filesystem this module writes through.
+--
+-- Normally love.filesystem directly. Once a second thread can also write,
+-- app.lua installs a bl.lockedfs wrapper instead: two concurrent writers
+-- crash this port's PhysFS, measured, so every writer must hold the same
+-- lock. Until that moment there IS no second writer, which is why log.lua
+-- works unwrapped from the first line of boot - long before the native
+-- bridge the lock needs even exists.
+local backend = nil
+
+function M.set_filesystem(fs)
+    backend = fs
+    return backend ~= nil
+end
+
+local function filesystem()
+    return backend or (love and love.filesystem)
+end
+
 local function append_file(msg)
-    local fs = love and love.filesystem
+    local fs = filesystem()
     if fs and fs.append then pcall(fs.append, LOG_FILE, tostring(msg) .. "\n") end
 end
 
 function M.phase(name)
-    local fs = love and love.filesystem
+    local fs = filesystem()
     if fs and fs.write then pcall(fs.write, PHASE_FILE, tostring(name)) end
     return name
 end
@@ -63,7 +82,7 @@ function M.stage(name, detail)
     name = tostring(name)
     local line = ("%s  STAGE %s %s"):format(M.timestamp(), name,
         detail ~= nil and tostring(detail) or "")
-    local fs = love and love.filesystem
+    local fs = filesystem()
     if fs and fs.append then pcall(fs.append, STAGE_FILE, line .. "\n") end
     if committer then
         local ok, committed, why = pcall(committer)
