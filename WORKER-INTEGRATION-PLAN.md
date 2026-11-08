@@ -126,17 +126,35 @@ in the launcher (commit 98fbe1a); only the BACKEND is injected at runtime
 from balatro-fs-race over RPC when mounts are actually wanted. Mounts are
 an exploit-time tool, not a launcher feature.
 
-### REV-4: concurrent love.filesystem writers is an UNRESOLVED hazard (new)
-Not mentioned in the original plan. Today main is the only writer (log,
-stage records, and FTP STOR all run on the main thread, serialized). Moving
-FTP to a worker creates a second concurrent PhysFS writer racing main's
-`log.log` and `log.stage`.
+### REV-4: concurrent love.filesystem writers CRASH this port (RESOLVED)
 
-The worker experiments did run FTP writes while main was logging without an
-observed crash, but that is NOT evidence of safety - it is exactly the kind
-of "worked until it didn't" that the thread-174357 and canvas episodes
-punished. Resolve before shipping: either establish PhysFS writer safety in
-this port, or route all save writes through a single writer thread.
+Measured, not assumed. Four runs of write + read-back cycles with
+self-describing payloads:
+
+  A  worker writes alone, main silent        400/400 clean
+  B  main writes alone, no worker            400/400 clean
+  C  both concurrently, unsynchronised       PROCESS DIED
+  D  both concurrently, every op under lock  400 + 400 clean
+
+Run C died with main on its 1st iteration and the worker on its 13th.
+One variable separates it from A and B: concurrency. The failure is a
+crash inside PhysFS rather than corruption - the files C left behind were
+intact, and D produced 0 torn lines across 801 appends.
+
+Consequence: FTP-in-a-worker (step 2) is GATED on bl/lock.lua, which must
+wrap every filesystem operation on both sides. Run D is that gate passing,
+under genuine contention (395 and 396 contended acquisitions out of 400).
+
+bl/lock.lua is Peterson's algorithm rather than a mutex because this Lua
+has no atomic compare-and-swap - ffi gives aligned loads and stores and
+nothing else, Horizon's own mutex does its CAS in userspace so
+svcArbitrateLock cannot be borrowed, and svcCreateEvent would hand back a
+handle whose leak means TargetLocked. Peterson's needs only aligned loads,
+aligned stores and a barrier, and is exactly a two-party protocol - which
+is exactly main plus one worker. Two barriers per critical section, about
+90 us, so it guards file operations rather than bytes.
+
+Evidence: runs/fs-writer-concurrency-20261108T211935Z/analysis.md
 
 
 ## Context (what exists and works, all hardware-verified)

@@ -288,8 +288,8 @@ def main() -> int:
     ap.add_argument("-p", "--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("-t", "--timeout", type=float, default=15.0)
     ap.add_argument("command",
-                    choices=["ping", "eval", "eval-quota", "load", "journal",
-                             "call", "attest"])
+                    choices=["ping", "eval", "eval-file", "eval-quota",
+                             "load", "journal", "call", "attest"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--target", choices=("host", "main", "worker"),
                     help="which Lua state evaluates the chunk; default is "
@@ -301,11 +301,17 @@ def main() -> int:
             if a.command == "ping":
                 print(_json.dumps(client.ping(), indent=2))
             elif a.command == "eval":
-                print(client.eval(" ".join(a.args)))
+                print(client.eval(" ".join(a.args), target=a.target))
+            elif a.command == "eval-file":
+                if len(a.args) != 1:
+                    ap.error("eval-file <path>")
+                with open(a.args[0], "r", encoding="utf-8") as fh:
+                    print(client.eval(fh.read(), target=a.target))
             elif a.command == "eval-quota":
                 if len(a.args) < 2:
                     ap.error("eval-quota <quota> <lua chunk>")
-                print(client.eval(" ".join(a.args[1:]), quota=int(a.args[0])))
+                print(client.eval(" ".join(a.args[1:]), quota=int(a.args[0]),
+                                  target=a.target))
             elif a.command == "load":
                 if len(a.args) != 2:
                     ap.error("load <module-name> <file>")
