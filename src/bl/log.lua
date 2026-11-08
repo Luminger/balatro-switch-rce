@@ -44,6 +44,45 @@ function M.phase(name)
     return name
 end
 
+-- Durable stage records: an append-only history in bl_stage.txt, COMMITTED
+-- to the save immediately through an injected native committer, so a
+-- wedge or hard crash cannot lose the last completed stage. bl_phase.txt
+-- keeps its current-phase overwrite semantics; stages are a trail, not a
+-- state. The committer is installed by app.lua once the bridge resolves
+-- (log.lua itself stays native-free and works before the bridge exists);
+-- until then stages append without a commit, like every ordinary write.
+local STAGE_FILE = "bl_stage.txt"
+local committer = nil
+
+function M.set_committer(fn)
+    committer = type(fn) == "function" and fn or nil
+    return committer ~= nil
+end
+
+function M.stage(name, detail)
+    name = tostring(name)
+    local line = ("%s  STAGE %s %s"):format(M.timestamp(), name,
+        detail ~= nil and tostring(detail) or "")
+    local fs = love and love.filesystem
+    if fs and fs.append then pcall(fs.append, STAGE_FILE, line .. "\n") end
+    if committer then
+        local ok, committed, why = pcall(committer)
+        if ok and committed == true then
+            return name
+        end
+        -- A failed commit is recorded, never fatal: the launcher keeps
+        -- serving and the stage trail names the durability gap.
+        why = why or committed
+        if fs and fs.append then
+            pcall(fs.append, STAGE_FILE,
+                ("%s  STAGE-COMMIT-FAILED %s %s\n")
+                    :format(M.timestamp(), name, why))
+        end
+        return nil, why
+    end
+    return name
+end
+
 -- Lines are stored already stamped, so the screen, the savedata file and an
 -- RPC reader all see identical text; nothing re-derives a time later.
 function M.log(msg)

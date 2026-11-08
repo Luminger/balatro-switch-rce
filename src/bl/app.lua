@@ -95,6 +95,10 @@ local function start_network(ffi, info)
         local io=socket:transport()
         local rpc_event=events("RPC")
         M.rpc=require("bl.rpc").new(io,rpc_fd,{
+            on_stage=function(entry, event)
+                log.stage("rpc-" .. event,
+                    ("seq=%d method=%s"):format(entry.seq, tostring(entry.method)))
+            end,
             on_event=function(kind,detail)
                 rpc_event(kind,detail)
                 -- Only act on an OS relaunch request when its *reply* was
@@ -171,6 +175,45 @@ local function bring_up()
     end
     M.info=info
     M.call=call.install(love,ffi,love.graphics.present,info)
+    -- Durable stage committer. LAZY by design: the mount-table walk reads
+    -- live image memory and must not run during boot (or in host-side
+    -- tests with a stubbed sdk base); it resolves on the first stage
+    -- record and caches the outcome. Unavailability is logged once,
+    -- never fatal - stages simply append without a commit.
+    do
+        local okc, savecommit = pcall(require, "bl.savecommit")
+        if okc then
+            local state, commit, why = "unresolved", nil, nil
+            local accessor_box = {}
+            log.set_committer(function()
+                if state == "unresolved" then
+                    local accessor
+                    accessor, why = savecommit.find_save_accessor(ffi, info.sdk_base)
+                    if not accessor then
+                        state = "unavailable"
+                        log.log("[SYS] durable stage committer unavailable: "
+                            .. tostring(why))
+                    else
+                        commit = M.call.declare("uint32_t", {"void *"},
+                            info.sdk_base + savecommit.COMMIT_OFFSET)
+                        accessor_box[1] = accessor
+                        state = "armed"
+                        log.log("[SYS] durable stage committer armed "
+                            .. "(save accessor via mount table)")
+                    end
+                end
+                if state ~= "armed" then return nil, why or "unavailable" end
+                local rc = commit(accessor_box[1])
+                if rc ~= 0 then
+                    return nil, ("commit result 0x%x"):format(tonumber(rc) % 2 ^ 32)
+                end
+                return true
+            end)
+        else
+            log.log("[SYS] durable stage committer module missing: "
+                .. tostring(savecommit))
+        end
+    end
     -- LÖVE's window screensaver flag is not Horizon's auto-sleep setting.
     -- Use the exact-image applet SelfController API, with Result + readback;
     -- a failure leaves the launcher running, not the title aborted.

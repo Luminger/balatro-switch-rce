@@ -123,6 +123,7 @@ function M.new(io, listener, options)
                   idle_timeout=options.idle_timeout or 20,
                   clock=options.clock or function() return love.timer.getTime() end,
                   on_event=options.on_event,
+                  on_stage=options.on_stage,
                   max_clients=options.max_clients or 4,
                   dispatch=options.dispatch,
                   eval_env=options.eval_env,
@@ -148,6 +149,15 @@ function M.new(io, listener, options)
     end
 
     -- ------------------------------------------------------------ journal
+    -- Durable stage hook: requests large enough to be payload loads
+    -- (>4 KiB) report their begin/end so the embedding app can commit a
+    -- stage record to the save before/after the risky evaluation.
+    local function stage_notify(entry, event)
+        if self.on_stage and entry.staged then
+            pcall(self.on_stage, entry, event)
+        end
+    end
+
     local function journal_begin(entry)
         self.journal_seq = self.journal_seq + 1
         entry.seq = self.journal_seq
@@ -155,6 +165,10 @@ function M.new(io, listener, options)
         entry.t0 = self.clock()
         self.journal[#self.journal + 1] = entry
         if #self.journal > JOURNAL_MAX then table.remove(self.journal, 1) end
+        if self.on_stage and (entry.size or 0) > 4096 then
+            entry.staged = true
+            pcall(self.on_stage, entry, "begin")
+        end
         return entry
     end
 
@@ -163,6 +177,7 @@ function M.new(io, listener, options)
         entry.code = code
         entry.t1 = self.clock()
         entry.head = head and head:sub(1, 160) or json.null
+        stage_notify(entry, "end")
     end
 
     -- ------------------------------------------------------- JSON-RPC layer
@@ -312,7 +327,8 @@ function M.new(io, listener, options)
                       load = method_load, journal = method_journal}
 
     local function handle_jsonrpc(st, payload)
-        local entry = journal_begin({method = "?", digest = fnv32a(payload)})
+        local entry = journal_begin({method = "?", size = #payload,
+                                     digest = fnv32a(payload)})
         local function reply(obj)
             respond(st, entry, obj)
         end

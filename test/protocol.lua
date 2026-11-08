@@ -508,6 +508,126 @@ return function(T,H)
                   ssrv.client==nil and closed2==1)
         end
 
+        -- Durable stage records: append-only trail + injected committer
+        do
+            local log=require("bl.log")
+            H.files["bl_stage.txt"]=nil
+            local committed={}
+            check("stage records append and commit",
+                  log.stage("probe-begin","x=1")=="probe-begin"
+                  and H.files["bl_stage.txt"]:find("STAGE probe%-begin x=1") ~= nil
+                  and #committed==0)
+            log.set_committer(function()
+                committed[#committed+1]=true
+                return true
+            end)
+            check("stage calls the injected committer",
+                  log.stage("probe-mid")=="probe-mid" and #committed==1)
+            log.set_committer(function() return nil,"commit result 0x5" end)
+            check("a failed commit is recorded, not fatal",
+                  log.stage("probe-end")==nil
+                  and H.files["bl_stage.txt"]:find("STAGE%-COMMIT%-FAILED probe%-end commit result 0x5") ~= nil)
+            log.set_committer(nil)
+            check("committer can be retired",
+                  log.stage("probe-tail")=="probe-tail")
+        end
+
+        -- The savecommit mount-table walk on a constructed fake table
+        do
+            local ffi=require("ffi")
+            local savecommit=require("bl.savecommit")
+            -- fake SDK region with the two signatures and a mount table
+            -- the real RVAs reach ~0xb35870, so the fake image must too
+            local base=ffi.new("uint8_t[?]",0xb40000+0x2000)
+            local raw=tonumber(ffi.cast("uintptr_t",base))
+            local sdk=raw+(0x1000-raw%0x1000)%0x1000
+            local function put(off,hex)
+                local p=ffi.cast("uint8_t*",ffi.cast("uintptr_t",sdk+off))
+                for i=0,#hex/2-1 do
+                    p[i]=tonumber(hex:sub(i*2+1,i*2+2),16)
+                end
+            end
+            put(savecommit.FIND_SIG_OFFSET,savecommit.FIND_SIG_HEX)
+            put(savecommit.COMMIT_OFFSET,savecommit.COMMIT_HEX)
+            local function u64at(a,v)
+                local p=ffi.cast("uint64_t*",ffi.cast("uintptr_t",a))
+                p[0]=ffi.cast("uint64_t",v)
+            end
+            -- construct: head -> node(sd) -> node(save) -> head
+            local head=sdk+savecommit.HEAD_RVA
+            local n1=sdk+0x800 local n2=sdk+0x900
+            local acc1,acc2=n1-8,n2-8
+            u64at(head+8,n1)
+            u64at(n1+8,n2)
+            u64at(n2+8,head)
+            ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",acc1+24)),"sd\0",3)
+            u64at(acc1+40,sdk+0x700)
+            ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",acc2+24)),"save\0",5)
+            u64at(acc2+40,sdk+0x600)
+            local host_ok=function(a)
+                return type(a)=="number" and a>0x10000 and a%8==0
+            end
+            local got,why=savecommit.find_save_accessor(ffi,sdk,nil,host_ok)
+            check("mount-table walk finds the save accessor",
+                  got==acc2, "why="..tostring(why).." got="..tostring(got))
+            -- a corrupted signature refuses
+            put(savecommit.COMMIT_OFFSET,"00000000000000000000000000000000")
+            local got2,why2=savecommit.find_save_accessor(ffi,sdk,nil,host_ok)
+            check("a corrupted commit signature refuses the walk",
+                  got2==nil and tostring(why2):find("signature",1,true))
+            -- restore the signature, then test a saveless table
+            put(savecommit.COMMIT_OFFSET,savecommit.COMMIT_HEX)
+            ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",acc2+24)),"tmp\0",4)
+            local got3,why3=savecommit.find_save_accessor(ffi,sdk,nil,host_ok)
+            check("a table without a save mount refuses",
+                  got3==nil and tostring(why3):find("no save mount") ~= nil,
+                  "why3="..tostring(why3))
+        end
+
+        -- rpc on_stage fires for large requests only
+        do
+            local stages={}
+            local feed2,idx2,once2={},0,false
+            local jio2={
+                accept=function()
+                    if once2 then return nil,"would_block" end
+                    once2=true;return 7,"192.168.131.20:25000"
+                end,
+                recv=function()
+                    idx2=idx2+1
+                    local c=feed2[idx2]
+                    return (c==nil) and nil or c,(c==nil) and "would_block" or nil
+                end,
+                send=function(_,text) return #text end,
+                close=function() end,
+            }
+            local srv2=require("bl.rpc").new(jio2,99,
+                {clock=function() return 0 end,
+                 on_stage=function(entry,event)
+                     stages[#stages+1]=event..":"..tostring(entry.method)
+                 end})
+            local json=require("bl.json")
+            local function le32(n)
+                return string.char(n%256,math.floor(n/256)%256,
+                    math.floor(n/65536)%256,math.floor(n/16777216)%256)
+            end
+            local function req(id,chunk)
+                local payload=json.encode({jsonrpc="2.0",id=id,method="eval",
+                                           params={chunk=chunk}})
+                return "JSONRPC/1\n"..le32(#payload)..payload
+            end
+            -- one connection: only the FIRST request carries the opener
+            feed2={req(1,"return 1"),
+                   req(2,"return "..string.rep("A",8192)):sub(11)}
+            for _=1,40 do srv2:step() if #stages>=2 then break end end
+            -- begin fires before the request is parsed (method "?"),
+            -- end after dispatch with the resolved method
+            check("on_stage fires only for large requests",
+                  #stages==2 and stages[1]:find("begin:?",1,true)
+                  and stages[2]:find("end:eval",1,true),
+                  table.concat(stages,","))
+        end
+
         -- two clients are served concurrently
         do
             local per_fd={}
