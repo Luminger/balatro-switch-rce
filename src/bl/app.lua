@@ -6,6 +6,7 @@ local console = require("bl.console")
 local hooks   = require("bl.hooks")
 local resolve = require("bl.resolve")
 local call    = require("bl.call")
+local services= require("bl.services")
 
 local M = {state="first-frame", log=log, console=console, hooks=hooks}
 local REPL_PORT, FTP_PORT, PASV_PORT = 9026, 5000, 5001
@@ -60,9 +61,53 @@ local function startup_error(message)
     return false
 end
 
+-- Everything environment-specific about the RPC server lives here, so the
+-- same options table can be handed to a worker-hosted server later: the
+-- only parts that will not cross a thread boundary are the ones that close
+-- over the main-thread M (eval_env and attest), and those become channel
+-- round-trips when RPC moves into its own thread.
+local function rpc_options()
+    local rpc_event=events("RPC")
+    return {
+        on_stage=function(entry, event)
+            log.stage("rpc-" .. event,
+                ("seq=%d method=%s"):format(entry.seq, tostring(entry.method)))
+        end,
+        on_event=function(kind,detail)
+            rpc_event(kind,detail)
+            -- Only act on an OS relaunch request when its *reply* was
+            -- sent. A persistent connection may stay open, so the ack
+            -- is the reply event itself, not a disconnect.
+            if M.relaunch_pending and kind=="reply" then
+                M.relaunch_ack_sent=true
+            end
+        end,
+        eval_env=function(out)
+            local env={BL=M,log=log.log,print=function(...)
+                local parts={}
+                for i=1,select("#",...) do
+                    parts[#parts+1]=tostring(select(i,...))
+                end
+                out[#out+1]=table.concat(parts,"\t")
+            end}
+            setmetatable(env,{__index=_G})
+            return env
+        end,
+        dispatch={
+            attest=function()
+                return {result={state=M.state,
+                    build=require("bl.stamp").compute(),
+                    handled=M.rpc and M.rpc.handled or 0,
+                    sdk=M.info and M.info.sdk_base or 0}}
+            end,
+        }}
+end
+
 local function start_network(ffi, info)
     M.net_pending=false
-    local socket = M.net or require("bl.socket").new(ffi,love.graphics.present,info)
+    local socket = M.net or services.adapter({
+        socket=require("bl.socket"), ffi=ffi, victim=love.graphics.present,
+        info=info})
     M.net=socket
     socket.phase=log.phase -- setup breadcrumbs only, never per-frame poll
     local ok, why=socket:initialize()
@@ -81,64 +126,31 @@ local function start_network(ffi, info)
         return startup_error("network initialization: "..tostring(why))
     end
     log.log("[NET] IP "..tostring(socket.ip).."; socket pool initialized")
-    local rpc_fd, rpc_err=socket:listener(REPL_PORT)
-    if not rpc_fd then return startup_error("RPC listener: "..tostring(rpc_err)) end
-    local ftp_fd, ftp_err=socket:listener(FTP_PORT)
-    if not ftp_fd then
-        socket:close(rpc_fd)
-        return startup_error("FTP listener: "..tostring(ftp_err))
-    end
-    local pasv_fd, pasv_err=socket:listener(PASV_PORT)
-    if not pasv_fd then
-        socket:close(rpc_fd);socket:close(ftp_fd)
-        return startup_error("PASV listener: "..tostring(pasv_err))
+    -- One all-or-nothing bind: a partial bind would leak listeners, and a
+    -- leaked listener holds its port until the process really restarts.
+    local fds, order=services.bind(socket,{
+        {name="rpc", port=REPL_PORT},
+        {name="ftp", port=FTP_PORT},
+        {name="pasv", port=PASV_PORT}})
+    if not fds then
+        socket.phase=nil
+        return startup_error(tostring(order))
     end
     socket.phase=nil
+    local deps={io=socket:transport(), fs=love.filesystem,
+                rpc=require("bl.rpc"), ftp=require("bl.ftp_server")}
     local built, err=pcall(function()
-        local io=socket:transport()
-        local rpc_event=events("RPC")
-        M.rpc=require("bl.rpc").new(io,rpc_fd,{
-            on_stage=function(entry, event)
-                log.stage("rpc-" .. event,
-                    ("seq=%d method=%s"):format(entry.seq, tostring(entry.method)))
-            end,
-            on_event=function(kind,detail)
-                rpc_event(kind,detail)
-                -- Only act on an OS relaunch request when its *reply* was
-                -- sent. A persistent connection may stay open, so the ack
-                -- is the reply event itself, not a disconnect.
-                if M.relaunch_pending and kind=="reply" then
-                    M.relaunch_ack_sent=true
-                end
-            end,
-            eval_env=function(out)
-                local env={BL=M,log=log.log,print=function(...)
-                    local parts={}
-                    for i=1,select("#",...) do
-                        parts[#parts+1]=tostring(select(i,...))
-                    end
-                    out[#out+1]=table.concat(parts,"\t")
-                end}
-                setmetatable(env,{__index=_G})
-                return env
-            end,
-            dispatch={
-                attest=function()
-                    return {result={state=M.state,
-                        build=require("bl.stamp").compute(),
-                        handled=M.rpc and M.rpc.handled or 0,
-                        sdk=M.info and M.info.sdk_base or 0}}
-                end,
-            }})
-        M.ftp=require("bl.ftp_server").new(io,love.filesystem,
-            ftp_fd,pasv_fd,socket.ip,PASV_PORT,nil,events("FTP"))
+        M.rpc=services.rpc(deps,fds.rpc,rpc_options())
+        M.ftp=services.ftp(deps,fds,{ip=socket.ip, passive_port=PASV_PORT,
+                                     on_event=events("FTP")})
     end)
     if not built then
-        socket:close(rpc_fd);socket:close(ftp_fd);socket:close(pasv_fd)
+        services.unbind(socket,order)
         log.log("[ERROR] server construction: "..tostring(err))
         return false
     end
-    M.rpc_fd,M.ftp_fd,M.pasv_fd=rpc_fd,ftp_fd,pasv_fd
+    M.rpc_fd,M.ftp_fd,M.pasv_fd=fds.rpc,fds.ftp,fds.pasv
+    M.listeners=order
     log.log(("[NET] RPC %s:%d / FTP %s:%d / PASV :%d ready, no auth")
         :format(socket.ip or "?",REPL_PORT,socket.ip or "?",FTP_PORT,PASV_PORT))
     M.recovering,M.net_pending_logged,M.last_retry_error,M.io_errors,M.wake_pending=
@@ -147,6 +159,7 @@ local function start_network(ffi, info)
     log.phase("net:serving")
     return true
 end
+
 
 local function bring_up()
     local ok_ffi,ffi=pcall(require,"ffi")
@@ -235,14 +248,10 @@ end
 local function halt_network(why)
     M.relaunch_pending,M.relaunch_ack_sent=nil,nil
     log.log("[ERROR] network stopped: "..tostring(why))
-    if M.rpc then pcall(M.rpc.close,M.rpc,"server stopped") end
-    if M.ftp then pcall(M.ftp.close_all or M.ftp.close,M.ftp,"server stopped") end
-    if M.net then
-        for _,fd in ipairs({M.rpc_fd,M.ftp_fd,M.pasv_fd}) do
-            if fd then pcall(M.net.close,M.net,fd) end
-        end
-    end
-    M.rpc,M.ftp=nil,nil
+    services.close_server(M.rpc,"server stopped")
+    services.close_server(M.ftp,"server stopped")
+    services.unbind(M.net,M.listeners)
+    M.rpc,M.ftp,M.listeners=nil,nil,nil
     M.state="network-error"
 end
 
@@ -250,14 +259,10 @@ local function reconnect(reason)
     if M.state~="serving" then return end
     M.relaunch_pending,M.relaunch_ack_sent=nil,nil
     log.log("[NET] rebinding after "..reason)
-    if M.rpc then pcall(M.rpc.close,M.rpc,"network resume") end
-    if M.ftp then pcall(M.ftp.close_all or M.ftp.close,M.ftp,"network resume") end
-    if M.net then
-        for _,fd in ipairs({M.rpc_fd,M.ftp_fd,M.pasv_fd}) do
-            if fd then pcall(M.net.close,M.net,fd) end
-        end
-    end
-    M.rpc,M.ftp,M.rpc_fd,M.ftp_fd,M.pasv_fd=nil,nil,nil,nil,nil
+    services.close_server(M.rpc,"network resume")
+    services.close_server(M.ftp,"network resume")
+    services.unbind(M.net,M.listeners)
+    M.rpc,M.ftp,M.rpc_fd,M.ftp_fd,M.pasv_fd,M.listeners=nil,nil,nil,nil,nil,nil
     M.state="connecting"
     M.recovering,M.net_pending,M.net_pending_logged=true,true,false
     M.net_retry=love.timer.getTime()+0.1
@@ -404,12 +409,10 @@ function M.tick(dt)
             return
         end
         log.log("[SYS] OS accepted title relaunch; exiting normally")
-        if M.ftp then pcall(M.ftp.close_all,M.ftp,"title relaunch") end
+        services.close_server(M.ftp,"title relaunch")
         shutdown()
-        for _,fd in ipairs({M.rpc_fd,M.ftp_fd,M.pasv_fd}) do
-            if fd then pcall(M.net.close,M.net,fd) end
-        end
-        M.rpc,M.ftp=nil,nil
+        services.unbind(M.net,M.listeners)
+        M.rpc,M.ftp,M.listeners=nil,nil,nil
         M.state="relaunching"
         love.event.quit()  -- normal process exit; OS owns the queued relaunch
     end
