@@ -96,10 +96,30 @@ end
 
 -- Ask the worker to stop. It releases its own listeners, which matters:
 -- a leaked listener holds its port until the process genuinely restarts.
+--
+-- This only REQUESTS the stop. A worker mid-step does not see the
+-- request until its loop comes round, so anything that needs the port
+-- afterwards must wait for await_stop rather than assume.
 function M.stop(host, reason)
     if not host then return end
     if host.ctl then pcall(function() host.ctl:push("stop") end) end
     host.stopping = reason or "stopped"
+end
+
+-- Has the worker confirmed it is gone?
+--
+-- The confirmation matters because of what comes next: respawning on the
+-- same port. Bind it while the old worker still holds it and the new one
+-- fails, which on a rebind would silently cost the service it was trying
+-- to restore.
+--
+-- Non-blocking - it drains whatever has arrived and reports. The caller
+-- polls it from its own tick rather than sleeping on it, because that
+-- caller is the thread that draws.
+function M.stopped(host, on_line)
+    if not host then return true end
+    M.drain_status(host, on_line)
+    return host.stopped == true
 end
 
 return M

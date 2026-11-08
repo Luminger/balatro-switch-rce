@@ -308,4 +308,49 @@ return function(T, H)
         ftp_host.note_event(h3, "not an event line")
         T.check("a non-event line is ignored", ftp_host.sessions_open(h3) == 0)
     end
+
+    -- ------------------------------------------- retiring a worker
+    -- Stopping a worker is a request, not an act: it does not see it
+    -- until its loop comes round. Rebinding before it has released its
+    -- listener means the new worker cannot bind, which on a rebind would
+    -- silently cost the very service being restored.
+    do
+        local worker_host = require("bl.worker_host")
+        local function channel()
+            local q = {}
+            return {push = function(_, v) q[#q+1] = v end,
+                    pop = function() return table.remove(q, 1) end,
+                    peek = function() return q[1] end, queue = q}
+        end
+
+        local status = channel()
+        local host = {status = status, ctl = channel()}
+        worker_host.stop(host, "network resume")
+        T.check("stopping asks the worker to go",
+                host.ctl.queue[1] == "stop" and host.stopping == "network resume")
+        T.check("a worker that has said nothing is not yet gone",
+                worker_host.stopped(host) == false)
+
+        status:push("conn 3")
+        local seen = {}
+        T.check("still not gone while it is only chattering",
+                worker_host.stopped(host, function(l) seen[#seen+1] = l end) == false)
+        T.check("its lines still reach the caller", seen[1] == "conn 3")
+
+        status:push("STOPPED network resume")
+        T.check("it is gone once it says STOPPED",
+                worker_host.stopped(host) == true)
+        T.check("and stays gone", worker_host.stopped(host) == true)
+
+        -- A worker that died is also gone; waiting for a STOPPED that can
+        -- never arrive would strand the service for the whole deadline.
+        local dead = {status = channel(), ctl = channel()}
+        dead.status:push("FATAL listener: EADDRINUSE")
+        T.check("a worker that died counts as gone",
+                worker_host.stopped(dead) == true)
+
+        T.check("a host that never existed is trivially gone",
+                worker_host.stopped(nil) == true)
+    end
+
 end

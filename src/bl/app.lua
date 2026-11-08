@@ -9,10 +9,16 @@ local call    = require("bl.call")
 local services= require("bl.services")
 local rpc_host= require("bl.rpc_host")
 local ftp_host= require("bl.ftp_host")
+local worker_host=require("bl.worker_host")
 
 local M = {state="first-frame", log=log, console=console, hooks=hooks}
 local REPL_PORT, FTP_PORT, PASV_PORT = 9026, 5000, 5001
 local IP_CHECK_SECONDS = 2
+-- How long to wait for a retiring worker to release its listener before
+-- rebinding anyway. Long enough for a worker busy in a transfer to come
+-- round its loop, short enough that a dead one does not strand the
+-- service.
+local RETIRE_SECONDS = 5
 -- No "LIVE" label: when the services are up, the endpoints themselves say
 -- so. Only pre-serving and failure states need naming.
 local LABEL = {["first-frame"]="BOOTING", identifying="SCANNING",
@@ -474,10 +480,27 @@ local function reconnect(reason)
     if M.state~="serving" then return end
     M.relaunch_pending,M.relaunch_ack_sent=nil,nil
     log.log("[NET] rebinding after "..reason)
-    if M.rpc_worker then rpc_host.stop(M.rpc_worker,"network resume") end
-    if M.ftp_worker then ftp_host.stop(M.ftp_worker,"network resume") end
+    -- Stopping a worker is a REQUEST: it does not see it until its loop
+    -- comes round. The new worker will try to bind the same port, so the
+    -- old one must be gone first - otherwise a rebind silently costs the
+    -- service it was meant to restore. They are parked here and waited
+    -- for in the connecting state, from the tick, rather than slept on.
+    M.retiring={}
+    if M.rpc_worker then
+        rpc_host.stop(M.rpc_worker,"network resume")
+        M.retiring[#M.retiring+1]={host=M.rpc_worker,tag="RPCW"}
+    end
+    if M.ftp_worker then
+        ftp_host.stop(M.ftp_worker,"network resume")
+        M.retiring[#M.retiring+1]={host=M.ftp_worker,tag="FTPW"}
+    end
     M.rpc_worker,M.ftp_worker=nil,nil
+    -- Main is the only writer again the moment the FTP worker is told to
+    -- go: keeping the lock would mean blocking on a partner that is
+    -- leaving, and the lock's own deadline would turn every log line into
+    -- a timeout.
     log.set_filesystem(nil)
+    M.retire_deadline=love.timer.getTime()+RETIRE_SECONDS
     services.close_server(M.rpc,"network resume")
     services.close_server(M.ftp,"network resume")
     services.unbind(M.net,M.listeners)
@@ -612,6 +635,26 @@ function M.tick(dt)
         local started=attempt("startup",bring_up)
         M.state=started and "serving" or (M.net_pending and "connecting" or "network-error")
         log.phase("app:"..M.state)
+    elseif M.state=="connecting" and M.retiring and #M.retiring>0 then
+        -- Waiting for the previous workers to release their ports.
+        for i=#M.retiring,1,-1 do
+            local entry=M.retiring[i]
+            if worker_host.stopped(entry.host,function(line)
+                   log.log(("[%s] %s"):format(entry.tag,line)) end) then
+                table.remove(M.retiring,i)
+            end
+        end
+        if #M.retiring==0 then
+            log.log("[NET] previous workers released their listeners")
+        elseif love.timer.getTime()>=(M.retire_deadline or 0) then
+            -- Say so rather than rebind silently: the bind that follows
+            -- may fail, and this is the reason it did.
+            local tags={}
+            for _,entry in ipairs(M.retiring) do tags[#tags+1]=entry.tag end
+            log.log(("[NET] %s did not confirm shutdown in %ds; rebinding anyway")
+                :format(table.concat(tags,", "),RETIRE_SECONDS))
+            M.retiring={}
+        end
     elseif M.state=="connecting" and love.timer.getTime()>=M.net_retry then
         local started=attempt("network retry",start_network,M.ffi,M.info)
         if started then M.state="serving";log.phase("app:serving")
