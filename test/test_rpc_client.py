@@ -84,7 +84,11 @@ class CliTests(unittest.TestCase):
                                         "--allow-title-exit",
                                         "--allow-user-prompt"])
         self.assertEqual(code, 0)
-        client.eval.assert_called_once_with("return BL:scheduleRelaunch()")
+        # Relaunch must be explicit about reaching MAIN: with RPC served
+        # from a worker, BL is not in the evaluating VM at all, and the
+        # default target is the serving state.
+        client.eval.assert_called_once_with("return BL:scheduleRelaunch()",
+                                            target="main")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ local hooks   = require("bl.hooks")
 local resolve = require("bl.resolve")
 local call    = require("bl.call")
 local services= require("bl.services")
+local rpc_host= require("bl.rpc_host")
 
 local M = {state="first-frame", log=log, console=console, hooks=hooks}
 local REPL_PORT, FTP_PORT, PASV_PORT = 9026, 5000, 5001
@@ -31,7 +32,11 @@ end
 local function status()
     local ip = M.net and M.net.ip or nil
     if M.state=="serving" and ip then
-        return ("RPC %s:%d    FTP %s:%d"):format(ip,REPL_PORT,ip,FTP_PORT)
+        -- A dagger marks RPC served from the main thread: it works, but
+        -- it is the degraded mode, and that should be visible on the
+        -- console rather than buried in the log.
+        local mark = M.rpc_worker and "" or "*"
+        return ("RPC %s:%d%s    FTP %s:%d"):format(ip,REPL_PORT,mark,ip,FTP_PORT)
     end
     local label = LABEL[M.state] or M.state:upper()
     if M.state=="ui-only" then
@@ -103,6 +108,111 @@ local function rpc_options()
         }}
 end
 
+-- Start RPC in its own thread, falling back to this one.
+--
+-- The worker is preferred because main blocks: for any native call it
+-- makes, for a console repaint, and indefinitely if the research tooling
+-- wedges it. A recovery channel that shares that fate is not one.
+--
+-- The fallback exists for a different reason. "No RPC and no FTP" is the
+-- one state this project cannot recover from over the network - the save
+-- would have to be re-pushed over hardware - so a worker that will not
+-- start degrades loudly to an in-process server instead of leaving the
+-- console unreachable.
+local function start_rpc(ffi, info, socket, _unused)
+    if not (love.thread and love.thread.newThread) then
+        log.log("[RPC] love.thread unavailable; serving from the main thread")
+        return nil
+    end
+    -- Starting a worker means READING IMAGE MEMORY: byte-gating the timer
+    -- gadget, and scanning the SDK text for a barrier. Neither is safe
+    -- against a base that is not really this image - it is a fault, not an
+    -- error, and pcall does not catch it. The launcher's existing rule is
+    -- that the boot path never touches image memory (bl.savecommit is lazy
+    -- for exactly this reason), so the discriminator is whether the native
+    -- bridge has ALREADY been used successfully in this process. By this
+    -- point the socket layer has made real calls through it on hardware;
+    -- in a host-side harness with a stubbed base it never has.
+    if not require("bl.ffi_call").ready then
+        log.log("[RPC] native bridge unproven in this process; "
+            .. "serving from the main thread")
+        return nil
+    end
+    local ok, host_or_why = pcall(function()
+        return rpc_host.start_worker({
+            thread = love.thread,
+            worker = require("bl.worker"),
+            shm = require("bl.shm"),
+            xthread = require("bl.xthread"),
+            sync = require("bl.sync"),
+            ffi = ffi,
+            info = info,
+            call_api = M.call,
+            call = function(target, args)
+                return require("bl.ffi_call").gp_invoke(
+                    ffi, love.graphics.present, info, target, args or {})
+            end,
+            clock = love.timer.getTime,
+            wait = love.timer.sleep,
+            port = REPL_PORT,
+            ip = socket.ip,
+            build_id = require("bl.stamp").compute(),
+            on_status = function(line) log.log("[RPCW] " .. line) end,
+        })
+    end)
+    if not ok then
+        log.log("[RPC] worker start raised: " .. tostring(host_or_why))
+        return nil
+    end
+    if not host_or_why then
+        -- Degradation is logged loudly: a console serving RPC from the
+        -- main thread still works, but it loses the property the worker
+        -- exists for, and that must never be silent.
+        log.log("[RPC] worker unavailable, serving from the MAIN THREAD "
+            .. "(no recovery channel if main wedges)")
+        return nil
+    end
+    log.stage("rpc-worker", ("port=%d hz=%.0f"):format(REPL_PORT,
+        host_or_why.timer_hz or 0))
+    return host_or_why
+end
+
+-- Run one tick of the worker-hosted RPC from the main thread.
+--
+-- Two jobs, both bounded: answer whatever main-target evals the worker has
+-- forwarded, and drain its status channel so worker lines reach the
+-- console log. Neither may run unbounded - this is the thread that draws.
+local function service_rpc_worker(host)
+    rpc_host.drain_status(host, function(line)
+        log.log("[RPCW] " .. line)
+    end)
+    if host.relaunch_ack then
+        host.relaunch_ack = false
+        M.relaunch_ack_sent = true
+    end
+    if host.stopped then
+        log.log("[RPC] worker stopped; no RPC until the next rebind")
+        M.rpc_worker = nil
+        return
+    end
+    require("bl.evalbridge").serve(
+        {requests = host.requests, replies = host.replies},
+        function(chunk, quota)
+            local fn, err = loadstring(chunk, "@main-eval")
+            if not fn then return false, {code = 100, message = tostring(err)} end
+            local out = {}
+            local env = rpc_options().eval_env(out)
+            if setfenv then setfenv(fn, env) end
+            local ok, value = pcall(fn)
+            if not ok then
+                return false, {code = 101, message = tostring(value),
+                               data = {output = #out > 0
+                                       and table.concat(out, "\n") or nil}}
+            end
+            return true, value, #out > 0 and table.concat(out, "\n") or nil
+        end, 4)
+end
+
 local function start_network(ffi, info)
     M.net_pending=false
     local socket = M.net or services.adapter({
@@ -128,8 +238,11 @@ local function start_network(ffi, info)
     log.log("[NET] IP "..tostring(socket.ip).."; socket pool initialized")
     -- One all-or-nothing bind: a partial bind would leak listeners, and a
     -- leaked listener holds its port until the process really restarts.
+    -- The RPC port is deliberately NOT bound here: the worker binds it in
+    -- its own VM, and binding it twice would leave a listener owned by
+    -- nobody. The in-process fallback binds it only if the worker could
+    -- not start.
     local fds, order=services.bind(socket,{
-        {name="rpc", port=REPL_PORT},
         {name="ftp", port=FTP_PORT},
         {name="pasv", port=PASV_PORT}})
     if not fds then
@@ -140,19 +253,36 @@ local function start_network(ffi, info)
     local deps={io=socket:transport(), fs=love.filesystem,
                 rpc=require("bl.rpc"), ftp=require("bl.ftp_server")}
     local built, err=pcall(function()
-        M.rpc=services.rpc(deps,fds.rpc,rpc_options())
+        -- RPC prefers its own thread; see start_rpc for why, and for why
+        -- the in-process path is still here. The worker binds the RPC port
+        -- inside its own VM, so this thread binds it ONLY when the worker
+        -- did not start - binding it twice would leave a listener owned by
+        -- nobody, and a leaked listener holds its port until the process
+        -- really restarts.
+        M.rpc_worker=start_rpc(ffi,info,socket)
+        if not M.rpc_worker then
+            local rpc_fd, rpc_why=socket:listener(REPL_PORT)
+            assert(rpc_fd, "RPC listener: "..tostring(rpc_why))
+            fds.rpc=rpc_fd
+            order[#order+1]=rpc_fd
+            M.rpc=services.rpc(deps,rpc_fd,rpc_options())
+        end
         M.ftp=services.ftp(deps,fds,{ip=socket.ip, passive_port=PASV_PORT,
                                      on_event=events("FTP")})
     end)
     if not built then
+        if M.rpc_worker then rpc_host.stop(M.rpc_worker,"startup failed") end
+        M.rpc_worker=nil
         services.unbind(socket,order)
         log.log("[ERROR] server construction: "..tostring(err))
         return false
     end
     M.rpc_fd,M.ftp_fd,M.pasv_fd=fds.rpc,fds.ftp,fds.pasv
     M.listeners=order
-    log.log(("[NET] RPC %s:%d / FTP %s:%d / PASV :%d ready, no auth")
-        :format(socket.ip or "?",REPL_PORT,socket.ip or "?",FTP_PORT,PASV_PORT))
+    log.log(("[NET] RPC %s:%d (%s) / FTP %s:%d / PASV :%d ready, no auth")
+        :format(socket.ip or "?",REPL_PORT,
+                M.rpc_worker and "worker thread" or "main thread",
+                socket.ip or "?",FTP_PORT,PASV_PORT))
     M.recovering,M.net_pending_logged,M.last_retry_error,M.io_errors,M.wake_pending=
         false,false,nil,0,false
     M.next_ip_check=love.timer.getTime()+IP_CHECK_SECONDS
@@ -248,6 +378,8 @@ end
 local function halt_network(why)
     M.relaunch_pending,M.relaunch_ack_sent=nil,nil
     log.log("[ERROR] network stopped: "..tostring(why))
+    if M.rpc_worker then rpc_host.stop(M.rpc_worker,"server stopped") end
+    M.rpc_worker=nil
     services.close_server(M.rpc,"server stopped")
     services.close_server(M.ftp,"server stopped")
     services.unbind(M.net,M.listeners)
@@ -259,6 +391,8 @@ local function reconnect(reason)
     if M.state~="serving" then return end
     M.relaunch_pending,M.relaunch_ack_sent=nil,nil
     log.log("[NET] rebinding after "..reason)
+    if M.rpc_worker then rpc_host.stop(M.rpc_worker,"network resume") end
+    M.rpc_worker=nil
     services.close_server(M.rpc,"network resume")
     services.close_server(M.ftp,"network resume")
     services.unbind(M.net,M.listeners)
@@ -296,8 +430,26 @@ end
 -- Called only from the main-thread RPC evaluator. Scheduling is not the
 -- request itself: we must first send the reply and close that TCP client.
 function M:scheduleRelaunch()
-    if self.state~="serving" or not (self.rpc and self.rpc.client)
-       or self.rpc:busy() then
+    if self.state~="serving" then
+        return "refused: no active RPC request in a serving title"
+    end
+    -- Worker-hosted RPC: main cannot see the request or the socket, so the
+    -- evidence that a reply went out has to come back from the worker.
+    -- Arming it here is what makes that acknowledgement specific to THIS
+    -- relaunch rather than to whatever reply happens to follow.
+    if self.rpc_worker then
+        if self.relaunch_pending then return "refused: relaunch already pending" end
+        if self.ftp and self.ftp:sessions_open()>0 then
+            return "refused: FTP session active"
+        end
+        if not rpc_host.arm_relaunch(self.rpc_worker) then
+            return "refused: cannot reach the RPC worker"
+        end
+        self.relaunch_pending=true
+        self.relaunch_ack_sent=false
+        return "OS relaunch queued after RPC reply (not LÖVE restart)"
+    end
+    if not (self.rpc and self.rpc.client) or self.rpc:busy() then
         return "refused: no active RPC request in a serving title"
     end
     if self.relaunch_pending then return "refused: relaunch already pending" end
@@ -372,8 +524,19 @@ function M.tick(dt)
         elseif not M.net_pending then M.state="network-error";log.phase("app:network-error") end
     end
     if M.state~="serving" then return end
-    local rok,rstatus=pcall(M.rpc.step,M.rpc)
-    if not rok then halt_network("RPC: "..tostring(rstatus));return end
+    local rstatus
+    if M.rpc_worker then
+        local rok,why=pcall(service_rpc_worker,M.rpc_worker)
+        if not rok then
+            -- The worker owns its own socket; a failure on THIS side is
+            -- the bridge, not the service, so RPC keeps serving.
+            log.log("[RPCW] main-side service error: "..tostring(why))
+        end
+    elseif M.rpc then
+        local rok
+        rok,rstatus=pcall(M.rpc.step,M.rpc)
+        if not rok then halt_network("RPC: "..tostring(rstatus));return end
+    end
     local fok,fstatus=pcall(M.ftp.step,M.ftp)
     if not fok then halt_network("FTP: "..tostring(fstatus));return end
     local bad_listener=(type(rstatus)=="string" and rstatus:find("^accept:")) or
@@ -388,7 +551,12 @@ function M.tick(dt)
     end
     if M.relaunch_pending then
         if not M.relaunch_ack_sent then
-            if not M.rpc.client then
+            if M.rpc_worker then
+                -- Worker-hosted: main cannot see the socket, so it waits
+                -- for the worker's acknowledgement rather than guessing.
+                return
+            end
+            if not M.rpc or not M.rpc.client then
                 -- The connection that carried the request dropped before
                 -- its reply was sent; a relaunch now would cut it blindly.
                 M.relaunch_pending=nil
@@ -409,6 +577,7 @@ function M.tick(dt)
             return
         end
         log.log("[SYS] OS accepted title relaunch; exiting normally")
+        if M.rpc_worker then rpc_host.stop(M.rpc_worker,"title relaunch") end
         services.close_server(M.ftp,"title relaunch")
         shutdown()
         services.unbind(M.net,M.listeners)

@@ -227,10 +227,24 @@ class BlRpcClient:
     def ping(self) -> dict:
         return self.call("ping")
 
-    def eval(self, chunk: str, quota: int | None = None) -> Any:
+    def eval(self, chunk: str, quota: int | None = None,
+             target: str | None = None, timeout: float | None = None) -> Any:
+        """Evaluate a chunk on the console.
+
+        target selects WHICH Lua state runs it. The default is the state
+        serving the connection, which for a worker-hosted server is the
+        worker's own VM. Pass "main" to reach the launcher's state - BL,
+        the console, the relaunch gate - at the cost of waiting for a
+        thread that may be painting a frame, blocked in a native call, or
+        wedged entirely.
+        """
         params: dict[str, Any] = {"chunk": chunk}
         if quota is not None:
             params["quota"] = quota
+        if target is not None:
+            params["target"] = target
+        if timeout is not None:
+            params["timeout"] = timeout
         return self.call("eval", params)
 
     def load(self, name: str, source: str) -> dict:
@@ -277,6 +291,9 @@ def main() -> int:
                     choices=["ping", "eval", "eval-quota", "load", "journal",
                              "call", "attest"])
     ap.add_argument("args", nargs="*")
+    ap.add_argument("--target", choices=("host", "main", "worker"),
+                    help="which Lua state evaluates the chunk; default is "
+                         "the state serving the connection")
     a = ap.parse_args()
 
     try:

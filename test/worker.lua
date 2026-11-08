@@ -119,16 +119,16 @@ return function(T, H)
         -- this timer at 19.2 MHz and this Switch 2 console at 31.25 MHz.
         -- A hardcoded constant made a 4 second deadline fire at 2.5
         -- seconds, which is a wrong answer rather than an error.
-        local measured = worker.measure_hz(call, base,
+        local measured = worker.measure_hz(ffi, call, base,
             (function() local n = 0
              return function() n = n + 0.001 return n end end)(), 0.01)
         T.check("the timer frequency can be measured against a reference clock",
                 measured and measured > 0)
         T.check("measuring reports a dispatch failure instead of a number",
-                worker.measure_hz(function() return nil end, base,
+                worker.measure_hz(ffi, function() return nil end, base,
                                   function() return 0 end, 0) == nil)
         T.check("a frozen timer cannot be calibrated",
-                worker.measure_hz(function() return {raw = 7} end, base,
+                worker.measure_hz(ffi, function() return {raw = 7} end, base,
                     (function() local n = 0
                      return function() n = n + 1 return n end end)(), 0.01) == nil)
 

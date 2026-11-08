@@ -68,7 +68,12 @@ def main() -> int:
     try:
         with BlRpcClient(args.host, args.port, args.timeout) as client:
             if args.os_relaunch:
-                output = client.eval("return BL:scheduleRelaunch()")
+                # Relaunching is a MAIN-THREAD action: it ends in
+                # love.event.quit() and is gated on a reply having left
+                # the socket. When RPC is served from a worker, BL is not
+                # in that VM at all, so the target is explicit.
+                output = client.eval("return BL:scheduleRelaunch()",
+                                     target="main")
                 print(f"-> {output}")
                 if not str(output).startswith("OS relaunch queued after RPC reply"):
                     return 1

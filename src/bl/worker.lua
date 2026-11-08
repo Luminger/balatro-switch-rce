@@ -95,12 +95,25 @@ end
 --
 -- Only a thread with a reference clock can do this, which means main.
 -- The result is passed to the worker in its config.
-function M.measure_hz(call, sdk_base, now, seconds)
+function M.measure_hz(ffi, call, sdk_base, now, seconds)
     seconds = seconds or 0.25
+    -- Gate the gadget BEFORE executing it. Measuring used to jump
+    -- straight to the address, so a base that was not this image - a
+    -- stubbed one in the offline harness, or an unprofiled build on
+    -- hardware - executed whatever happened to be there. That is a crash,
+    -- not an error, and pcall does not catch it.
+    local ok, why = M.gate(ffi, sdk_base + M.TICK.offset, M.TICK.bytes)
+    if not ok then return nil, "tick gadget: " .. tostring(why) end
     local t0 = now()
     local c0 = call(sdk_base + M.TICK.offset, {})
     if not c0 then return nil, "tick dispatch failed" end
-    while now() - t0 < seconds do end
+    -- Bounded: a clock that does not advance would otherwise spin here
+    -- forever, on the thread that also draws.
+    local spins = 0
+    while now() - t0 < seconds do
+        spins = spins + 1
+        if spins > 50000000 then return nil, "reference clock did not advance" end
+    end
     local elapsed = now() - t0
     local c1 = call(sdk_base + M.TICK.offset, {})
     if not c1 then return nil, "tick dispatch failed" end
