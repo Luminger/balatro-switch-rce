@@ -2,8 +2,14 @@
 
 The launcher exposes an unauthenticated JSON-RPC 2.0 server on TCP 9026
 (FTP on 5000, PASV 5001). It is spoken by `bl_rpc.py` (library) and
-`rpc.py` (CLI) in this repository, and by the worker-thread experiment
-payload on :9027.
+`rpc.py` (CLI) in this repository.
+
+The server normally runs in a worker thread rather than the main one, so
+it keeps answering while the main thread is busy, blocked in a native
+call, or wedged. `ping` reports which: `host` is `"worker"` or `"main"`,
+and `forwards` says whether it can reach the main thread at all. A
+main-thread server is the degraded fallback, and the console's status bar
+marks it with a star.
 
 ## Wire
 
@@ -30,8 +36,8 @@ TCP connect
 
 | method | params | result |
 |---|---|---|
-| `ping` | - | `{protocol, seq, handled, clients, uptime}` |
-| `eval` | `{chunk, quota?}` | the chunk's return value, marshalled |
+| `ping` | - | `{protocol, host, forwards, seq, handled, clients, uptime}` |
+| `eval` | `{chunk, quota?, target?, timeout?}` | the chunk's return value, marshalled |
 | `load` | `{name, source}` | `{loaded, digest}` |
 | `journal` | `{after_seq}` | array of journal entries after `seq` |
 | `attest` | - | launcher-side identity snapshot |
@@ -39,6 +45,28 @@ TCP connect
 `eval` runs the chunk in a coroutine under an instruction-count quota
 (default 2e9; `quota: 0` disables it and the interpreter forcing). Output
 captured from `print` is returned in `result.output` (also on errors).
+
+`target` selects WHICH Lua state runs the chunk. States do not share
+memory, so this decides what the chunk can even see.
+
+| target | runs in | sees |
+|---|---|---|
+| `host` (default) | the state serving this connection | that VM's own globals |
+| `worker` | the serving worker | the worker's globals; survives a wedged main thread |
+| `main` | the launcher's state | `BL`, the console, the relaunch gate |
+
+Work belongs where it runs, so the default is the serving state and
+nothing crosses a thread boundary by accident. `main` is for reaching the
+launcher's STATE and is never a timing path: that thread pumps events,
+runs update, may paint a whole console frame and blocks outright for any
+native call it makes, so its latency is whatever it happens to be doing.
+A request that cannot be satisfied in the requested state is an error
+(105), never silently run somewhere else - a chunk evaluated in the wrong
+state would read the wrong globals and answer plausibly but wrongly.
+
+`timeout` bounds a `main` request. Exceeding it returns 106, which is
+also the oracle for "the main thread is not answering": the serving
+worker keeps answering everyone else throughout.
 
 `load` compiles `source` and registers it under `package.loaded[name]`
 with reload semantics (an existing module is unloaded first). `digest` is
@@ -53,8 +81,9 @@ fully contained in the head); `running` means still executing; absent
 means it never arrived. `bl_rpc.BlRpcClient.settle(pending)` implements
 this; there is deliberately no re-send API.
 
-`attest` is registered by the app (dispatch extension) and reports
-`{state, build, handled, sdk}`.
+`attest` is registered by whichever side serves. A worker-hosted server
+reports `{state, host, build, port, sdk, forwards}`; the in-process
+fallback reports `{state, build, handled, sdk}`.
 
 ## Error codes
 
@@ -69,6 +98,8 @@ internal). Application codes:
 | 102 | quota exceeded | `{traceback, output}` |
 | 103 | request too large | - |
 | 104 | unserializable result | `{tostring, output}` |
+| 105 | eval target unreachable from this server | - |
+| 106 | the main thread did not answer in time | `{target, eval_id}` |
 
 ## Resilience boundary
 
