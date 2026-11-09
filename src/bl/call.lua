@@ -42,7 +42,10 @@ function M.install(love_table, ffi, victim, info, backend)
     backend = backend or ffi_call.gp_invoke
     local api = setmetatable({ raw = ffi }, { __index = ffi })
 
-    -- Legacy GP-only bridge, unchanged: the socket stack depends on it.
+    -- All-GP convenience: every argument is passed as a pointer-sized
+    -- word and the raw 64-bit result comes back. It runs on the same
+    -- full-ABI chain as declare(); it is a shorthand for callers that do
+    -- not want to spell out a signature, not a separate older bridge.
     function api.invoke(target, ...)
         return backend(ffi, victim, info, target, {...})
     end

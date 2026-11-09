@@ -1,4 +1,4 @@
--- JankFFI: a usable native-call layer built from the VM's own dispatcher.
+-- JankFFI: the transport underneath every native call the launcher makes.
 --
 -- Background, all established on hardware:
 --   * LuaJIT's lj_vm_ffi_call is ABSENT from this build, so every direct ffi
@@ -20,35 +20,32 @@
 --         sbfiz x28,x0,#3,#32 ; the return value is read as nresults
 --   * Overwriting GCfunc+0x28 and calling that Lua function therefore
 --     performs a native call with the VM's own register discipline.
---     Confirmed: jank_call_zero returned nresults=0 from a gadget.
 --
--- TWO CALL FORMS
+-- THE ONE CALL FORM
 --
---   call0(target)         x0 = L (ignored by the target). For zero-argument
---                         functions. The return value must be small, because
---                         BC_FUNCC reads it as a result count - a Result of 0
---                         is ideal, which is what nn:: Initialize functions
---                         give on success.
+-- call_ptr(thunk, ctrl) enters the thunk with x0 = a buffer WE control:
 --
---   call_ptr(target, ctrl) x0 = a buffer WE control, via a tail-call thunk:
---                             ldr x0,[x0,#0x18]   ; x0 = [L+0x18] = ctrl
---                             ldr x8,[x0]         ; x8 = [ctrl+0]  (vtable)
---                             ldr x4,[x8,#0x18]   ; x4 = callee
---                             br  x4              ; tail call, x0 = ctrl
---                         A TAIL call matters: entering a normal function
---                         mid-body would run an epilogue that restores
---                         x29/x30 from the VM's frame and return into
---                         garbage. With `br`, the callee's own `ret` goes
---                         straight back to BC_FUNCC.
+--     ldr x0,[x0,#0x18]   ; x0 = [L+0x18] = ctrl
+--     ldr x8,[x0]         ; x8 = [ctrl+0]  (vtable)
+--     ldr x4,[x8,#0x18]   ; x4 = callee
+--     br  x4              ; tail call, x0 = ctrl
+--
+-- A TAIL call matters: entering a normal function mid-body would run an
+-- epilogue that restores x29/x30 from the VM's frame and return into
+-- garbage. With `br`, the callee's own `ret` goes straight back to
+-- BC_FUNCC. Everything richer - arbitrary arguments, floating point,
+-- 64-bit returns - is built on top of this by bl.ffi_call, which points
+-- the callee at the fiber/launder chain.
+--
+-- Earlier generations (a zero-argument form, and two- and one-register
+-- launder forms) lived here too. Nothing called them after the full-ABI
+-- rework, and they are gone.
 --
 -- WHY A COROUTINE: the thunk dereferences [L+0x18], so we must borrow a
 -- lua_State field. Corrupting the main state is reckless, and we cannot
 -- restore it between the callee returning and BC_FUNCC reloading L->base.
 -- A coroutine has its own lua_State whose address `tostring` prints, so we
--- clobber THAT, run the call inside it, and restore afterwards. The GC is
--- stopped across the call because the borrowed field is GC-visible.
-
-local log = require("bl.log")
+-- clobber THAT, run the call inside it, and restore afterwards.
 
 local M = { FUNC_F = 0x28, L_SLOT = 0x18, VT_CALLEE = 0x18 }
 
@@ -72,50 +69,79 @@ function M.ctrl(ffi, size)
              u64 = function(off) return u64(ffi, addr + off) end }
 end
 
--- target: absolute address. ctrl: a table from M.ctrl. vtable_at: where in
--- ctrl to place the fake vtable (default 0x80), so the callee's own struct
--- fields can occupy the start of the block.
-function M.prepare(ctrl, target, vtable_at)
-    vtable_at = vtable_at or 0x80
-    ctrl.u64(0)[0] = ctrl.addr + vtable_at                  -- [ctrl+0] = vtable
-    ctrl.u64(vtable_at + M.VT_CALLEE)[0] = target           -- [vtable+0x18] = callee
-    return ctrl
-end
-
-local function hijack(ffi, victim, addr)
-    local obj = M.obj_addr(victim)
-    if not obj then return nil, "no GCfunc address" end
-    local slot = u64(ffi, obj + M.FUNC_F)
-    local saved = slot[0]
-    slot[0] = ffi.cast("uint64_t", addr)
-    return function() slot[0] = saved end
-end
-
--- Zero-argument call: the target sees x0 = L and is expected to ignore it.
-function M.call0(ffi, victim, target)
-    local restore, why = hijack(ffi, victim, target)
-    if not restore then return nil, why end
-    local n
-    local ok, err = pcall(function() n = select("#", victim()) end)
-    restore()
-    if not ok then return nil, "raised: " .. tostring(err) end
-    return { ret = n }      -- nresults IS the return value (small values only)
-end
-
--- Pointer-argument call through the thunk, inside a coroutine whose
--- lua_State we borrow.
--- ORDERING IS LOAD-BEARING. lua_State+0x18 is `gclist`, and for threads the
--- collector REWRITES that field on every propagation:
+-- ---------------------------------------------------------- the collector
+--
+-- THE BORROW WINDOW MUST NOT CONTAIN A GC STEP. lua_State+0x18 is
+-- `gclist`, and for threads the collector REWRITES that field on every
+-- propagation:
 --     setgcrefr(th->gclist, g->gc.grayagain);
 --     setgcref(g->gc.grayagain, o);
--- So the snapshot we restore is only valid if NO GC step can run between the
--- read and the write. Every allocation is a potential step, and tostring()
--- inside obj_addr/hijack allocates. A stale restore truncates the gray or
--- grayagain chain, stranding gray objects whose children are then swept while
--- still referenced - which surfaces much later as a corrupt gray head
--- faulting in propagatemark. The collector is therefore stopped BEFORE any
--- allocation, and the snapshot/restore window contains no allocation at all.
--- Per-victim call state, reused across calls.
+-- So the snapshot we restore is only valid if no step runs between the
+-- read and the write. A stale restore truncates the gray or grayagain
+-- chain, stranding gray objects whose children are then swept while still
+-- referenced - which surfaces much later as a corrupt gray head faulting
+-- in propagatemark. That is a measured crash, not a hypothetical.
+--
+-- What is NOT required is overriding the caller's choice. The original
+-- code stopped the collector and then restarted it unconditionally, which
+-- silently re-enabled it for a caller that had stopped it on purpose - a
+-- racer that turns its GC off to remove pause jitter would have had it
+-- switched back on by its first native call, and would then have measured
+-- exactly the jitter it believed it had removed.
+--
+-- Two policies:
+--
+--   "restore"  (default) stop around the borrow only if the collector was
+--              running, and leave it as it was found. Every caller is
+--              safe without doing anything.
+--
+--   "caller"   the bridge does not touch the collector at all. The caller
+--              promises it is stopped, and the bridge CHECKS: a call made
+--              with it running is refused rather than allowed to corrupt
+--              the heap. For threads that own their GC and want no
+--              per-call overhead.
+--
+-- Both depend on collectgarbage("isrunning"), which is probed once. If the
+-- console's LuaJIT lacks it, "restore" falls back to the original
+-- stop/restart and reports that it did, and "caller" refuses to be
+-- selected - it cannot check its precondition without it.
+local has_isrunning = pcall(collectgarbage, "isrunning")
+M.gc_aware = has_isrunning
+M.POLICIES = { restore = true, caller = true }
+local policy = "restore"
+
+function M.set_gc_policy(name)
+    if not M.POLICIES[name] then
+        return nil, "unknown GC policy: " .. tostring(name)
+    end
+    if name == "caller" and not has_isrunning then
+        return nil, "the \"caller\" GC policy needs collectgarbage(\"isrunning\"), "
+            .. "which this LuaJIT does not provide"
+    end
+    policy = name
+    return true
+end
+
+function M.gc_policy() return policy end
+
+-- Prepare the collector for a borrow. Returns whether it must be
+-- restarted afterwards, or nil plus a reason to refuse the call.
+local function gc_enter()
+    if policy == "caller" then
+        if collectgarbage("isrunning") then
+            return nil, "GC policy \"caller\" but the collector is running: "
+                .. "stop it before making native calls"
+        end
+        return false
+    end
+    if has_isrunning and not collectgarbage("isrunning") then
+        return false              -- already stopped by the caller: leave it
+    end
+    collectgarbage("stop")
+    return true
+end
+
+-- ------------------------------------------------------- per-victim state
 --
 -- The straightforward spelling rebuilt all of this every time: a fresh
 -- coroutine, two tostring()+pattern lookups to recover object addresses,
@@ -126,12 +152,9 @@ end
 -- None of it actually varies. The victim's GCfunc address is fixed, and a
 -- coroutine that loops instead of running to completion keeps ONE
 -- lua_State for the life of the process, so its address and the pointer to
--- the borrowed field can be cached too.
---
--- The persistent coroutine never finishes: it yields after each call and is
--- resumed for the next one. That is also what keeps the borrowed field
--- restorable - the state stays alive and suspended, exactly as before,
--- rather than dying and being collected.
+-- the borrowed field can be cached too. The coroutine never finishes: it
+-- yields after each call and is resumed for the next one, which is also
+-- what keeps the borrowed field restorable.
 local states = setmetatable({}, { __mode = "k" })
 
 local function state_for(ffi, victim)
@@ -156,16 +179,20 @@ end
 function M.state(ffi, victim) return state_for(ffi, victim) end
 
 function M.call_ptr(ffi, victim, thunk, ctrl)
-    -- The collector is stopped before ANY allocation, not merely before the
-    -- borrow. Building the cached state allocates (a coroutine, and the
-    -- tostring() inside obj_addr), and keeping that inside the stopped
+    -- The collector is dealt with before ANY allocation, not merely before
+    -- the borrow. Building the cached state allocates (a coroutine, and the
+    -- tostring() inside obj_addr), and keeping that inside the protected
     -- region preserves the simple, auditable rule rather than relying on a
     -- case analysis of which allocations happen to be safe.
-    collectgarbage("stop")
-    local function resume_gc(a, b) collectgarbage("restart"); return a, b end
+    local restart, refused = gc_enter()
+    if restart == nil then return nil, refused end
+    local function leave(a, b)
+        if restart then collectgarbage("restart") end
+        return a, b
+    end
 
     local st, why = state_for(ffi, victim)
-    if not st then return resume_gc(nil, why) end
+    if not st then return leave(nil, why) end
 
     local L = st.L
     local slot, func_slot = st.l_slot, st.func_slot
@@ -192,7 +219,7 @@ function M.call_ptr(ffi, victim, thunk, ctrl)
     slot[0] = saved_slot
 
     func_slot[0] = saved_func
-    collectgarbage("restart")
+    if restart then collectgarbage("restart") end
 
     if not ok then
         -- A dead coroutine cannot be reused; drop the cached state so the
@@ -203,36 +230,6 @@ function M.call_ptr(ffi, victim, thunk, ctrl)
     -- The victim returns no values, so resume yields exactly `true`; the
     -- laundered BC_FUNCC result count is checked by the caller instead.
     return { ret = 0, L = L }
-end
-
--- A two-register call with a laundered return. Ghidra confirms that the
--- launderer loads x1 from ctrl+0x38 and branches if it is zero, THEN loads
--- x0 from ctrl+0x50 and blr's ctrl+0x48. Hardware has confirmed the same
--- path with x1=1, but arbitrary x1 has not yet been device-tested.
---
--- IMPORTANT: x1=0 takes the failure branch, which returns -1 to BC_FUNCC
--- as a bogus result count. Decline before patching the function pointer.
-function M.call2(ffi, victim, info, ctrl, target, arg0, arg1)
-    local a1 = ffi.cast("uint64_t", arg1 or 0)
-    if a1 == 0 then return nil, "launder gadget requires nonzero x1" end
-    local off = info.off
-    local vt = 0x80
-    ctrl.u64(0)[0] = ctrl.addr + vt
-    ctrl.u64(vt + M.VT_CALLEE)[0] = info.sdk_base + off.launder
-    ctrl.u64(off.launder_arg1)[0] = a1                    -- exact x1
-    ctrl.u64(off.launder_callee)[0] = ffi.cast("uint64_t", target)
-    ctrl.u64(off.launder_arg0)[0] = ffi.cast("uint64_t", arg0 or 0)
-    return M.call_ptr(ffi, victim, info.sdk_base + off.thunk_ptr, ctrl)
-end
-
--- Device-tested form: x1=1, arg0 arbitrary. Native result is discarded.
-function M.call1(ffi, victim, info, ctrl, target, arg0)
-    return M.call2(ffi, victim, info, ctrl, target, arg0, 1)
-end
-
-function M.describe(info)
-    return ("jffi: victim=GCfunc+%#x L_slot=+%#x thunk=sdk+%#x ret_zero=sdk+%#x"):format(
-        M.FUNC_F, M.L_SLOT, info.off.thunk_ptr, info.off.ret_zero)
 end
 
 return M

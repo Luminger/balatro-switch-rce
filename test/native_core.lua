@@ -82,6 +82,111 @@ return function(T,H)
               events[#events]=="restart")
     end
 
+    -- The bridge must not override the caller's collector. It stops the GC
+    -- for the borrow window only when it was running, and leaves it the way
+    -- it found it - otherwise a thread that stopped its GC on purpose (a
+    -- racer removing pause jitter) gets it switched back on by its first
+    -- native call. Each case drives call_ptr with a fake collector that
+    -- tracks its own state, so isrunning answers truthfully.
+    do
+        local function drive(initially_running, policy)
+            local slot=ffi.new("uint64_t[4]")
+            local slot_addr=tonumber(ffi.cast("uintptr_t",slot))
+            local victim_obj=ffi.new("uint64_t[16]")
+            local victim_addr=tonumber(ffi.cast("uintptr_t",victim_obj))
+            local events,running={},initially_running
+            local real_collect=collectgarbage
+            local saved_obj_addr=jffi.obj_addr
+            slot[0]=0xcafef00dULL
+            collectgarbage=function(what)
+                if what=="stop" then running=false events[#events+1]="stop"
+                elseif what=="restart" then running=true events[#events+1]="restart"
+                elseif what=="isrunning" then return running
+                else return real_collect(what) end
+            end
+            jffi.obj_addr=function(v)
+                events[#events+1]=running and "ALLOC-WITH-GC-RUNNING" or "alloc"
+                if type(v)=="thread" then return slot_addr-jffi.L_SLOT end
+                return victim_addr
+            end
+            local borrowed=false
+            local probe=setmetatable({},{__call=function()
+                borrowed=true
+                events[#events+1]=running and "BORROW-WITH-GC-RUNNING" or "borrow"
+            end})
+            local previous=jffi.gc_policy()
+            local set_ok,set_why=true,nil
+            if policy then set_ok,set_why=jffi.set_gc_policy(policy) end
+            local out,why=jffi.call_ptr(ffi,probe,0x99,{addr=0x4000})
+            jffi.set_gc_policy(previous)
+            collectgarbage=real_collect
+            jffi.obj_addr=saved_obj_addr
+            local unsafe=false
+            for _,e in ipairs(events) do
+                if e:find("GC%-RUNNING") then unsafe=true end
+            end
+            return {out=out,why=why,events=events,running=running,
+                    borrowed=borrowed,unsafe=unsafe,slot=tonumber(slot[0]),
+                    set_ok=set_ok,set_why=set_why}
+        end
+
+        local r=drive(true)
+        check("a running collector is stopped for the borrow and restarted",
+              r.out~=nil and r.events[1]=="stop" and r.events[#r.events]=="restart"
+              and r.running==true and not r.unsafe,table.concat(r.events,","))
+
+        r=drive(false)
+        check("a collector the caller stopped is left stopped",
+              r.out~=nil and r.running==false,table.concat(r.events,","))
+        local touched=false
+        for _,e in ipairs(r.events) do
+            if e=="stop" or e=="restart" then touched=true end
+        end
+        check("the bridge does not toggle a collector that was already stopped",
+              not touched,table.concat(r.events,","))
+        check("the borrow is still protected when the caller owns the GC",
+              r.borrowed and not r.unsafe and r.slot==0xcafef00d)
+
+        r=drive(false,"caller")
+        check("the caller policy borrows without touching the collector",
+              r.set_ok and r.out~=nil and r.running==false and not r.unsafe
+              and #r.events==3,table.concat(r.events,","))
+
+        -- The caller policy trusts nothing: a call made with the GC running
+        -- would corrupt the heap, so it is refused before anything happens.
+        r=drive(true,"caller")
+        check("the caller policy refuses a call made with the GC running",
+              r.out==nil and tostring(r.why):find("collector is running",1,true)~=nil)
+        check("a refused call never borrows and never allocates",
+              not r.borrowed and #r.events==0 and r.slot==0xcafef00d)
+        check("a refused call leaves the collector as it was",r.running==true)
+
+        check("an unknown GC policy is rejected",
+              jffi.set_gc_policy("sometimes")==nil and jffi.gc_policy()=="restore")
+        check("the default policy is restore",jffi.gc_policy()=="restore")
+    end
+
+    -- A LuaJIT without collectgarbage("isrunning") cannot tell what the
+    -- caller wanted. Then "restore" falls back to the original stop and
+    -- restart, which is safe for the borrow, and "caller" refuses to be
+    -- selected, because it could not check its own precondition.
+    do
+        local real_collect=collectgarbage
+        collectgarbage=function(what)
+            if what=="isrunning" then error("bad option 'isrunning'") end
+            return real_collect(what)
+        end
+        package.loaded["bl.jffi"]=nil
+        local old=require("bl.jffi")
+        collectgarbage=real_collect
+        package.loaded["bl.jffi"]=jffi
+        check("a LuaJIT without isrunning is detected",old.gc_aware==false)
+        local ok,why=old.set_gc_policy("caller")
+        check("the caller policy is refused when it cannot be checked",
+              ok==nil and tostring(why):find("isrunning",1,true)~=nil)
+        check("restore remains the policy there",old.gc_policy()=="restore")
+    end
+
     -- Native frame construction is asserted where the implementation lives:
     -- bl/ffi_call.lua is the only native-call chain. Its frame geometry,
     -- argument placement, launder contract and return chain are checked in
