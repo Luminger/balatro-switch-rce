@@ -102,29 +102,9 @@ function M.start_worker(deps)
     return host
 end
 
--- Status drain and stop are the generic ones; the relaunch marker is the
--- only line rpc_host itself has to understand.
-function M.drain_status(host, on_line, budget)
-    return worker_host.drain_status(host, function(line)
-        if line:find("RELAUNCH-ACK", 1, true) then host.relaunch_ack = true end
-        if on_line then on_line(line) end
-    end, budget)
-end
-
+-- Status drain and stop use the ordinary worker-host discipline. There is
+-- no title-exit acknowledgement channel or hidden relaunch control.
+M.drain_status = worker_host.drain_status
 M.stop = worker_host.stop
-
--- Ask the worker to report when the reply to the current request has
--- actually gone out.
---
--- An OS relaunch must not cut a connection whose reply is still unsent.
--- When RPC is in-process the server reports that directly; when it is in a
--- worker, main cannot see the socket at all, so it arms the worker and
--- waits for the acknowledgement to come back over the status channel.
-function M.arm_relaunch(host)
-    if not (host and host.ctl) then return false end
-    host.relaunch_ack = false
-    host.ctl:push("relaunch_arm")
-    return true
-end
 
 return M

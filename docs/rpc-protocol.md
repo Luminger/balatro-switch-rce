@@ -53,7 +53,7 @@ memory, so this decides what the chunk can even see.
 |---|---|---|
 | `host` (default) | the state serving this connection | that VM's own globals |
 | `worker` | the serving worker | the worker's globals; survives a wedged main thread |
-| `main` | the launcher's state | `BL`, the console, the relaunch gate |
+| `main` | the launcher's state | `BL`, console status and local readiness |
 
 Work belongs where it runs, so the default is the serving state and
 nothing crosses a thread boundary by accident. `main` is for reaching the

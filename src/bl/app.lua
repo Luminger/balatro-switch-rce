@@ -106,15 +106,7 @@ local function rpc_options()
             log.stage("rpc-" .. event,
                 ("seq=%d method=%s"):format(entry.seq, tostring(entry.method)))
         end,
-        on_event=function(kind,detail)
-            rpc_event(kind,detail)
-            -- Only act on an OS relaunch request when its *reply* was
-            -- sent. A persistent connection may stay open, so the ack
-            -- is the reply event itself, not a disconnect.
-            if M.relaunch_pending and kind=="reply" then
-                M.relaunch_ack_sent=true
-            end
-        end,
+        on_event=rpc_event,
         eval_env=function(out)
             local env={BL=M,log=log.log,print=function(...)
                 local parts={}
@@ -290,11 +282,8 @@ end
 -- console log. Neither may run unbounded - this is the thread that draws.
 local function service_ftp_worker(host)
     ftp_host.drain_status(host, function(line)
-        ftp_host.note_event(host, line)
-        -- The worker reports every event because main counts sessions
-        -- from them; only the ones worth reading reach the log, and they
-        -- are printed in the same shape as an in-process FTP so the
-        -- output does not depend on which thread happens to be serving.
+        -- The worker reports events; only ones worth reading reach the log,
+        -- in the same shape whether FTP is worker- or main-thread hosted.
         local kind, detail = line:match("^EV (%S+) ?(.*)$")
         if kind then
             if LOUD[kind] then
@@ -319,13 +308,8 @@ local function service_rpc_worker(host)
         -- RPC's own per-request events stay off the console for the same
         -- reason FTP's do: they are the busiest thing the launcher does
         -- and they say nothing an operator can act on.
-        if line:find("RELAUNCH-ACK", 1, true) then return end
         log.log("[RPC] " .. line)
     end)
-    if host.relaunch_ack then
-        host.relaunch_ack = false
-        M.relaunch_ack_sent = true
-    end
     if host.stopped then
         log.log("[RPC] worker stopped; no RPC until the next rebind")
         M.rpc_worker = nil
@@ -524,7 +508,6 @@ local function bring_up()
 end
 
 local function halt_network(why)
-    M.relaunch_pending,M.relaunch_ack_sent=nil,nil
     log.log("[ERROR] network stopped: "..tostring(why))
     if M.rpc_worker then rpc_host.stop(M.rpc_worker,"server stopped") end
     if M.ftp_worker then ftp_host.stop(M.ftp_worker,"server stopped") end
@@ -539,7 +522,6 @@ end
 
 local function reconnect(reason)
     if M.state~="serving" then return end
-    M.relaunch_pending,M.relaunch_ack_sent=nil,nil
     log.log("[NET] rebinding after "..reason)
     -- Stopping a worker is a REQUEST: it does not see it until its loop
     -- comes round. The new worker will try to bind the same port, so the
@@ -594,49 +576,6 @@ local function shutdown()
         local ok,why=M.awake:disable()
         if not ok then log.log("[SYS] auto-sleep release: "..tostring(why)) end
     end
-end
-
--- Called only from the main-thread RPC evaluator. Scheduling is not the
--- request itself: we must first send the reply and close that TCP client.
--- How many FTP sessions are open, wherever FTP is being served. Main
--- cannot see a worker's sockets, so the worker reports its connects and
--- disconnects and this counts them.
-function M:ftp_sessions_open()
-    if self.ftp_worker then return ftp_host.sessions_open(self.ftp_worker) end
-    if self.ftp then return self.ftp:sessions_open() end
-    return 0
-end
-
-function M:scheduleRelaunch()
-    if self.state~="serving" then
-        return "refused: no active RPC request in a serving title"
-    end
-    -- Worker-hosted RPC: main cannot see the request or the socket, so the
-    -- evidence that a reply went out has to come back from the worker.
-    -- Arming it here is what makes that acknowledgement specific to THIS
-    -- relaunch rather than to whatever reply happens to follow.
-    if self.rpc_worker then
-        if self.relaunch_pending then return "refused: relaunch already pending" end
-        if self:ftp_sessions_open()>0 then
-            return "refused: FTP session active"
-        end
-        if not rpc_host.arm_relaunch(self.rpc_worker) then
-            return "refused: cannot reach the RPC worker"
-        end
-        self.relaunch_pending=true
-        self.relaunch_ack_sent=false
-        return "OS relaunch queued after RPC reply (not LÖVE restart)"
-    end
-    if not (self.rpc and self.rpc.client) or self.rpc:busy() then
-        return "refused: no active RPC request in a serving title"
-    end
-    if self.relaunch_pending then return "refused: relaunch already pending" end
-    if self:ftp_sessions_open()>0 then
-        return "refused: FTP session active"
-    end
-    self.relaunch_pending=true
-    self.relaunch_ack_sent=false
-    return "OS relaunch queued after RPC reply (not LÖVE restart)"
 end
 
 local function attempt(label,fn,...)
@@ -753,43 +692,6 @@ function M.tick(dt)
            (message:find("error",1,true) or message:find("invalid",1,true)) then
             log.log("[ERROR] "..message)
         end
-    end
-    if M.relaunch_pending then
-        if not M.relaunch_ack_sent then
-            if M.rpc_worker then
-                -- Worker-hosted: main cannot see the socket, so it waits
-                -- for the worker's acknowledgement rather than guessing.
-                return
-            end
-            if not M.rpc or not M.rpc.client then
-                -- The connection that carried the request dropped before
-                -- its reply was sent; a relaunch now would cut it blindly.
-                M.relaunch_pending=nil
-                log.log("[SYS] OS relaunch cancelled: RPC reply was not sent")
-            end
-            return
-        end
-        M.relaunch_pending,M.relaunch_ack_sent=nil,nil
-        -- Nintendo's SDK wrapper aborts on a nonzero applet Result. Our
-        -- exact-image raw method checks it and leaves the launcher serving
-        -- on failure. Success is followed by a NORMAL quit, not the broken
-        -- love.event.quit('restart') Lua-state teardown.
-        local ok,requested,why=pcall(function()
-            return require("bl.relaunch").request(M)
-        end)
-        if not ok or not requested then
-            log.log("[ERROR] OS relaunch request: "..tostring(ok and why or requested))
-            return
-        end
-        log.log("[SYS] OS accepted title relaunch; exiting normally")
-        if M.rpc_worker then rpc_host.stop(M.rpc_worker,"title relaunch") end
-        if M.ftp_worker then ftp_host.stop(M.ftp_worker,"title relaunch") end
-        services.close_server(M.ftp,"title relaunch")
-        shutdown()
-        services.unbind(M.net,M.listeners)
-        M.rpc,M.ftp,M.listeners=nil,nil,nil
-        M.state="relaunching"
-        love.event.quit()  -- normal process exit; OS owns the queued relaunch
     end
 end
 

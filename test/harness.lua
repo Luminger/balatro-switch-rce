@@ -176,7 +176,7 @@ function H.reset_modules()
     for _, name in ipairs({ "bl.app", "bl.log", "bl.console", "bl.hooks",
                             "bl.call", "bl.ffi_call", "bl.jffi", "bl.stamp",
                             "bl.rpc", "bl.ftp", "bl.ftp_server",
-                            "bl.socket", "bl.offsets", "bl.resolve", "bl.awake", "bl.relaunch" }) do
+                            "bl.socket", "bl.offsets", "bl.resolve", "bl.awake" }) do
         package.loaded[name] = nil
     end
     _G.__BL = nil

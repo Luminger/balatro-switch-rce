@@ -69,26 +69,11 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("NOT re-sent", err)
 
-    def test_os_relaunch_requires_both_acknowledgments(self):
+    def test_removed_relaunch_option_never_connects(self) -> None:
         with mock.patch.object(rpc, "BlRpcClient") as ctor:
             with self.assertRaises(SystemExit):
                 self._run(["127.0.0.1", "--os-relaunch"])
             ctor.assert_not_called()
-
-    def test_os_relaunch_ack_path(self):
-        client = mock.MagicMock()
-        client.eval.return_value = "OS relaunch queued after RPC reply"
-        client.__enter__.return_value = client
-        with mock.patch.object(rpc, "BlRpcClient", return_value=client):
-            code, out, err = self._run(["127.0.0.1", "--os-relaunch",
-                                        "--allow-title-exit",
-                                        "--allow-user-prompt"])
-        self.assertEqual(code, 0)
-        # Relaunch must be explicit about reaching MAIN: with RPC served
-        # from a worker, BL is not in the evaluating VM at all, and the
-        # default target is the serving state.
-        client.eval.assert_called_once_with("return BL:scheduleRelaunch()",
-                                            target="main")
 
 
 if __name__ == "__main__":

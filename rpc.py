@@ -40,24 +40,8 @@ def main() -> int:
                     help="with --file: load as this module instead of evaluating")
     ap.add_argument("--method", choices=["ping", "journal", "attest"],
                     help="call a built-in method instead of eval")
-    ap.add_argument("--os-relaunch", action="store_true",
-                    help="queue HOS cmd12 title relaunch after the RPC reply; user selection required")
-    ap.add_argument("--allow-title-exit", action="store_true",
-                    help="required acknowledgment: the title exits and may need manual recovery")
-    ap.add_argument("--allow-user-prompt", action="store_true",
-                    help="required acknowledgment: HOS asks which user to use before reopening")
     ap.add_argument("-t", "--timeout", type=float, default=15.0)
     args = ap.parse_args()
-
-    if (args.allow_title_exit or args.allow_user_prompt) and not args.os_relaunch:
-        ap.error("--allow-title-exit/--allow-user-prompt require --os-relaunch")
-    if args.os_relaunch:
-        if not (args.allow_title_exit and args.allow_user_prompt):
-            ap.error("--os-relaunch closes the title and requires an on-console "
-                     "user selection; add BOTH --allow-title-exit and "
-                     "--allow-user-prompt after arranging recovery. No RPC is sent.")
-        if args.request or args.file or args.method:
-            ap.error("--os-relaunch cannot be combined with a Lua request")
 
     chunk = None
     if args.file:
@@ -67,19 +51,6 @@ def main() -> int:
 
     try:
         with BlRpcClient(args.host, args.port, args.timeout) as client:
-            if args.os_relaunch:
-                # Relaunching is a MAIN-THREAD action: it ends in
-                # love.event.quit() and is gated on a reply having left
-                # the socket. When RPC is served from a worker, BL is not
-                # in that VM at all, so the target is explicit.
-                output = client.eval("return BL:scheduleRelaunch()",
-                                     target="main")
-                print(f"-> {output}")
-                if not str(output).startswith("OS relaunch queued after RPC reply"):
-                    return 1
-                print("Select a user on the Switch; the acknowledgment "
-                      "does not itself prove a new boot.")
-                return 0
             if args.method == "ping":
                 print(json.dumps(client.ping(), indent=2))
             elif args.method == "journal":

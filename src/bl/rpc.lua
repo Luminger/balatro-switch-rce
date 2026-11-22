@@ -95,15 +95,6 @@ function M.new(io, listener, options)
         self.client = self.clients[1]
     end
 
-    function self:busy()
-        -- True when any connection is mid-request or mid-reply; used by the
-        -- OS-relaunch gate to avoid cutting an in-flight reply.
-        for _, st in ipairs(self.clients) do
-            if st.state ~= "reading" then return true end
-        end
-        return false
-    end
-
     -- ------------------------------------------------------------ journal
     -- Durable stage hook: requests large enough to be payload loads
     -- (>4 KiB) report their begin/end so the embedding app can commit a

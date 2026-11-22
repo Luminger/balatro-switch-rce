@@ -174,8 +174,7 @@ return function(T, H)
                 channels[rpc_host.CTL_CHANNEL].queue[1] == "sdk_base")
     end
 
-    -- Status drain: how worker lines reach the console and how the
-    -- relaunch acknowledgement gets back to the thread that relaunches.
+    -- Status drain: worker lines reach the console without a title-exit gate.
     do
         local status = channel()
         local host = {status = status}
@@ -187,11 +186,6 @@ return function(T, H)
         T.check("an empty channel drains nothing",
                 rpc_host.drain_status(host, function() end) == 0)
 
-        status:push("RELAUNCH-ACK")
-        rpc_host.drain_status(host, function() end)
-        T.check("the relaunch acknowledgement crosses back from the worker",
-                host.relaunch_ack == true)
-
         status:push("STOPPED stopped")
         rpc_host.drain_status(host, function() end)
         T.check("a stopped worker is noticed", host.stopped == true)
@@ -200,18 +194,6 @@ return function(T, H)
         for i = 1, 100 do flood:push("line " .. i) end
         T.check("draining is bounded: this runs on the thread that draws",
                 rpc_host.drain_status({status = flood}, function() end, 8) == 8)
-    end
-
-    -- Arming is what makes the acknowledgement specific to THIS relaunch.
-    do
-        local ctl = channel()
-        local host = {ctl = ctl, relaunch_ack = true}
-        T.check("arming asks the worker to report its next reply",
-                rpc_host.arm_relaunch(host) and ctl.queue[1] == "relaunch_arm")
-        T.check("arming clears any stale acknowledgement",
-                host.relaunch_ack == false)
-        T.check("arming a host with no control channel fails honestly",
-                rpc_host.arm_relaunch({}) == false)
     end
 
     do
@@ -288,25 +270,6 @@ return function(T, H)
         T.check("an uncalibrated timer stops the ftp worker starting",
                 ftp_host.start_worker(nohz) == nil)
 
-        -- Session counting: main cannot see the worker's sockets, and the
-        -- relaunch gate refuses while a transfer is in flight.
-        local h3 = {}
-        T.check("a fresh host reports no sessions",
-                ftp_host.sessions_open(h3) == 0)
-        ftp_host.note_event(h3, "EV connect 10.0.0.9:5555 fd=3 1/4")
-        ftp_host.note_event(h3, "EV connect 10.0.0.9:5556 fd=4 2/4")
-        T.check("connects are counted", ftp_host.sessions_open(h3) == 2)
-        ftp_host.note_event(h3, "EV disconnect 10.0.0.9:5555 fd=3 QUIT")
-        T.check("disconnects are counted", ftp_host.sessions_open(h3) == 1)
-        ftp_host.note_event(h3, "EV command 10.0.0.9:5556 LIST")
-        T.check("other events do not move the count",
-                ftp_host.sessions_open(h3) == 1)
-        ftp_host.note_event(h3, "EV disconnect 10.0.0.9:5556 fd=4 QUIT")
-        ftp_host.note_event(h3, "EV disconnect stray")
-        T.check("the count cannot go negative",
-                ftp_host.sessions_open(h3) == 0)
-        ftp_host.note_event(h3, "not an event line")
-        T.check("a non-event line is ignored", ftp_host.sessions_open(h3) == 0)
     end
 
     -- ------------------------------------------- retiring a worker

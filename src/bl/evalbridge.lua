@@ -2,7 +2,7 @@
 -- Lua state to run a chunk.
 --
 -- WHAT THIS IS FOR. Main is a shared store and the orchestrator: BL, the
--- console, the relaunch gate, the save-commit stage records. Work does not
+-- console and the save-commit stage records. Work does not
 -- belong there - the race tooling runs in workers, and `eval` targets the
 -- state serving the connection by default. This path exists for the
 -- narrow case of reaching main's STATE.

@@ -286,6 +286,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
         return outcome
     end
 
+    -- Read-only diagnostic used to verify FTP idle expiry/session caps.
     function self:sessions_open() return #self.sessions end
     return self
 end

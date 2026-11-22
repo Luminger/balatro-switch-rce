@@ -48,9 +48,11 @@ checks pass** (run via `nix shell nixpkgs#luajit --command luajit test/run.lua`)
 
 Changes were staged via FTP and read back on the console, fingerprint
 **`9b69693f`** (20 Lua files). The **running** process still uses cached
-`bl.app`, `bl.rpc` and `bl.ftp_server`; a **manual title relaunch** is needed
-for this fix. `rpc.py --restart` and `--reset` deliberately refuse locally.
-After relaunch, capture the screen's IP and `bl_log.txt` while moving between
+`bl.app`, `bl.rpc` and `bl.ftp_server`; this was a historical deployment
+requiring an operator-managed fresh title process. **Do not invoke a host
+title relaunch**: that mechanism has been removed because it can kill the
+title without a healthy return. After the operator has safely hard-restarted
+and Balatro is healthy, capture the screen's IP and `bl_log.txt` while moving between
 APs. Expect `[NET] rebinding after IP changed …` for a DHCP change, or an
 `idle timeout` disconnect followed by a fresh accept for an unchanged IP.
 After a manual relaunch, the console reported fingerprint `9b69693f`,

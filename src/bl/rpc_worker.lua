@@ -139,12 +139,6 @@ local fds, bind_why = services.bind(adapter, {{name = "rpc", port = cfg.port}})
 if not fds then fatal(tostring(bind_why)) return end
 say(("listening on %s:%d"):format(tostring(cfg.ip), cfg.port))
 
--- An OS relaunch must not cut a connection whose reply is still unsent.
--- Main owns relaunching but cannot see this socket, so it arms the worker
--- over the control channel and the worker reports when a reply has
--- actually gone out.
-local relaunch_armed = false
-
 local server = services.rpc({io = adapter:transport(), rpc = mods["bl.rpc"]},
                             fds.rpc, {
     clock = timing.now,
@@ -153,12 +147,6 @@ local server = services.rpc({io = adapter:transport(), rpc = mods["bl.rpc"]},
     -- target="main" goes over the rings.
     eval_target = "worker",
     eval_forward = forwarder,
-    on_event = function(kind)
-        if relaunch_armed and kind == "reply" then
-            relaunch_armed = false
-            say("RELAUNCH-ACK")
-        end
-    end,
     dispatch = {
         attest = function()
             return {result = {state = "serving", host = "worker",
@@ -178,7 +166,6 @@ local stop_reason = "stopped"
 while true do
     local command = ctl:peek()
     if command == "stop" then ctl:pop() break end
-    if command == "relaunch_arm" then ctl:pop() relaunch_armed = true end
 
     local ok_step, event = pcall(server.step, server)
     if not ok_step then
@@ -197,8 +184,7 @@ while true do
 end
 
 -- Release everything owned here. A leaked listener holds its port until
--- the process genuinely restarts, which is the difference between a
--- restartable worker and a console that needs a relaunch.
+-- the process restarts; a lost RPC must not trigger a title exit.
 pcall(function() services.close_server(server, stop_reason) end)
 pcall(function() services.unbind(adapter, {fds.rpc}) end)
 say("STOPPED " .. stop_reason)

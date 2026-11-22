@@ -234,9 +234,9 @@ class BlRpcClient:
 
         target selects WHICH Lua state runs it. The default is the state
         serving the connection, which for a worker-hosted server is the
-        worker's own VM. Pass "main" to reach the launcher's state - BL,
-        the console, the relaunch gate - at the cost of waiting for a
-        thread that may be painting a frame, blocked in a native call, or
+        worker's own VM. Pass "main" to inspect the launcher's state - BL
+        and the console - at the cost of waiting for a thread that may be
+        painting a frame, blocked in a native call, or
         wedged entirely.
         """
         params: dict[str, Any] = {"chunk": chunk}

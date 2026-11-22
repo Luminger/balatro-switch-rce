@@ -83,20 +83,4 @@ end
 M.drain_status = worker_host.drain_status
 M.stop = worker_host.stop
 
--- How many sessions the worker believes are open, parsed from its event
--- lines. Main needs this for the relaunch gate, which refuses while a
--- transfer is in flight, and it cannot see the worker's sockets.
-function M.note_event(host, line)
-    local kind = line:match("^EV (%S+)")
-    if not kind then return end
-    if kind == "connect" then host.sessions = (host.sessions or 0) + 1
-    elseif kind == "disconnect" then
-        host.sessions = math.max(0, (host.sessions or 0) - 1)
-    end
-end
-
-function M.sessions_open(host)
-    return host and host.sessions or 0
-end
-
 return M
