@@ -7,6 +7,11 @@ then deletes obsolete experiment modules via RPC. The current process keeps
 its already-loaded code until a normal title relaunch. Never restarts it
 implicitly: an untested restart method must not strand the FTP lifeline.
 
+Staging needs the launcher's own `stamp` module to report a runtime
+fingerprint, so it only applies to games whose tree ships one (today:
+Balatro). The stamp-less third-party ports in `games.py` are build-and-restore
+only; this script refuses them rather than staging bytes it cannot verify.
+
 Usage: python3 deploy.py 192.168.131.151 --expect fc1c9d2d
 """
 from __future__ import annotations
@@ -19,6 +24,7 @@ import sys
 from pathlib import Path
 
 import build
+import games as game_registry
 import rpc
 
 HERE = Path(__file__).resolve().parent
@@ -99,14 +105,21 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("host", help="current console IP; title must already be listening")
     ap.add_argument("--expect", required=True, help="expected CURRENT runtime fingerprint")
+    ap.add_argument("--game", default="balatro", choices=sorted(game_registry.GAMES),
+                    help="which launcher tree to stage (default: balatro)")
     args = ap.parse_args()
     if not re.fullmatch(r"[0-9a-f]{8}", args.expect):
         ap.error("--expect must be 8 lowercase hexadecimal digits")
 
-    source = build.collect()
+    game = game_registry.get(args.game)
+    if not game.fingerprint:
+        ap.error(f"{game.display_name} ships no stamp module, so a staged tree cannot be "
+                 "verified against the running process; build and restore the save instead")
+
+    source = build.collect(game)
     target_id, count, size, _ = build.fingerprint(source)
     build.syntax_check(list(source.values()))
-    build.crosscheck(source, target_id)
+    build.crosscheck(game, source, target_id)
     build.run_tests()
     current = remote_identity(args.host)
     if current[0] != args.expect:

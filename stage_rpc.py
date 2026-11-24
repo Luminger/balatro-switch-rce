@@ -18,6 +18,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build
+import games as game_registry
 import rpc
 
 CHUNK = 8192  # bytes of payload per call; hex doubles it, RPC caps at 32 KiB
@@ -86,14 +87,21 @@ def main() -> int:
                     help="expected CURRENT runtime fingerprint")
     ap.add_argument("--only", action="append", default=[],
                     help="restrict to these savedata-relative paths")
+    ap.add_argument("--game", default="balatro", choices=sorted(game_registry.GAMES),
+                    help="which launcher tree to stage (default: balatro)")
     args = ap.parse_args()
     if not re.fullmatch(r"[0-9a-f]{8}", args.expect):
         ap.error("--expect must be 8 lowercase hexadecimal digits")
 
-    source = build.collect()
+    game = game_registry.get(args.game)
+    if not game.fingerprint:
+        ap.error(f"{game.display_name} ships no stamp module, so a staged tree cannot be "
+                 "verified against the running process; build and restore the save instead")
+
+    source = build.collect(game)
     target, count, size, _ = build.fingerprint(source)
     build.syntax_check(list(source.values()))
-    build.crosscheck(source, target)
+    build.crosscheck(game, source, target)
     build.run_tests()
 
     current = identity(args.host)

@@ -6,6 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import deploy
+import games as game_registry
 
 
 class DeployTests(unittest.TestCase):
@@ -18,7 +19,7 @@ class DeployTests(unittest.TestCase):
             ftp.set_pasv.assert_called_once_with(True)
 
     def test_fingerprint_matches_source(self):
-        files=deploy.build.collect()
+        files=deploy.build.collect(game_registry.get("balatro"))
         expected,_,_,_=deploy.build.fingerprint(files)
         data={rel:path.read_bytes() for rel,path in files.items()}
         self.assertEqual(deploy.fingerprint_bytes(data),expected)
