@@ -20,6 +20,7 @@ local worker_host=require("launcher.worker_host")
 ---@field info launcher.resolve.image? resolved image; nil while unidentified or unknown
 ---@field call love.ffi? the native-call surface, once native.install ran
 ---@field ffi table? the LuaJIT ffi module, once it loaded
+---@field timer_hz number? counter rate measured here, for any state that needs it
 -- The section is a launcher.awake.section; that class declares the data it
 -- carries but not its enable/disable/on_resume methods, so the field stays
 -- a table until it does.
@@ -271,6 +272,14 @@ local function start_rpc(ffi, info, socket, _unused)
     end
     log.stage("rpc-worker", ("port=%d hz=%.0f"):format(REPL_PORT,
         host.timer_hz or 0))
+    -- Published on the launcher table too, under the same name a worker's
+    -- table uses. It is measured once, here, because only this thread has a
+    -- clock to measure against; anything that needs it then reads it from
+    -- whichever state it is in rather than measuring again against whatever
+    -- that state happens to have. The counter runs at different rates on
+    -- different consoles, so a second measurement is how intervals get
+    -- silently rescaled.
+    M.timer_hz = host.timer_hz
     return host
 end
 
