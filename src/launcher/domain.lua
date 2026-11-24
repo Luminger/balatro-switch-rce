@@ -17,6 +17,7 @@
 -- hold it: `clean()` is how a caller finds out whether the session can be
 -- dropped without leaking.
 local service = require("launcher.service")
+local bytes = require("launcher.bytes")
 
 local M = {}
 
@@ -55,8 +56,7 @@ function M.new(session, handle)
             return nil, "conversion refused: " .. service.describe_result(reply.result)
         end
         if #reply.data < 4 then return nil, "conversion returned no object id" end
-        local id = reply.data:byte(1) + reply.data:byte(2) * 256
-            + reply.data:byte(3) * 65536 + reply.data:byte(4) * 16777216
+        local id = bytes.rd32(reply.data, 0)
         if id == 0 then return nil, "conversion returned object id zero" end
         self.root = id
         return id

@@ -61,6 +61,22 @@ function M.rd64(str, offset)
     return total
 end
 
+-- A 32-bit field, read as 32 bits.
+--
+-- Not rd64 masked down. rd64 accumulates into a double, so bytes above the
+-- field decide the low bits of the result and the mask returns a confident
+-- wrong number rather than the field: with 0xffffffff sitting four bytes
+-- above a refcount, the refcount reads as something it is not. Narrow
+-- fields are read narrowly.
+---@param str string
+---@param offset integer 0-based offset of the first byte
+---@return integer value
+function M.rd32(str, offset)
+    local a, b, c, d = str:byte(offset + 1, offset + 4)
+    assert(a and b and c and d, "four bytes needed for a 32-bit field")
+    return a + b * 256 + c * 65536 + d * 16777216
+end
+
 ---@param value integer
 ---@return string
 function M.address(value)

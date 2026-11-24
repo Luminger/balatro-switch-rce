@@ -237,9 +237,10 @@ end
 ---@return string? reason
 local function decode(raw, domain, payload_size)
     assert(type(raw) == "string" and #raw == 256, "invalid reply size")
+    ---@param at integer 1-based offset into the reply page
+    ---@return integer
     local function rd32(at)
-        local a, b, c, d = raw:byte(at, at + 3)
-        return a + b * 256 + c * 65536 + d * 16777216
+        return bytes.rd32(raw, at - 1)
     end
     local first, second = rd32(1), rd32(5)
     local at = 9

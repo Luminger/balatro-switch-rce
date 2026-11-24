@@ -386,4 +386,28 @@ return function(T,H)
     check("sockaddr layout and port",ffi.sizeof(sa)==16 and sa.family==2
           and sa.port_hi==35 and sa.port_lo==66)
     check("IPv4 conversion is byte-order correct",types.ipv4(0x0100a8c0)=="192.168.0.1")
+    -- A 32-bit field is read as 32 bits, never as a masked 64-bit read.
+    -- rd64 accumulates into a double, so bytes ABOVE the field decide the
+    -- low bits of the result: masking one down returns a confident wrong
+    -- number. These two cases differ only in the bytes above the field,
+    -- which is what distinguishes the right implementation from the
+    -- plausible one.
+    do
+        local bytes = require("launcher.bytes")
+        local quiet = string.char(0x78, 0x56, 0x34, 0x12) .. string.rep("\0", 4)
+        local noisy = string.char(0x78, 0x56, 0x34, 0x12) .. string.rep("\xff", 4)
+        check("a 32-bit field reads little-endian",
+              bytes.rd32(quiet, 0) == 0x12345678)
+        check("and reads the same whatever sits above it",
+              bytes.rd32(noisy, 0) == 0x12345678)
+        check("which a masked 64-bit read does not",
+              bytes.rd64(noisy, 0) % 0x100000000 ~= 0x12345678)
+        check("it reads at an offset like rd64 does",
+              bytes.rd32("\0\0" .. quiet, 2) == 0x12345678)
+        check("0xffffffff is read as unsigned",
+              bytes.rd32(string.rep("\xff", 4), 0) == 0xffffffff)
+        check("a field that runs off the end is refused, not truncated",
+              not pcall(bytes.rd32, "abc", 0))
+    end
+
 end
