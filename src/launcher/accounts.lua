@@ -18,6 +18,7 @@
 -- survey identifies which account is playing.
 local bytes = require("launcher.bytes")
 local offsets = require("launcher.offsets")
+local filesystem = require("launcher.filesystem")
 local service = require("launcher.service")
 
 local M = {}
@@ -191,12 +192,18 @@ function M.save_attribute(app_id, uid_raw)
     return attribute
 end
 
--- Total and free bytes of one user's save of this title.
+-- Open one user's save of this title. Returns an outcome table rather than
+-- nil for an ordinary refusal: "held by the running mount" and "this user
+-- has no save for this title" are both answers the survey wants to print.
 --
--- Returns a table describing the outcome, never nil for an ordinary
--- refusal: "this save is locked by the running mount" and "this user has no
--- save for this title" are both answers the survey wants to print.
-function M.save_space(session, root, app_id, uid_raw)
+-- On success the caller OWNS the returned handle and must close it.
+---@param session table
+---@param root integer fsp-srv session handle
+---@param app_id integer
+---@param uid_raw string 16 bytes
+---@return table? outcome {state="open"|"locked"|"unavailable", handle?, result?}
+---@return string? reason
+function M.open_save(session, root, app_id, uid_raw)
     local attribute = M.save_attribute(app_id, uid_raw)
     -- SaveDataSpaceId 1 = User.
     local reply, why = session.call(root, OPEN_SAVE_DATA_FILESYSTEM,
@@ -215,8 +222,18 @@ function M.save_space(session, root, app_id, uid_raw)
     if #reply.moves ~= 1 then
         return nil, ("save open returned %d handles"):format(#reply.moves)
     end
+    return {state = "open", handle = reply.moves[1]}
+end
 
-    local filesystem = reply.moves[1]
+-- Total and free bytes of an open save.
+---@param session table
+---@param filesystem integer
+---@return table? space {total, free, used}
+---@return string? reason
+function M.save_space(session, filesystem)
+    ---@param command integer
+    ---@return integer? size
+    ---@return string? reason
     local function size(command)
         local answer, answer_why = session.call_path(filesystem, command, "/")
         if not answer then return nil, answer_why end
@@ -228,23 +245,26 @@ function M.save_space(session, root, app_id, uid_raw)
     local free, free_why = size(GET_FREE_SPACE)
     local total, total_why = size(GET_TOTAL_SPACE)
     if not (free and total) then
-        -- The handle is deliberately NOT closed after an uncertain call:
-        -- closing a session whose state is unknown is its own hazard. It
-        -- stays tracked so the caller can account for it.
-        return nil, ("save space uncertain (handle %d retained): free=%s total=%s")
-            :format(filesystem, tostring(free_why), tostring(total_why))
+        return nil, ("save space uncertain: free=%s total=%s")
+            :format(tostring(free_why), tostring(total_why))
     end
-    local closed, close_why = session.close(filesystem)
-    if not closed then
-        return nil, ("save handle %d could not be closed: %s")
-            :format(filesystem, tostring(close_why))
-    end
-    return {state = "read", total = total, free = free,
-            used = total - free}
+    return {total = total, free = free, used = total - free}
 end
 
 -- Every user, with their nickname and their save of this title.
-function M.survey(ffi, call, info, session)
+--
+-- `contents` asks what each save HOLDS as well as how big it is, which
+-- costs one directory walk per account. The running user's own save is
+-- held by the live mount and cannot be opened a second time, so it is
+-- reported as locked and is never walked.
+---@param ffi table
+---@param call table native-call surface with declare()
+---@param info table resolved image
+---@param session table service session
+---@param contents boolean? also classify what each save holds
+---@return table[]? records
+---@return string? reason
+function M.survey(ffi, call, info, session, contents)
     local users, why = M.list(ffi, call, info)
     if not users then return nil, why end
     if not info.app_id then
@@ -258,11 +278,34 @@ function M.survey(ffi, call, info, session)
     for _, user in ipairs(users) do
         local record = {uid = user.uid}
         record.nickname, record.nickname_why = M.nickname(session, user.raw)
-        local space, space_why = M.save_space(session, root, info.app_id, user.raw)
-        if space then
-            record.save = space
+
+        local outcome, outcome_why = M.open_save(session, root, info.app_id, user.raw)
+        if not outcome then
+            record.save = {state = "uncertain", why = outcome_why}
+        elseif outcome.state ~= "open" then
+            record.save = outcome
         else
-            record.save = {state = "uncertain", why = space_why}
+            local space, space_why = M.save_space(session, outcome.handle)
+            if space then
+                space.state = "read"
+                record.save = space
+            else
+                -- The handle is deliberately kept rather than closed after
+                -- an uncertain call: closing a session whose state is
+                -- unknown is its own hazard.
+                record.save = {state = "uncertain", why = space_why,
+                               handle = outcome.handle}
+            end
+            if space and contents then
+                record.contents, record.contents_why =
+                    filesystem.inspect(session, outcome.handle, info.identity)
+            end
+            if space then
+                local closed, close_why = session.close(outcome.handle)
+                if not closed then
+                    record.save.close_why = close_why
+                end
+            end
         end
         out[#out + 1] = record
     end
@@ -288,6 +331,13 @@ function M.describe(records)
                 :format(service.describe_result(save.result or 0))
         else
             detail = "save " .. tostring(save.state) .. ": " .. tostring(save.why)
+        end
+        if record.contents then
+            detail = detail .. ("  exploit=%s game_save=%s")
+                :format(tostring(record.contents.exploit),
+                        tostring(record.contents.game_save))
+        elseif record.contents_why then
+            detail = detail .. "  contents unreadable: " .. tostring(record.contents_why)
         end
         out[#out + 1] = ("%s %s  %s"):format(record.uid, name, detail)
     end

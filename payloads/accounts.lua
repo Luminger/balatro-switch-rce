@@ -2,6 +2,11 @@
 -- save looks like for each of them.
 --
 --   python3 rpc.py <ip> --payload payloads/accounts.lua
+--   python3 rpc.py <ip> --payload payloads/accounts.lua contents
+--
+-- `contents` additionally walks each save and reports whether it carries
+-- the game's own save, the exploit, or both - the same flags the running
+-- title reports for its own save. It costs one directory walk per account.
 --
 -- Read-only throughout: no save is created, mounted for writing, written,
 -- deleted or committed, and each query closes the one handle it opened.
@@ -16,6 +21,10 @@
 return {
     payload = "accounts",
     summary = "users, nicknames, and this title's save for each of them",
+    ---@param ctx launcher.payload.context
+    ---@param args string[]
+    ---@return string? report
+    ---@return string? reason
     run = function(ctx, args)
         local info = ctx.info
         if not info then return nil, "image not recognised; no native path" end
@@ -33,10 +42,21 @@ return {
             return nil, "no native-call surface on the launcher"
         end
 
-        local session, session_why = service.open(ctx.ffi, call, info)
+        local contents = args[1] == "contents"
+        -- A directory read needs a receive buffer big enough for a whole
+        -- batch of 0x310-byte entries; the default window is sized for
+        -- space queries alone.
+        local filesystem = require("launcher.filesystem")
+        local window = 0x4000
+        if contents then
+            local wanted = filesystem.BATCH * filesystem.ENTRY_SIZE + 0x1000
+            window = wanted + (0x1000 - wanted % 0x1000) % 0x1000
+        end
+        local session, session_why = service.open(ctx.ffi, call, info, window)
         if not session then return nil, session_why end
 
-        local records, survey_why = accounts.survey(ctx.ffi, call, info, session)
+        local records, survey_why = accounts.survey(ctx.ffi, call, info,
+                                                    session, contents)
         -- Whatever happened, nothing stays open: a leaked session handle is
         -- a live kernel object for as long as the title runs.
         local released = session.close_all()

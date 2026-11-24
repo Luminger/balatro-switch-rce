@@ -168,52 +168,54 @@ return function(T, H)
         [11] = {result = 0, out = service.u64(0x400000)},-- free
         [12] = {result = 0, out = service.u64(0x1000000)},-- total
     }
-    local root = assert(accounts.filesystem_service(session))
+    local root_handle = assert(accounts.filesystem_service(session))
     check("fsp-srv is initialised with a PID descriptor, not data",
-          root == 10 and session.asked[2].command == 1
+          root_handle == 10 and session.asked[2].command == 1
           and session.asked[2].opts.pid == true)
 
-    local space = assert(accounts.save_space(session, root, 0x0100CD801CE5E000, UID_A))
-    check("a readable save reports total, free and used",
-          space.state == "read" and space.total == 0x1000000
-          and space.free == 0x400000 and space.used == 0xc00000)
+    local opened = assert(accounts.open_save(session, root_handle,
+                                             0x0100CD801CE5E000, UID_A))
+    check("an openable save hands back a handle the caller owns",
+          opened.state == "open" and opened.handle == 31)
+    local space = assert(accounts.save_space(session, opened.handle))
+    check("an open save reports total, free and used",
+          space.total == 0x1000000 and space.free == 0x400000
+          and space.used == 0xc00000)
     check("the space queries ask for the save root as a path",
           session.asked[4].path == "/" and session.asked[5].path == "/")
-    check("the save handle is closed again, the root session is not",
-          session.closed[#session.closed] == 31 and session.open[10] == true)
+    check("opening does not close anything by itself", #session.closed == 0)
 
     -- The running user's own save is held by the live mount. That refusal
     -- is the survey's way of identifying the current user, not an error.
     -- 0xe02: module 2 (fs), description 7 - TargetLocked.
     local locked = scripted{[1] = {result = 0}, [51] = {result = 0xe02}}
     local lroot = assert(accounts.filesystem_service(locked))
-    local lspace = assert(accounts.save_space(locked, lroot, 0x0100CD801CE5E000, UID_A))
+    local lout = assert(accounts.open_save(locked, lroot, 0x0100CD801CE5E000, UID_A))
     check("a save held by the running mount is reported as locked",
-          lspace.state == "locked")
+          lout.state == "locked" and lout.handle == nil)
     check("and nothing was opened or closed for it", #locked.closed == 0)
 
     local missing = scripted{[1] = {result = 0}, [51] = {result = 0x7d202}}
     local mroot = assert(accounts.filesystem_service(missing))
-    local mspace = assert(accounts.save_space(missing, mroot, 0x0100CD801CE5E000, UID_A))
+    local mout = assert(accounts.open_save(missing, mroot, 0x0100CD801CE5E000, UID_A))
     check("a user with no save for this title is reported as unavailable",
-          mspace.state == "unavailable")
+          mout.state == "unavailable")
 
     -- A refusal that still handed back a handle is a contract violation.
     local bogus = scripted{[1] = {result = 0}, [51] = {result = 0xe02, moves = {44}}}
     local broot = assert(accounts.filesystem_service(bogus))
-    local bad, bad_why = accounts.save_space(bogus, broot, 0x0100CD801CE5E000, UID_A)
+    local bad, bad_why = accounts.open_save(bogus, broot, 0x0100CD801CE5E000, UID_A)
     check("a refusal that returned a handle is refused in turn",
           bad == nil and tostring(bad_why):find("still returned a handle", 1, true))
 
-    -- An uncertain size query must keep the handle, not close a session in
-    -- an unknown state.
+    -- An uncertain size query must not report a size it did not read.
     local lost = scripted{[1] = {result = 0}, [51] = {result = 0, moves = {31}},
                           [12] = {result = 0, out = service.u64(1)}}
     local lostroot = assert(accounts.filesystem_service(lost))
-    local lostspace, lost_why = accounts.save_space(lost, lostroot, 0x0100CD801CE5E000, UID_A)
-    check("an uncertain size query retains the handle and says so",
-          lostspace == nil and tostring(lost_why):find("handle 31 retained", 1, true)
-          and #lost.closed == 0)
+    local lostopen = assert(accounts.open_save(lost, lostroot, 0x0100CD801CE5E000, UID_A))
+    local lostspace, lost_why = accounts.save_space(lost, lostopen.handle)
+    check("an uncertain size query reports rather than guesses",
+          lostspace == nil and tostring(lost_why):find("uncertain", 1, true))
 
     -- ------------------------------------------------------- nicknames
     local base = UID_A .. service.u64(0) .. "Alias" .. string.rep("\0", 0x20 - 5)
