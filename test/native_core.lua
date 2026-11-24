@@ -84,8 +84,11 @@ return function(T,H)
         local planted=require("launcher.bytes").unhex(head)
         ffi.copy(candidate,planted,#planted)
         local util=package.loaded["jit.util"]
-        package.loaded["jit.util"]={funcinfo=function() return {
-            addr=tonumber(ffi.cast("uintptr_t",candidate))} end}
+        ---@return table info a stand-in jit.util.funcinfo record
+        local function planted_funcinfo()
+            return {addr=tonumber(ffi.cast("uintptr_t",candidate))}
+        end
+        package.loaded["jit.util"]={funcinfo=planted_funcinfo}
         local image,why=resolve_mod.resolve(ffi)
         package.loaded["jit.util"]=util
         -- The MOD0 checks refuse this fake anchor, which is correct; what
