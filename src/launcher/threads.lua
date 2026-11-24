@@ -22,10 +22,41 @@
 -- Nothing here touches ffi or the console: the native calls and the
 -- scratch memory arrive as injected functions, so the ledger's rules are
 -- checkable offline, which is where rules like these are worth checking.
+local offsets = require("launcher.offsets")
+
 local M = {}
 
 -- The low bits create sets on the pointer it stores.
 M.TAG = 7
+
+-- The SDK entry points a thread ledger drives. frames owns the gadgets a
+-- frame is built from; these are the ones that start, wait for and end the
+-- thread that runs it.
+M.GADGET_KEYS = {"thread_create", "thread_join", "thread_exit",
+                 "thread_try_wait", "thread_sleep"}
+
+-- Resolve them for an image, verifying each against the profile's declared
+-- bytes first.
+--
+-- An image that does not declare them has no threads, rather than threads
+-- entered at another image's addresses - which at native speed is not a
+-- failure, it is a wild jump into whatever happens to be there.
+---@param ffi table
+---@param info table resolved image
+---@return table? gadgets absolute addresses by key
+---@return string? reason
+function M.gadgets(ffi, info)
+    if not (info and info.sdk_base and info.off) then
+        return nil, "unresolved image"
+    end
+    local out = {}
+    for _, key in ipairs(M.GADGET_KEYS) do
+        local ok, why = offsets.verify(ffi, info, key)
+        if not ok then return nil, why end
+        out[key] = info.sdk_base + info.off[key]
+    end
+    return out
+end
 
 -- The pseudo-handle meaning "the thread asking". A thread pins itself with
 -- this, because what create returns is a ThreadType pointer and the core

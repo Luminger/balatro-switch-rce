@@ -76,7 +76,7 @@ local info = {sdk_base = cfg.sdk_base, version = cfg.version or "1.0.1o-FULL",
               off = assert(loadstring(cfg.off, "@worker/off"))()}
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
-                     build_id = cfg.build_id,
+                     build_id = cfg.build_id, timer_hz = cfg.timer_hz,
                      ---@param k string
                      ---@param v any
                      ---@return nil

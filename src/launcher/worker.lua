@@ -89,6 +89,7 @@ end
 ---@field info table resolved image
 ---@field ffi table? the worker's ffi module, exposed on the launcher table
 ---@field build_id string? what this worker reports as its fingerprint
+---@field timer_hz number? the timer frequency main measured, published as-is
 ---@field setglobal fun(name: string, value: any) installs a global in this VM
 ---@field loaded table? registry to shim into; package.loaded by default
 
@@ -137,7 +138,12 @@ function M.install_shims(env)
         victim = victim,
         raw = env.ffi,
     }
+    -- The timer frequency main measured. It differs between consoles, so
+    -- anything in this state that needs it must use the measured value
+    -- rather than measure again against whatever clock a worker happens to
+    -- have - which is how a timing run gets silently rescaled.
     local launcher = {state = "serving", ffi = env.ffi, info = info, call = call,
+                      timer_hz = env.timer_hz,
                       log = {build_id = env.build_id or "worker"}}
     env.setglobal("__LAUNCHER", launcher)
     local loaded = env.loaded or package.loaded

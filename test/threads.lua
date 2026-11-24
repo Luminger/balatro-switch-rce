@@ -151,4 +151,42 @@ return function(T, H)
     check("join_all releases everything it owns",
           clean:join_all() == true and clean:count() == 0
           and select(1, clean:balanced()) == true)
+    -- Gadget resolution, gated. An image that does not declare these has no
+    -- threads at all: entering a thread at another image's address is not a
+    -- failure that returns, it is a wild jump.
+    do
+        local ffi = require("ffi")
+        local offsets = require("launcher.offsets")
+        local service = require("launcher.service")
+        local profile = offsets.by_id("balatro-1.0.1o")
+        local SPAN = 0x5e0000
+        local image = ffi.new("uint8_t[?]", SPAN)
+        ffi.fill(image, SPAN, 0)
+        local sdk_base = tonumber(ffi.cast("uintptr_t", image))
+        for _, key in ipairs(threads.GADGET_KEYS) do
+            local want = service.unhex(offsets.signature(key)[1])
+            ffi.copy(image + profile.sdk[key], want, #want)
+        end
+        local info = {sdk_base = sdk_base, off = profile.sdk}
+        local gadgets = assert(threads.gadgets(ffi, info))
+        local all = true
+        for _, key in ipairs(threads.GADGET_KEYS) do
+            if gadgets[key] ~= sdk_base + profile.sdk[key] then all = false end
+        end
+        check("every thread gadget resolves to its gated address", all)
+
+        -- One byte wrong is a different image, or the wrong offset.
+        local at = image + profile.sdk.thread_create
+        at[0] = at[0] + 1
+        local refused, why = threads.gadgets(ffi, info)
+        check("an altered gadget refuses the whole set", refused == nil
+              and tostring(why):find("thread_create", 1, true))
+        at[0] = at[0] - 1
+
+        local absent, absent_why = threads.gadgets(ffi, {sdk_base = sdk_base, off = {}})
+        check("an image declaring no thread gadgets has no threads",
+              absent == nil and absent_why ~= nil)
+        check("an unresolved image is refused", threads.gadgets(ffi, nil) == nil)
+    end
+
 end
