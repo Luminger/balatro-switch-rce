@@ -30,7 +30,7 @@ function M.native_backend(BL)
         return nil,'this image declares no auto_sleep_getter offset'
     end
     if not offsets.accepts('auto_sleep_getter',
-                           code_hex(info.sdk_base+getter_rva, 8)) then
+                           code_hex(info.sdk_base+getter_rva, 8), info) then
         return nil,'GetSelfController code differs; refusing auto-sleep call'
     end
     local declare=love.ffi and love.ffi.declare

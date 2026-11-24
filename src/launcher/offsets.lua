@@ -74,6 +74,95 @@ M.signatures = {
 
 -- ===================== per-image profiles =====================
 
+-- Gravity Circuit 1.0.0 and 1.2.1 ship a byte-identical nnSdk 14.3.1.0 NSO,
+-- so both profiles below point at one table; only their main module differs.
+local GRAVITY_CIRCUIT_SDK = {
+    mod0 = 0x8,
+    memcpy = 0x589198,
+
+    -- nn::nifm
+    nifm_init = 0x398de0,
+    nifm_submit_now = 0x399ee0,
+    nifm_ip = 0x399b40,
+
+    -- nn::socket
+    sock_init = 0x1413c0,
+    socket = 0x140f50,
+    bind = 0x140e40,
+    listen = 0x140ed0,
+    accept = 0x140e20,
+    recv = 0x140da0,
+    send = 0x140de0,
+    close = 0x140fa0,
+    setsockopt = 0x140ef0,
+    poll = 0x140fd0,
+    fcntl = 0x141090,
+    sock_error = 0x1412c0,
+
+    -- JankFFI gadgets (from SDK .text)
+    thunk_ptr = 0x8962c,
+    launder = 0x75500,
+    launder_arg1 = 0x38,
+    launder_callee = 0x48,
+    launder_arg0 = 0x50,
+
+    fiber_switch = 0x12ee80,
+    fiber_pop_gp = 0x3ba524,
+    fiber_capture = 0x31d6c,
+
+    -- Full-ABI gadgets for ffi_call.lua
+    ctx_restore = 0x5672e4,
+    ctx_save = 0x567370,
+    fp_capture = 0x563658,
+}
+
+-- Arco's nnSdk is close to Balatro 1.0.1f's but NOT identical: memcpy, the
+-- two context gadgets and fp_capture all sit 0x10 later, while the nifm and
+-- socket veneers match. The port's own note claims byte-identity, which
+-- these six differences contradict, so the table stays separate and is not
+-- aliased onto Balatro's until an image check settles it.
+local ARCO_SDK = {
+    mod0 = 0x8,
+    -- Balatro/GC's sdk had memcpy = 0x5947b0 but that is the thunk's entry; Arco's
+    -- dynamic linker resolves the GOT slot straight to the real memcpy body 16
+    -- bytes later at 0x5947c0. Verified live against the runtime GOT target with
+    -- sys-botbase: peekAbsolute(got_memcpy)[16] == e80301cb0a0940925f0102eb62040054.
+    memcpy = 0x5947c0,
+
+    nifm_init = 0x38cca0,
+    nifm_submit_now = 0x38dc40,
+    nifm_ip = 0x38d9c0,
+
+    sock_init = 0x147b70,
+    socket = 0x147700,
+    bind = 0x1475f0,
+    listen = 0x147680,
+    accept = 0x1475d0,
+    recv = 0x147550,
+    send = 0x147590,
+    close = 0x147750,
+    setsockopt = 0x1476a0,
+    poll = 0x147790,
+    fcntl = 0x147840,
+    sock_error = 0x147a60,
+
+    -- JankFFI gadgets (verified by byte-signature scan of arco_sdk.bin).
+    thunk_ptr = 0x8b1ac,
+    launder = 0x76410,
+    launder_arg1 = 0x38,
+    launder_callee = 0x48,
+    launder_arg0 = 0x50,
+
+    fiber_switch = 0x135cd4,
+    fiber_pop_gp = 0x3aba24,
+    fiber_capture = 0x32d3c,
+
+    -- Full-ABI gadgets for ffi_call.lua.
+    ctx_restore = 0x56ee74,
+    ctx_save = 0x56ef00,
+    fp_capture = 0x56aee8,
+}
+
 M.profiles = {
     {
         id = "balatro-1.0.1o",
@@ -219,18 +308,89 @@ M.profiles = {
             present_head = "fd7bbea9f44f01a9fd030091e81300b0",
             memcpy_head = "e80301cb0a0940925f0102eb62040054",
         },
-    
+    },
+    {
+        id = "gravity-circuit-v1.0",
+        game = "gravity-circuit",
+        display = "Gravity Circuit 1.0.0",
+        versions = {},                      -- no romfs version file to read
+        identity = ".Gravity Circuit",
+        present = 0x239360,
+        mod0 = 0x8,
+        got_memcpy = 0x51a6e8,
+        sdk = GRAVITY_CIRCUIT_SDK,
+        -- One SDK image has one byte sequence at thunk_ptr, but the port
+        -- shipped two encodings for it. Both are kept HERE, per profile, so
+        -- the guess cannot widen any other image's gate; narrowing this to
+        -- the one that is really there needs the GC SDK image.
+        signatures = {
+            thunk_ptr = {
+                "000c40f902078052080040f9040d40f90301805280001fd6",
+                "000c40f9020b8052080040f9040d40f90301805280001fd6",
+            },
+        },
+        expect = {
+            present_head = "fd7bbea9f44f01a9fd030091081700d0",
+            memcpy_head = "e80301cb090940923f0102eb22040054",
+        },
+    },
+    {
+        id = "gravity-circuit-v1.2.1",
+        game = "gravity-circuit",
+        display = "Gravity Circuit 1.2.1",
+        versions = {},
+        identity = ".Gravity Circuit",
+        present = 0x289c40,
+        mod0 = 0x8,
+        got_memcpy = 0x54d9e0,
+        sdk = GRAVITY_CIRCUIT_SDK,
+        signatures = {
+            thunk_ptr = {
+                "000c40f902078052080040f9040d40f90301805280001fd6",
+                "000c40f9020b8052080040f9040d40f90301805280001fd6",
+            },
+        },
+        expect = {
+            present_head = "fd7bbea9f44f01a9fd030091481600d0",
+            memcpy_head = "e80301cb090940923f0102eb22040054",
+        },
+    },
+    {
+        -- The v0 base (0100E6601ACB6000) and the v1.2.0 update
+        -- (0100E6601ACB6800) ship byte-identical main and sdk NSOs, so one
+        -- profile covers both.
+        id = "arco-v0+v1.2.0",
+        game = "arco",
+        display = "Arco",
+        versions = {},
+        identity = ".arco",
+        present = 0x2cb800,
+        mod0 = 0x8,
+        got_memcpy = 0x550c18,
+        sdk = ARCO_SDK,
+        expect = {
+            present_head = "fd7bbea9f44f01a9fd030091281400d0",
+            memcpy_head = "e80301cb0a0940925f0102eb62040054",
+        },
     },
 }
 
 -- The accepted encodings for a key, or nil if nothing declares it.
-function M.signature(key)
+--
+-- A profile (or a resolved info table) may carry `signatures` to REPLACE the
+-- shared list for its own image. That is how an image whose gadget was
+-- compiled differently states what it really contains without widening the
+-- gate every other image is held to: a guess about one title cannot weaken
+-- the check on another.
+function M.signature(key, profile)
+    local override = profile and profile.signatures and profile.signatures[key]
+    if override then return override end
     return M.signatures[key]
 end
 
 -- True if `hex` is one of the accepted encodings for `key`.
-function M.accepts(key, hex)
-    for _, candidate in ipairs(M.signatures[key] or {}) do
+function M.accepts(key, hex, profile)
+    for _, candidate in ipairs(M.signature(key, profile) or {}) do
         if candidate == hex then return true end
     end
     return false

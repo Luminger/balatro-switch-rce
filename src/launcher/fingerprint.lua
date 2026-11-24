@@ -20,7 +20,7 @@ local M = {}
 -- source, so listing "" picked up Balatro's own 28 modules (686 KB, ~1.9 s of
 -- boot) and made the fingerprint depend on files we do not ship. Only our
 -- own directories are enumerated, and at the root only our two shadows.
-local DIRS = { "launcher", "workers", "launcher/assets" }
+local DIRS = { "launcher", "launcher/assets" }
 local ROOT_FILES = { "conf.lua", "main.lua" }
 -- Assets ship with the launcher and are replaceable over FTP exactly like
 -- code, so they belong in the identity too: a swapped font is a different

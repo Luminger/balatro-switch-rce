@@ -148,7 +148,10 @@ function M.resolve(ffi)
         b.id, tostring(version or "unknown metadata"), hex(main_base), hex(sdk_base)))
     return { profile = b.id, game = b.game, version = version,
              main_base = main_base, sdk_base = sdk_base,
-             off = b.sdk, expect = b.expect }
+             off = b.sdk, expect = b.expect,
+             -- Carried so every byte gate downstream uses THIS image's
+             -- accepted encodings, not another image's.
+             signatures = b.signatures }
 end
 
 return M

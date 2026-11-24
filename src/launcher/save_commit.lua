@@ -60,9 +60,9 @@ function M.find_save_accessor(ffi, info, byte_gate, is_valid)
         if got ~= want then return nil, ("image signature mismatch at +%x"):format(offset) end
         return true
     end
-    local ok, why = byte_gate(off.save_find, offsets.signature("save_find")[1])
+    local ok, why = byte_gate(off.save_find, offsets.signature("save_find", info)[1])
     if not ok then return nil, why end
-    ok, why = byte_gate(off.save_commit, offsets.signature("save_commit")[1])
+    ok, why = byte_gate(off.save_commit, offsets.signature("save_commit", info)[1])
     if not ok then return nil, why end
 
     local function u64(a)

@@ -69,6 +69,47 @@ return function(T,H)
         H.identity=".lovegame"
     end
 
+    -- Registry-wide invariants. One payload ships every profile, so these
+    -- hold across games or the wrong image can be selected.
+    do
+        local registry=require("launcher.offsets")
+        local seen,dupe,complete={},nil,true
+        for _,p in ipairs(registry.profiles) do
+            local head=p.expect and p.expect.present_head
+            if not (p.id and p.game and p.identity and p.present and p.got_memcpy
+                    and p.sdk and type(head)=="string" and #head==32) then
+                complete=false
+            end
+            if head then
+                if seen[head] then dupe=head end
+                seen[head]=p.id
+            end
+        end
+        check("every profile is complete and signed",complete)
+        -- Two images sharing a signature would make selection ambiguous,
+        -- and declared order would silently decide which one wins.
+        check("no two profiles share a present signature",dupe==nil,dupe)
+        check("all three supported titles have profiles",
+              registry.by_id("balatro-1.0.1f")~=nil
+              and registry.by_id("gravity-circuit-v1.0")~=nil
+              and registry.by_id("arco-v0+v1.2.0")~=nil)
+
+        -- A per-image signature override must not widen any other image's
+        -- gate: that is the whole point of keeping it on the profile.
+        local gc=registry.by_id("gravity-circuit-v1.0")
+        local shared=registry.signature("thunk_ptr")
+        local gc_list=registry.signature("thunk_ptr",gc)
+        check("the shared thunk_ptr list stays single-encoding",#shared==1)
+        check("an overriding profile gets its own list",#gc_list==2
+              and gc_list[1]~=shared[1])
+        check("the override does not leak into the shared gate",
+              registry.accepts("thunk_ptr",shared[1])
+              and not registry.accepts("thunk_ptr",gc_list[1]))
+        check("and the overriding image refuses the other's encoding",
+              registry.accepts("thunk_ptr",gc_list[1],gc)
+              and not registry.accepts("thunk_ptr",shared[1],gc))
+    end
+
     local jank_ffi=require("launcher.jank_ffi")
     local ctrl=jank_ffi.ctrl(ffi,0x200)
     check("VM control block is aligned and retained",ctrl.addr%16==0 and ctrl.buf~=nil)

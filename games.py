@@ -1,22 +1,22 @@
-"""Supported-game registry.
+"""Supported-title registry.
 
-Each entry describes everything build.py needs to produce a JKSV savegame
-archive for a given LÖVE-on-Switch target: the Nintendo application id and
-save sizes written into JKSV metadata, the save-identity directory that
-shadows the romfs tree, which files go into the archive, and which per-build
-sanity checks the launcher's source supports (the Balatro tree ships an
-on-console fingerprint computed by `launcher/fingerprint.lua`; third-party ports need
-not). Add a new dict here and `build.py --game <name>` picks it up.
+Every title runs the SAME launcher payload: one tree under `src/`, one
+fingerprint, with the running image identified at boot by code signature
+(see `src/launcher/offsets.lua` and `resolve.lua`). So an entry here states
+only what cannot be shared, which is everything the console and JKSV impose:
 
-To add a game: vendor its launcher sources under `games/<name>/src/`, pick
-an identity string, record the application id and save/journal sizes from
-`ns_applet.NS_ApplicationControlData`, and declare which subdirectories and
-extensions ship. The root files (`top_level`) are the entry points the
-title loads first (conf.lua and/or main.lua); everything else is collected
-from `collect` ((subdir, extensions) tuples). Set `fingerprint=True` only
-if the sources include a `fingerprint.lua` whose TRACKED list matches the
-archive's tracked extensions; the cross-check is how build.py proves that
-the on-console identity will read back the same value.
+  * `app_id`, `save_size`, `journal_size` - written into the JKSV metadata,
+    read from `ns_applet.NS_ApplicationControlData`.
+  * `identity` - the save-identity directory the title itself sets, which is
+    the prefix inside the archive. The launcher also uses it at runtime as
+    independent evidence that the code signature picked the right image, so
+    build.py cross-checks this string against the profiles that claim the
+    game (see `check_identity`).
+  * `jksv_folder` and `display_name` - what the operator types and sees.
+
+To add a title: add an entry here, and add a profile to
+`src/launcher/offsets.lua` naming its `present`/`got_memcpy` RVAs and the
+SDK offsets for the image. No per-game Lua, no vendored tree, no fork.
 """
 from __future__ import annotations
 
@@ -24,6 +24,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+# The shared payload. These are deliberately not per-game knobs: a title
+# that needed different launcher sources would be a fork, which is what this
+# registry exists to avoid.
+SRC = HERE / "src"
+# The entry points a LÖVE title loads first. Both are shipped to every
+# title: conf.lua runs before main.lua and is where window 0x0 selects the
+# console's native resolution, and main.lua shadows the game's own so it
+# never runs.
+TOP_LEVEL = (("conf.lua", "conf.lua"), ("main.lua", "main.lua"))
+# (subdir-relative-to-SRC, suffixes to include). Assets are part of the
+# identity: see TRACKED in launcher/fingerprint.lua, which must enumerate
+# exactly these suffixes for the build cross-check to agree.
+COLLECT = (("launcher", (".lua",)), ("launcher/assets", (".ttf",)))
+# Shipped but not fingerprinted: the font license must accompany the bundled
+# subset, but it is not code and stays out of the identity.
+LICENSE_FILES = {"launcher/assets/OFL.txt": SRC / "launcher" / "assets" / "OFL.txt"}
 
 
 @dataclass(frozen=True)
@@ -35,18 +52,13 @@ class Game:
     app_id: int                 # Nintendo application id (titleID)
     save_size: int              # bytes, from applet control data
     journal_size: int           # bytes, from applet control data
-    src: Path                   # launcher source tree root
-    # Entry-point files shipped at identity/ root, mapping the identity-relative
-    # destination to the src-relative source so a launcher whose main.lua lives
-    # in a subdir (e.g. "gc/main.lua") can still shadow the title's romfs
-    # main.lua.
-    top_level: tuple[tuple[str, str], ...]
-    # (subdir-relative-to-src, tuple of suffixes to include)
-    collect: tuple[tuple[str, tuple[str, ...]], ...]
-    # Shipped-but-not-fingerprinted files (relative-path -> source path).
-    license_files: dict[str, Path] = field(default_factory=dict)
-    fingerprint: bool = False   # run fingerprint.lua cross-check of the FNV-1a identity
-    tests: bool = False         # run test/run.lua and test/test_*.py before packing
+    # Everything below is the shared payload, identical for every title.
+    src: Path = SRC
+    top_level: tuple[tuple[str, str], ...] = TOP_LEVEL
+    collect: tuple[tuple[str, tuple[str, ...]], ...] = COLLECT
+    license_files: dict[str, Path] = field(default_factory=lambda: dict(LICENSE_FILES))
+    fingerprint: bool = True    # cross-check the FNV-1a identity against fingerprint.lua
+    tests: bool = True          # run test/run.lua and test/test_*.py before packing
 
 
 GAMES: dict[str, Game] = {
@@ -58,35 +70,15 @@ GAMES: dict[str, Game] = {
         app_id=0x0100CD801CE5E000,
         save_size=16 * 1024 * 1024,
         journal_size=16 * 1024 * 1024,
-        src=HERE / "src",
-        top_level=(("conf.lua", "conf.lua"), ("main.lua", "main.lua")),
-        collect=(
-            ("launcher", (".lua",)),
-            ("workers", (".lua",)),
-            ("launcher/assets", (".ttf",)),
-        ),
-        license_files={
-            "launcher/assets/OFL.txt": HERE / "src" / "launcher" / "assets" / "OFL.txt",
-        },
-        fingerprint=True,
-        tests=True,
     ),
-    "gravcirc": Game(
-        id="gravcirc",
+    "gravity-circuit": Game(
+        id="gravity-circuit",
         display_name="Gravity Circuit",
         jksv_folder="Gravity Circuit",
         identity=".Gravity Circuit",
         app_id=0x01008D9019128000,
         save_size=16 * 1024 * 1024,
         journal_size=16 * 1024 * 1024,
-        src=HERE / "games" / "gravcirc" / "src",
-        top_level=(("main.lua", "gc/main.lua"),),
-        collect=(
-            ("gc", (".lua",)),
-        ),
-        license_files={},
-        fingerprint=False,
-        tests=False,
     ),
     "arco": Game(
         id="arco",
@@ -96,14 +88,6 @@ GAMES: dict[str, Game] = {
         app_id=0x0100E6601ACB6000,
         save_size=4 * 1024 * 1024,
         journal_size=1 * 1024 * 1024,
-        src=HERE / "games" / "arco" / "src",
-        top_level=(("main.lua", "ar/main.lua"),),
-        collect=(
-            ("ar", (".lua",)),
-        ),
-        license_files={},
-        fingerprint=False,
-        tests=False,
     ),
 }
 

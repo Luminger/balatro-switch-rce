@@ -1,22 +1,20 @@
-# LÖVE-on-Switch RCE (Balatro, Gravity Circuit, Arco)
+# LÖVE 2D Switch RCE
 
-Userland code execution on the Nintendo Switch 1 and 2, targeting
-LÖVE-engine titles that mount their savedata ahead of romfs: a payload
-delivered **entirely inside save data** that completely replaces the game
-with a networked Lua REPL and an FTP server. No cartridge or romfs
-modification, no title update, no CFW on the target console: the save is
-installed with an ordinary save manager (or arrives through Nintendo's own
-official save transfer) and the title boots straight into the launcher
-instead of the game.
+Userland code execution on the Nintendo Switch 1 and 2, in LÖVE-engine
+titles that mount their savedata ahead of romfs: a payload delivered
+**entirely inside save data** that completely replaces the game with a
+networked Lua REPL and an FTP server. No cartridge or romfs modification,
+no title update, no CFW on the target console: the save is installed with
+an ordinary save manager (or arrives through Nintendo's own official save
+transfer) and the title boots straight into the launcher instead of the
+game.
 
-The original research and launcher target the **Balatro cartridge for
-Switch 1** (same cartridge also runs on Switch 2 in compatibility mode,
-where the same save replaces the game there as well). Two additional
-launchers, contributed as ports, target **Gravity Circuit** (Switch 1
-digital, `01008D9019128000` v1.0.0 and v1.2.1) and **Arco** (Switch 1
-digital, `0100E6601ACB6000` v0 base and `0100E6601ACB6800` v1.2.0
-update); all three ship from this repository and are built by the same
-`build.py`.
+One launcher serves every supported title. The payload is identical in
+every archive - same files, same fingerprint - and the running image is
+identified at boot by matching the code bytes of `love.graphics.present`
+against the profiles in `src/launcher/offsets.lua`. What differs per title
+is only what the console imposes: the application id, the save sizes and
+the save-identity directory.
 
 ![Launcher status screen after the network came up](docs/screenshot.png)
 
@@ -132,88 +130,96 @@ use `declare`.
 > that required that module directly should require `launcher.native_call` and call
 > `gp_invoke` instead.
 
-## Supported games
+## Supported titles
 
-| Game            | `--game`   | Title ID           | Launcher sources             | Credits                                                                                           |
-| --------------- | ---------- | ------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------- |
-| Balatro         | `balatro`  | `0100CD801CE5E000` | `src/` (bl, workers, assets) | Luminger (original research & launcher)                                                           |
-| Gravity Circuit | `gravcirc` | `01008D9019128000` | `games/gravcirc/src/gc/`     | [figurophobia/GravCirc-Switch-rce](https://github.com/figurophobia/GravCirc-Switch-rce) (port)    |
-| Arco            | `arco`     | `0100E6601ACB6000` | `games/arco/src/ar/`         | [figurophobia/arco-switch-rce](https://github.com/figurophobia/arco-switch-rce) (port)            |
+| Title           | `--game`          | Title ID                                   | Verified on hardware                        |
+| --------------- | ----------------- | ------------------------------------------ | ------------------------------------------- |
+| Balatro         | `balatro`         | `0100CD801CE5E000` (1.0.1f, 1.0.1o)        | Switch 1 and Switch 2 (compatibility mode)  |
+| Gravity Circuit | `gravity-circuit` | `01008D9019128000` (v1.0.0, v1.2.1)        | Switch 1, on the pre-convergence port       |
+| Arco            | `arco`            | `0100E6601ACB6000` / `...6800` (v0, v1.2.0)| Switch 1 and Switch 2, on the port          |
 
-Every supported target is declared in [`games.py`](games.py); `build.py
---game <name>` reads that registry, so adding a new LÖVE-on-Switch title
-only needs a new entry there plus its launcher sources vendored under
-`games/<name>/src/`. Each game picks its own save identity, application
-id, root files and tracked subdirectories; the on-console fingerprint
-cross-check (`launcher/fingerprint.lua`) is opt-in because third-party ports need
-not ship it.
+Titles are declared in [`games.py`](games.py) and images in
+[`src/launcher/offsets.lua`](src/launcher/offsets.lua). Adding a title is
+one entry in each: the application id, save sizes and save identity, plus a
+profile naming that image's `present`/`got_memcpy` RVAs and SDK offsets.
+There is no per-title Lua, no vendored tree and no fork.
 
-### Notes on Gravity Circuit
+The two save sizes and the identity are not cosmetic. The launcher reads
+the identity at runtime and refuses to use a profile when the identity
+belongs to a *different* known title, which is what keeps one shared
+payload honest if two images ever present similar code signatures;
+`build.py` cross-checks that `games.py` and the profiles agree on it.
 
-- Only `main.lua` can be shadowed: `conf.lua` is loaded by LÖVE before the
-  save directory is mounted, so the launcher only replaces the game's
-  `main.lua`. Everything else lives under `.Gravity Circuit/gc/`.
-- The SDK module (14.3.1.0) is byte-identical between Gravity Circuit
-  v1.0.0 and v1.2.1, so the same ZIP works on both. Only the main
-  module's `present` and `got_memcpy` offsets differ, and `resolve.lua`
-  picks the right profile at boot by code-signature matching.
-- The gadget chain, FTP/RPC servers and module resolver are direct
-  adaptations of Balatro's; the LuaJIT build defects described below
-  apply unchanged.
-- See [`games/gravcirc/README.md`](games/gravcirc/README.md) for
-  per-build offset tables and the port's own notes.
+### Ports and credits
 
-### Notes on Arco
+Gravity Circuit and Arco were ported by **figurophobia**
+([GravCirc-Switch-rce](https://github.com/figurophobia/GravCirc-Switch-rce),
+[arco-switch-rce](https://github.com/figurophobia/arco-switch-rce)) and
+contributed as separate launcher trees; their offset recovery is what made
+those titles work. Those trees have since been folded into the shared
+launcher, so the ports now run the same code as Balatro rather than a copy
+of an earlier revision of it. Per-image notes are in
+[`docs/ports/`](docs/ports/).
 
-- Only `main.lua` can be shadowed, like Gravity Circuit. Launcher files
-  live under `.arco/ar/`.
-- Arco's shipped nnSdk (14.3.1.0) is byte-identical to Balatro 1.0.1f's,
-  so every SDK gadget offset in `src/ar/ffi_call.lua` matches at the
-  same address the Balatro work recorded.
-- The v0 Base (`0100E6601ACB6000`) and v1.2.0 Update
-  (`0100E6601ACB6800`) ship byte-identical `main` and `sdk` NSOs, so
-  one offset profile (`arco-v0+v1.2.0`) covers both; `resolve.lua`
-  confirms the match at boot by code-signature.
-- See [`games/arco/README.md`](games/arco/README.md) for per-build
-  offsets and the port's own notes.
+Two consequences of the convergence are deliberately **untested on
+hardware** and will be verified before release:
+
+- The shared launcher shadows `conf.lua` as well as `main.lua` on every
+  title. The ports shadowed only `main.lua` and created a window at a
+  guessed size; the shared `conf.lua` requests window 0x0, which is what
+  makes LÖVE pick the console's native resolution. Whether `conf.lua`
+  is shadowable is known for Balatro and unverified on the other two.
+- The ports rode an earlier revision of the native-call chain. They now
+  get the current one, including the worker threads, shared-memory
+  transport and the metamethod guard their fork had dropped.
 
 ## Building
 
-Enter the development shell and build Balatro (default):
+Enter the development shell and build a title's archive:
 
 ```sh
-nix develop -c python3 build.py -o BL-new.zip
+nix develop -c python3 build.py -o love2d-balatro.zip                            # default
+nix develop -c python3 build.py --game gravity-circuit -o love2d-gravcirc.zip
+nix develop -c python3 build.py --game arco            -o love2d-arco.zip
 ```
 
-Or build a different launcher by name:
+All three contain the **same payload**; they differ only in the JKSV
+metadata and the save-identity directory the files sit under. The reported
+build fingerprint is therefore identical for every title, which is the
+easiest way to confirm a converged tree.
 
-```sh
-nix develop -c python3 build.py --game gravcirc -o GC-new.zip
-nix develop -c python3 build.py --game arco     -o Arco-new.zip
-```
+Every build validates Lua syntax, runs the Lua and Python suites, and
+cross-checks two things that are stated twice and must agree: the archive
+fingerprint against `launcher/fingerprint.lua`, which is what the console
+will compute from the files it actually has, and the save identity against
+the image profiles that claim the title. A manifest is written next to the
+archive so a pulled log's per-file hashes can be matched to the exact tree
+that produced it.
 
-Each build validates syntax, Lua/Python tests (Balatro only) and the
-runtime file fingerprint (Balatro only; the Gravity Circuit and Arco
-ports do not ship a fingerprint module), and writes a manifest next to the
-archive. Three tests compare
-the native-call gadgets against the title's own code and skip unless you
-point them at your own flat NSO dumps:
-`LAUNCHER_FLAT_DIR=/path/to/dumps` containing `main.flat.bin` and `sdk.flat.bin`
-(file offset == virtual address). No dumps are redistributed here. The archive
-contains no game profiles or settings: only launcher files, the bundled
-font license, and generated JKSV metadata with a **zero account UID**;
-no personal data is embedded or consulted.
+Three tests compare the native-call gadgets against the title's own code
+and skip unless you point them at your own flat NSO dumps:
+`LAUNCHER_FLAT_DIR=/path/to/dumps` containing `main.flat.bin` and
+`sdk.flat.bin` (file offset == virtual address). No dumps are redistributed
+here, and only Balatro's images have been checked this way so far; the
+Gravity Circuit and Arco profiles rest on their porters' recovery until
+their images are run through the same gate.
+
+The archive contains no game profiles or settings: only launcher files, the
+bundled font license, and generated JKSV metadata with a **zero account
+UID**; no personal data is embedded or consulted.
 
 Status-screen renditions like the one at the top are reproducible with
 `nix develop -c python3 tools/screenshot.py`.
 
 ## Installing on a hacked Switch 1
 
-Copy the built zip to the console's `JKSV/Balatro/` folder on the SD card,
-then restore it from JKSV. **The restore deletes the current Balatro
-save**: the launcher is a standalone console, not a mod layered on top of
-gameplay. Launch the title; the status screen comes up with the RPC/FTP
-addresses once the network is ready.
+Copy the built zip to the console's `JKSV/<title>/` folder on the SD card
+(the exact folder name is printed at the end of the build, e.g.
+`JKSV/Balatro/` or `JKSV/Gravity Circuit/`), then restore it from JKSV.
+**The restore deletes that title's current save**: the launcher is a
+standalone console, not a mod layered on top of gameplay. Launch the title;
+the status screen comes up with the RPC/FTP addresses once the network is
+ready.
 
 ## Getting the save onto a Switch 2
 

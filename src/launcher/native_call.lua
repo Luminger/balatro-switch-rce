@@ -438,7 +438,7 @@ function M.preflight(ffi, info)
     for _, key in ipairs(M.CHAIN) do
         local rva = info.off[key]
         if not rva then return nil, "missing SDK offset " .. key end
-        local options = offsets.signature(key)
+        local options = offsets.signature(key, info)
         if not options or #options == 0 then
             return nil, "no signature declared for " .. key
         end

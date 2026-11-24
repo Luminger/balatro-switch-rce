@@ -17,8 +17,10 @@ source, which was proven on hardware:
     require(savedata)=SHADOWED-FROM-SAVEDATA  path=?.lua;?/init.lua
     read-precedence: savedata WINS romfs
 
-The same mechanism is what makes Gravity Circuit (`--game gravcirc`) and
-future ports work from the same build script.
+Every title ships the SAME payload; see games.py. Gravity Circuit
+(`--game gravity-circuit`) and Arco (`--game arco`) differ from Balatro
+only in their JKSV metadata and save-identity directory, so a converged
+tree reports one fingerprint for all of them.
 
 JKSV metadata is generated from the documented packed struct, with a zero
 account UID. No exported ZIP, personal profile or game .jkr files are
@@ -27,7 +29,7 @@ intentionally not retained by this launcher.
 
 Usage:
   build.py -o work/BL-new.zip
-  build.py --game gravcirc -o work/GC-new.zip
+  build.py --game gravity-circuit -o work/GC-new.zip
 """
 from __future__ import annotations
 

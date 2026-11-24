@@ -124,11 +124,11 @@ function M.bind(ffi, call, info, opts)
         if not found then return nil, why end
         offset = found
     end
-    local ok, why = gate(ffi, base + offset, offsets.signature("barrier")[1])
+    local ok, why = gate(ffi, base + offset, offsets.signature("barrier", info)[1])
     if not ok then return nil, "barrier gadget: " .. tostring(why) end
 
     for name, stub in pairs(stubs) do
-        ok, why = gate(ffi, base + stub.offset, offsets.signature(stub.key)[1])
+        ok, why = gate(ffi, base + stub.offset, offsets.signature(stub.key, info)[1])
         if not ok then return nil, name .. " stub: " .. tostring(why) end
     end
 
