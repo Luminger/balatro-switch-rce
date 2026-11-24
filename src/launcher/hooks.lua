@@ -16,14 +16,46 @@
 local log = require("launcher.log")
 local console = require("launcher.console")
 
+-- A wrapper takes the callback the app assigned - nil when it has not
+-- assigned one - and returns the function we rawset in its place.
+---@alias launcher.hooks.wrapper fun(real: function?): function
+
+-- What the launcher asks to have run from inside the intercepted
+-- callbacks. Every entry is optional: install() is useful with none of
+-- them, purely for the console toggle and the thread-error guard.
+---@class launcher.hooks.handlers
+---@field update? fun(dt: number) launcher work, before the app's own update
+---@field status? fun(): string status bar text for the console
+---@field frame_drawn? fun() the app's draw ran and did not raise
+---@field focus? fun(focused: boolean)
+---@field visible? fun(shown: boolean)
+---@field quit? fun() the application really is exiting, not cancelling
+---@field [string] function? focus/visible are also looked up by event name
+
+---@class launcher.hooks
+---@field installed table<string, boolean> callbacks whose love slot we own
+---@field original table<string, function> the app's callback, before wrapping
+---@field ours table<string, function> the wrapper we rawset, for identity checks
+---@field wrappers table<string, launcher.hooks.wrapper>? nil until install ran
+---@field thread_errors integer worker errors logged instead of re-raised
+---@field app_update_dead boolean? the app's update raised and was disabled
+---@field console_failed boolean? a console draw failure is already reported
 local M = { installed = {}, original = {}, ours = {}, wrappers = nil,
             thread_errors = 0 }
 
+---@param handlers launcher.hooks.handlers? defaults to no handlers at all
+---@return launcher.hooks self
 function M.install(handlers)
     handlers = handlers or {}
+    ---@type table<string, launcher.hooks.wrapper>
     local wrappers = {}
 
+    ---@param real function? the app's love.update
+    ---@return function wrapped
     wrappers.update = function(real)
+        ---@param dt number seconds since the previous frame
+        ---@param ... any the rest of love.update's arguments, forwarded
+        ---@return nil
         return function(dt, ...)
             if handlers.update then log.try("tick", handlers.update, dt) end
             if real and not M.app_update_dead then
@@ -36,11 +68,16 @@ function M.install(handlers)
         end
     end
 
+    ---@param real function? the app's love.draw
+    ---@return function wrapped
     wrappers.draw = function(real)
+        ---@param ... any love.draw's arguments, forwarded unchanged
+        ---@return boolean drawn false when the frame was gated away
         return function(...)
             -- Self-healing works because update and draw heal each other:
             -- whichever hook survives re-wraps the one that was replaced.
             M.verify()
+            ---@return string text empty when no status handler was supplied
             local status_ok, text = pcall(handlers.status or function() return "" end)
             local status = status_ok and text or "status unavailable"
             -- Frame gating: the console's content only changes on a clock
@@ -71,14 +108,25 @@ function M.install(handlers)
         end
     end
 
+    ---@param real function? the app's love.keypressed
+    ---@return function wrapped
     wrappers.keypressed = function(real)
+        ---@param key string
+        ---@param ... any scancode and isrepeat, forwarded unchanged
+        ---@return any result whatever the app's handler returned
         return function(key, ...)
             if key == "f8" then console.visible = not console.visible; return end
             if real then return real(key, ...) end
         end
     end
 
+    ---@param real function? the app's love.gamepadpressed
+    ---@return function wrapped
     wrappers.gamepadpressed = function(real)
+        ---@param js any the joystick the press came from
+        ---@param button string
+        ---@param ... any further arguments, forwarded unchanged
+        ---@return any result whatever the app's handler returned
         return function(js, button, ...)
             if button == "back" then console.visible = not console.visible; return end
             if real then return real(js, button, ...) end
@@ -87,7 +135,12 @@ function M.install(handlers)
 
     for _,name in ipairs({"focus", "visible"}) do
         local event = name
+        ---@param real function? the app's love.focus / love.visible
+        ---@return function wrapped
         wrappers[event] = function(real)
+            ---@param value boolean the new focus or visibility state
+            ---@param ... any further arguments, forwarded unchanged
+            ---@return any result whatever the app's handler returned
             return function(value, ...)
                 if handlers[event] then log.try(event, handlers[event], value) end
                 if real then return real(value, ...) end
@@ -95,7 +148,11 @@ function M.install(handlers)
         end
     end
 
+    ---@param real function? the app's love.quit
+    ---@return function wrapped
     wrappers.quit = function(real)
+        ---@param ... any love.quit's arguments, forwarded unchanged
+        ---@return boolean? cancel true cancels the quit, as love.quit does
         return function(...)
             -- A true love.quit return cancels the quit. Only release the
             -- applet auto-sleep section if the application really exits.
@@ -105,7 +162,11 @@ function M.install(handlers)
         end
     end
 
+    ---@return function wrapped
     wrappers.threaderror = function()
+        ---@param t any the thread that died
+        ---@param err any the error it raised
+        ---@return nil
         return function(t, err)
             M.thread_errors = M.thread_errors + 1
             log.phase("thread-error")
@@ -113,11 +174,15 @@ function M.install(handlers)
         end
     end
 
+    ---@return function wrapped
     wrappers.errhand = function()
+        ---@param msg any the error LÖVE was about to report and exit on
+        ---@return nil
         return function(msg)
             pcall(log.log, "[bl] FATAL " .. tostring(msg))
             pcall(log.log, tostring(debug.traceback("", 2)))
             console.visible = true
+            ---@return nil
             pcall(function()
                 while true do
                     if love.event then
@@ -138,6 +203,10 @@ function M.install(handlers)
     local love_t = rawget(_G, "love")
     local mt = getmetatable(love_t) or {}
     local prev = mt.__newindex
+    ---@param t table the love table itself
+    ---@param k string the key being assigned
+    ---@param v any the value being assigned
+    ---@return any result whatever an existing __newindex returned
     mt.__newindex = function(t, k, v)
         local wrap = wrappers[k]
         if wrap and type(v) == "function" then
@@ -183,6 +252,7 @@ end
 -- rawset our wrapper, a later `love.update = f` overwrites it directly and
 -- our hook is silently gone - so re-wrap anything that is no longer ours.
 -- Cheap identity comparisons, called once per frame.
+---@return nil
 function M.verify()
     if not M.wrappers then return end
     local love_t = rawget(_G, "love")

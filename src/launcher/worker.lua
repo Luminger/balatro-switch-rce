@@ -17,9 +17,15 @@
 -- a love.graphics table whose present IS that same C function.
 local M = {}
 
+---@class launcher.worker.gadget
+---@field offset integer bytes from sdk_base to the gadget
+---@field bytes string lowercase hex the byte gate must find there
+
 -- Gadgets a worker needs, byte-gated before use like every other native
 -- entry point here.
+---@type launcher.worker.gadget
 M.TICK = {offset = 1274432, bytes = "20e03bd5c0035fd6"} -- ARM generic timer
+---@type launcher.worker.gadget
 M.SLEEP = {offset = 1274112, bytes = "b0cf1214"}        -- nn::os::SleepThread
 
 -- Read a set of modules out of the save and register them.
@@ -27,6 +33,11 @@ M.SLEEP = {offset = 1274112, bytes = "b0cf1214"}        -- nn::os::SleepThread
 -- A worker cannot require() bl.* - its package.path does not include the
 -- save - so sources are read and loaded explicitly. read(name) returns the
 -- source or nil.
+---@param read fun(file: string): string? reads one module's source
+---@param names string[][] {file, module name} pairs, registered in order
+---@param loaded table? registry to populate; package.loaded by default
+---@return table? mods module name to the value its chunk returned
+---@return string? reason
 function M.load_modules(read, names, loaded)
     loaded = loaded or package.loaded
     local mods = {}
@@ -48,8 +59,16 @@ function M.load_modules(read, names, loaded)
 end
 
 -- Verify a gadget's bytes before anything calls it.
+---@param ffi table
+---@param address integer where the gadget is expected to be
+---@param want_hex string lowercase hex the leading bytes must spell
+---@return boolean? ok
+---@return string? reason
 function M.gate(ffi, address, want_hex)
     local p = ffi.cast("const uint8_t *", ffi.cast("uintptr_t", address))
+    -- Collected byte by byte, then concatenated in place: the name holds
+    -- the parts and then the hex they spell.
+    ---@type any
     local got = {}
     for i = 0, (#want_hex / 2) - 1 do got[#got + 1] = ("%02x"):format(tonumber(p[i])) end
     got = table.concat(got)
@@ -64,6 +83,23 @@ end
 -- Returns the victim function. The caller passes in its own love table, so
 -- this is testable and so a worker cannot accidentally depend on the real
 -- one being present.
+---@class launcher.worker.env
+---@field love table the worker's own love table, shimmed in place
+---@field victim function a C function whose GCfunc pointer the bridge redirects
+---@field info table resolved image
+---@field ffi table? the worker's ffi module, exposed on the launcher table
+---@field build_id string? what this worker reports as its fingerprint
+---@field setglobal fun(name: string, value: any) installs a global in this VM
+---@field loaded table? registry to shim into; package.loaded by default
+
+---@class launcher.worker.launcher
+---@field state string "serving", the same word a main-thread launcher reports
+---@field ffi table? the worker's ffi module
+---@field info table resolved image
+---@field log table build_id only: a worker has no real log
+
+---@param env launcher.worker.env
+---@return launcher.worker.launcher launcher the table exposed as __LAUNCHER
 function M.install_shims(env)
     local love_tbl = assert(env.love, "no love table")
     local victim = assert(env.victim, "no C victim function")
@@ -82,10 +118,21 @@ function M.install_shims(env)
     -- Nothing in a worker may append to the save's log: the main thread
     -- owns that file, and a second writer is an open question (see the
     -- plan's REV-4). Status goes back over a channel instead.
-    loaded["launcher.log"] = {log = function() end, phase = function() end,
-                        try = function(_, f, ...) return f(...) end,
-                        stage = function() end}
-    loaded["launcher.fingerprint"] = {compute = function() return env.build_id or "worker" end}
+    loaded["launcher.log"] = {
+        ---@return nil
+        log = function() end,
+        ---@return nil
+        phase = function() end,
+        ---@param _ any the log table the real module takes as self
+        ---@param f function
+        ---@param ... any
+        ---@return any ... whatever f returned
+        try = function(_, f, ...) return f(...) end,
+        ---@return nil
+        stage = function() end}
+    loaded["launcher.fingerprint"] = {
+        ---@return string build_id
+        compute = function() return env.build_id or "worker" end}
     return launcher
 end
 
@@ -98,6 +145,13 @@ end
 --
 -- Only a thread with a reference clock can do this, which means main.
 -- The result is passed to the worker in its config.
+---@param ffi table
+---@param call fun(target: integer, args: table): table? native call, returning {raw=...}
+---@param sdk_base integer
+---@param now fun(): number reference clock, in seconds
+---@param seconds number? measurement window; 0.25 by default
+---@return number? hz measured ticks per second
+---@return string? reason
 function M.measure_hz(ffi, call, sdk_base, now, seconds)
     seconds = seconds or 0.25
     -- Gate the gadget BEFORE executing it. Measuring used to jump
@@ -132,6 +186,18 @@ end
 -- call(target, args) performs a native call. hz is the measured timer
 -- frequency; a worker has no reference clock of its own, so it is given
 -- one rather than guessing. Returns {now=fn, sleep=fn, ticks=fn, hz=n}.
+---@class launcher.worker.timing
+---@field now fun(): number seconds since bootstrap
+---@field sleep fun(seconds: number) blocks this thread, costing no CPU
+---@field ticks fun(): number raw generic-timer ticks
+---@field hz number the measured frequency it was bound with
+
+---@param ffi table
+---@param call fun(target: integer, args: table): table? native call, returning {raw=...}
+---@param sdk_base integer
+---@param hz number measured by main; a worker has no reference clock
+---@return launcher.worker.timing? timing
+---@return string? reason
 function M.timing(ffi, call, sdk_base, hz)
     local ok, why = M.gate(ffi, sdk_base + M.TICK.offset, M.TICK.bytes)
     if not ok then return nil, "tick gadget: " .. tostring(why) end
@@ -151,6 +217,7 @@ function M.timing(ffi, call, sdk_base, hz)
     local base = a
     return {
         -- Seconds since bootstrap, as love.timer.getTime would give.
+        ---@return number
         now = function()
             local t = call(sdk_base + M.TICK.offset, {})
             if not t then return 0 end
@@ -158,9 +225,12 @@ function M.timing(ffi, call, sdk_base, hz)
         end,
         -- A real sleep, so an idle worker costs no CPU. love.timer.sleep
         -- does not exist here.
+        ---@param seconds number
+        ---@return nil
         sleep = function(seconds)
             call(sdk_base + M.SLEEP.offset, {math.floor(seconds * 1e9)})
         end,
+        ---@return number ticks 0 when the dispatch failed
         ticks = function()
             local t = call(sdk_base + M.TICK.offset, {})
             return t and tonumber(t.raw) or 0
@@ -177,6 +247,11 @@ end
 --
 -- The protocol is a flat sequence of key/value pushes terminated by "go",
 -- because this port's Thread:start() forwards no varargs into the chunk.
+---@param channel love.Channel the worker's control channel
+---@param required string[]? keys that must have arrived before "go"
+---@param limit integer? pushes to read before giving up; 512 by default
+---@return table? cfg
+---@return string? reason
 function M.receive_config(channel, required, limit)
     local cfg = {}
     for _ = 1, (limit or 512) do

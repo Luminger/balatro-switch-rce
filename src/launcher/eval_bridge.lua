@@ -44,16 +44,36 @@ M.E_TIMEOUT = 106     -- main did not answer in time
 
 -- ----------------------------------------------------------- worker side
 
+-- What a client asked main to run. `quota` and `timeout` are absent when
+-- the client did not pick one, so the defaults apply.
+---@class launcher.eval_bridge.params
+---@field chunk string Lua source for main to run
+---@field quota number? instruction quota, 0 for unlimited
+---@field timeout number? seconds before declaring main unresponsive
+
+-- Polled by launcher.rpc until the request settles: nil while it is still
+-- outstanding, the answer once it is not.
+---@alias launcher.eval_bridge.poll fun(): launcher.eval_bridge.result?
+
+---@alias launcher.eval_bridge.forward fun(params: launcher.eval_bridge.params): launcher.eval_bridge.poll?, string?
+
+-- The two ring ends this side holds. They are the handles
+-- launcher.cross_thread.producer and .consumer return, which that module
+-- types as open tables; its `launcher.cross_thread.ring` is the header
+-- view inside them, not these.
+---@class launcher.eval_bridge.forwarder_deps
+---@field requests table a cross_thread producer towards main
+---@field replies table a cross_thread consumer from main
+---@field clock fun(): number monotonic seconds
+---@field timeout number? seconds before declaring main unresponsive
+
 -- Build the forwarder an RPC server uses for target="main" evals.
---
--- deps.requests : an cross_thread producer towards main
--- deps.replies  : an cross_thread consumer from main
--- deps.clock    : monotonic seconds
--- deps.timeout  : seconds before declaring main unresponsive
 --
 -- Returns a function(params) -> poll | nil, why. The poll returns nil
 -- while the request is outstanding and a JSON-RPC result table when it
 -- settles, which is the contract launcher.rpc's deferred replies expect.
+---@param deps launcher.eval_bridge.forwarder_deps
+---@return launcher.eval_bridge.forward forward
 function M.forwarder(deps)
     assert(type(deps) == "table", "eval_bridge.forwarder needs a deps table")
     local requests = assert(deps.requests, "no request ring")
@@ -73,6 +93,7 @@ function M.forwarder(deps)
     local abandoned = {}
 
     -- Drain whatever main has sent, filing each reply under its id.
+    ---@return nil
     local function drain()
         for _ = 1, 32 do
             local message = replies:poll()
@@ -85,6 +106,9 @@ function M.forwarder(deps)
         end
     end
 
+    ---@param params launcher.eval_bridge.params
+    ---@return launcher.eval_bridge.poll? poll nil when the request never left
+    ---@return string? reason set only when `poll` is nil
     return function(params)
         seq = seq + 1
         local id = seq
@@ -101,7 +125,9 @@ function M.forwarder(deps)
             return nil, "request ring: " .. tostring(why)
         end
 
+        ---@type launcher.eval_bridge.result?
         local settled = nil
+        ---@return launcher.eval_bridge.result? result nil while main has not answered
         return function()
             if settled then return settled end
             drain()
@@ -123,7 +149,30 @@ function M.forwarder(deps)
     end
 end
 
+-- What main puts on the reply ring for one request.
+---@class launcher.eval_bridge.reply
+---@field id number the request id this answers
+---@field status string M.OK or M.ERROR
+---@field result any the chunk's value, when it ran
+---@field output string? what the chunk printed
+---@field code number? error code, when it did not run
+---@field message string? error text, when it did not run
+---@field data table? error detail, when it did not run
+
+---@class launcher.eval_bridge.error
+---@field code number
+---@field message string
+---@field data table?
+
+-- The JSON-RPC shape launcher.rpc delivers: exactly one of the two fields
+-- is set.
+---@class launcher.eval_bridge.result
+---@field result any set when the chunk ran
+---@field error launcher.eval_bridge.error? set when it did not
+
 -- Turn a reply into a JSON-RPC result table.
+---@param message any a decoded launcher.eval_bridge.reply; anything else is malformed
+---@return launcher.eval_bridge.result
 function M.decode(message)
     if type(message) ~= "table" then
         return {error = {code = M.E_TIMEOUT, message = "malformed eval reply"}}
@@ -148,7 +197,20 @@ end
 -- it must never loop until the ring is empty.
 --
 -- run(chunk, quota) -> ok, value, output  (the caller supplies the
--- evaluator so this module stays free of policy)
+-- evaluator so this module stays free of policy). On failure the value is
+-- either an error table or a message to be stringified.
+---@alias launcher.eval_bridge.runner fun(chunk: string, quota: number?): boolean, any, string?
+
+-- The ring ends main holds: the mirror image of the worker's pair, so
+-- `requests` consumes here and `replies` produces.
+---@class launcher.eval_bridge.serve_deps
+---@field requests table a cross_thread consumer of requests from workers
+---@field replies table a cross_thread producer of replies towards them
+
+---@param deps launcher.eval_bridge.serve_deps
+---@param run launcher.eval_bridge.runner
+---@param budget number? requests to answer this tick, 1 by default
+---@return integer served requests answered by this call
 function M.serve(deps, run, budget)
     local requests = assert(deps.requests, "no request ring")
     local replies = assert(deps.replies, "no reply ring")
@@ -161,6 +223,7 @@ function M.serve(deps, run, budget)
         if type(value) == "table" and value.id then
             served = served + 1
             local ok, result, output = run(value.chunk, value.quota)
+            ---@type launcher.eval_bridge.reply
             local reply
             if ok then
                 reply = {id = value.id, status = M.OK,

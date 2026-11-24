@@ -24,15 +24,25 @@
 local ctl = love.thread.getChannel("launcher_ftp_ctl")
 local status = love.thread.getChannel("launcher_ftp_status")
 
+-- Everything this thread has to say leaves over the status channel: the
+-- log is main's file and this side may only reach the filesystem through
+-- the lock, which does not exist yet at this point in the program.
+---@param message any
+---@return nil
 local function say(message) status:push(tostring(message)) end
+---@param message any
+---@return nil
 local function fatal(message) say("FATAL " .. tostring(message)) end
 
+---@param name string path inside the save, e.g. "launcher/worker.lua"
+---@return string? source nil when the file is missing or empty
 local function read_module(name)
     local src = love.filesystem.read(name)
     if type(src) ~= "string" or #src == 0 then return nil end
     return src
 end
 
+---@return table worker launcher.worker, also left in package.loaded
 local ok_boot, worker = pcall(function()
     local src = read_module("launcher/worker.lua")
     assert(src, "cannot read launcher/worker.lua")
@@ -42,10 +52,27 @@ local ok_boot, worker = pcall(function()
 end)
 if not ok_boot then fatal("bootstrap: " .. tostring(worker)) return end
 
+-- The keys launcher/ftp_host.lua pushes down the control channel before
+-- "go". Everything not in the required list has a fallback here.
+---@class launcher.ftp_worker.config
+---@field sdk_base integer nnSdk's base address in this process
+---@field off string chunk returning the offsets table, compiled in this VM
+---@field version string? nnSdk version main resolved
+---@field port integer control port
+---@field passive_port integer data port
+---@field ip string the address PASV advertises to clients
+---@field build_id string
+---@field timer_hz number ticks per second of the generic timer
+---@field barrier_offset integer? override for the barrier stub
+---@field lock_address integer shared memory holding the two-party lock
+---@field lock_timeout number? seconds before a refused lock fails an op
+---@field idle_sleep number? seconds to sleep when the server has no work
+
 local cfg, why = worker.receive_config(ctl,
     {"sdk_base", "off", "port", "passive_port", "ip", "build_id",
      "timer_hz", "lock_address"})
 if not cfg then fatal("config: " .. tostring(why)) return end
+---@cast cfg launcher.ftp_worker.config
 say(("config port=%d pasv=%d sdk=0x%x"):format(cfg.port, cfg.passive_port,
                                                cfg.sdk_base))
 
@@ -74,10 +101,17 @@ local info = {sdk_base = cfg.sdk_base, version = cfg.version or "1.0.1o-FULL",
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
                      build_id = cfg.build_id,
+                     ---@param k string
+                     ---@param v any
+                     ---@return nil
                      setglobal = function(k, v) rawset(_G, k, v) end}
 say("phase:modules-loaded")
 
 local ffi_call = mods["launcher.native_call"]
+---@param target integer address of the native callee
+---@param args any[]? the general-purpose arguments, in order
+---@return table? result { raw, int32, int64 }
+---@return string? why
 local function call(target, args)
     return ffi_call.gp_invoke(ffi, victim, info, target, args or {})
 end
@@ -91,6 +125,11 @@ say(("bridge ok: generic timer advances through this VM at %.4f MHz")
 -- Without this there is no safe filesystem access from here at all, so a
 -- failure to bind it is fatal rather than a degraded mode.
 local bound, sync_why = mods["launcher.sync"].bind(ffi, {
+    ---@param ret string C return type
+    ---@param args string[] C argument types
+    ---@param address integer address of the stub
+    ---@return function callable
+    ---@return table plan
     declare = function(ret, args, address)
         return ffi_call.declare(ffi, victim, info, ret, args, address)
     end}, info, {barrier_offset = cfg.barrier_offset})
@@ -101,6 +140,7 @@ local lock_region = mods["launcher.shared_memory"].attach(ffi, cfg.lock_address,
 local lock = mods["launcher.lock"].new(ffi, lock_region,
                                  mods["launcher.lock"].PARTY_WORKER,
                                  {barrier = bound.barrier,
+                                  ---@return nil
                                   pause = function() timing.sleep(0.0002) end})
 -- The timeout stops a main thread that died inside its critical section
 -- from wedging this one; a refused operation is reported to the client as
@@ -128,6 +168,9 @@ local server = services.ftp({io = adapter:transport(), fs = fs,
     ip = cfg.ip,
     passive_port = cfg.passive_port,
     clock = timing.now,
+    ---@param kind string
+    ---@param detail any
+    ---@return nil
     on_event = function(kind, detail)
         -- Events go to main over the status channel rather than to the
         -- log directly: the log is main's file, and this thread may only
@@ -156,6 +199,8 @@ while true do
     if event == "idle" or event == "waiting" then timing.sleep(idle_sleep) end
 end
 
+---@return nil
 pcall(function() services.close_server(server, stop_reason) end)
+---@return nil
 pcall(function() services.unbind(adapter, {fds.ftp, fds.pasv}) end)
 say("STOPPED " .. stop_reason)

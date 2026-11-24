@@ -14,6 +14,18 @@ local M = {}
 
 local SET_SLOT, GET_SLOT = 0x138/8, 0x140/8
 
+-- The two SelfController vtable entries, as the applet service sees them.
+-- Both take the controller pointer, so both are called with a self argument
+-- even though the console backend ignores it. A Result is an integer; the
+-- nil form is this module's own refusal, with the reason beside it.
+---@class launcher.awake.backend
+---@field set fun(self: any, value: boolean): integer?, string? Result, or nil and a reason
+---@field get fun(self: any): integer?, boolean|string? Result plus the bit, or nil and a reason
+
+-- The console backend for an image whose profile declares the entry point.
+---@param launcher table? the launcher table, read for its resolved image
+---@return launcher.awake.backend? backend
+---@return string? reason
 function M.native_backend(launcher)
     local info=launcher and launcher.info
     -- The profile naming the entry point IS the capability check; an equality
@@ -27,6 +39,10 @@ function M.native_backend(launcher)
     local declare=love.ffi and love.ffi.declare
     if type(declare)~='function' then return nil,'native FFI unavailable' end
     local getter=declare('void *',{},info.sdk_base+getter_rva)
+    -- Re-read per call: the applet may hand back a different controller
+    -- after a suspend, so neither the pointer nor its vtable is cached.
+    ---@return any? controller the SelfController pointer
+    ---@return any slots the uintptr_t* vtable, or the reason when there is none
     local function controller()
         local p=getter()
         if p==nil or p==ffi.NULL then return nil,'no SelfController' end
@@ -36,6 +52,10 @@ function M.native_backend(launcher)
         return p,slots
     end
     return {
+        ---@param _ any the controller, which this backend reads itself
+        ---@param value boolean
+        ---@return integer? result SetAutoSleepDisabled Result
+        ---@return string? reason
         set=function(_,value)
             local p,slots=controller()
             if not p then return nil,slots end
@@ -44,6 +64,8 @@ function M.native_backend(launcher)
             local fn=declare('uint32_t',{'void *','uint8_t'},address)
             return tonumber(fn(p,value and 1 or 0))
         end,
+        ---@return integer? result IsAutoSleepDisabled Result
+        ---@return boolean|string? disabled true when the bit is set, or the reason
         get=function()
             local p,slots=controller()
             if not p then return nil,slots end
@@ -57,17 +79,32 @@ function M.native_backend(launcher)
     }
 end
 
+-- One owned AutoSleepDisabled section.
+---@class launcher.awake.section
+---@field held boolean whether this section currently holds the bit
+---@field backend launcher.awake.backend
+
+-- Open a section over an injected backend, or over the console's own.
+---@param launcher table? the launcher table, read for its resolved image
+---@param backend launcher.awake.backend? injected backend; the console's is built when absent
+---@return launcher.awake.section? section
+---@return string? reason
 function M.new(launcher,backend)
     local reason
     if not backend then backend,reason=M.native_backend(launcher) end
     if not backend then return nil,reason end
     local self={held=false,backend=backend}
+    -- Ask the applet what the bit currently is, whoever set it.
+    ---@return boolean? disabled
+    ---@return string? reason
     function self:query()
         local ok,rc,value=pcall(self.backend.get,self.backend)
         if not ok then return nil,tostring(rc) end
         if rc~=0 then return nil,('IsAutoSleepDisabled Result %#x'):format(rc or 0) end
         return value==true
     end
+    ---@return boolean? ok
+    ---@return string? reason
     function self:enable()
         if self.held then return self:query() end
         -- Respect a section owned by the title or another library: do not
@@ -86,6 +123,8 @@ function M.new(launcher,backend)
         end
         return true
     end
+    ---@return boolean? ok
+    ---@return string? reason
     function self:disable()
         if not self.held then return true end
         local ok,rc=pcall(self.backend.set,self.backend,false)
@@ -94,6 +133,9 @@ function M.new(launcher,backend)
         self.held=false
         return true
     end
+    -- Re-assert the section after a suspend. false means we hold nothing.
+    ---@return boolean? ok
+    ---@return string? reason
     function self:on_resume()
         if not self.held then return false end
         local state,why=self:query()

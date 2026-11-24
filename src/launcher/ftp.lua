@@ -19,6 +19,38 @@
 local M = {}
 local MAX_UPLOAD = 1024 * 1024
 
+-- One mount: a backend grafted onto a sanitized relative path below the
+-- root, e.g. prefix "save/account/<uid>" served by an IPC clone.
+---@class launcher.ftp.mount
+---@field prefix string sanitized relative path, no leading or trailing "/"
+---@field fs table backend, at least getInfo
+
+---@class launcher.ftp.options
+---@field ip string? dotted quad the PASV reply encodes
+---@field port integer? shared passive listener port, for PASV and EPSV
+---@field mounts launcher.ftp.mount[]? backends grafted below the root
+
+-- What vstat answers with: a backend's getInfo result, or a synthetic
+-- directory standing for a level of the mount tree no backend owns.
+---@class launcher.ftp.stat
+---@field type string "file" or "directory"
+---@field size integer?
+---@field synthetic boolean? true for a mount level, which has no backend
+
+-- The data-connection work handle() hands back to launcher.ftp_server;
+-- absent for a command answered on the control connection alone.
+---@class launcher.ftp.action
+---@field op "close"|"send"|"receive"
+---@field path string? the sanitized path the transfer names
+---@field data string? bytes to send, for op "send"
+---@field max_bytes integer? upload cap, for op "receive"
+---@field complete? fun(data: any): string run on the uploaded bytes, returns the reply
+
+-- Resolve a command argument against the session's cwd: absolute when it
+-- starts with "/", relative otherwise.
+---@param cwd string current directory, relative to the root, no leading "/"
+---@param raw any the command argument, as it arrived off the wire
+---@return string? path relative to the root, "" for the root itself
 local function path(cwd, raw)
     if type(raw) ~= "string" or raw:find("%z") or raw:find("\\", 1, true) then return nil end
     local parts = {}
@@ -35,6 +67,9 @@ local function path(cwd, raw)
     return table.concat(parts, "/")
 end
 
+---@param fs table default backend: love.filesystem, a locked wrapper or a double
+---@param options launcher.ftp.options?
+---@return table session cwd, fs, mounts and handle(line)
 function M.new(fs, options)
     options = options or {}
     assert(fs, "FTP requires a filesystem")
@@ -42,6 +77,8 @@ function M.new(fs, options)
            and type(fs.write) == "function" and type(fs.remove) == "function"
            and type(fs.getDirectoryItems) == "function",
            "backend must implement getInfo/read/write/remove/getDirectoryItems")
+    ---@param p any candidate mount prefix
+    ---@return boolean
     local function sanitized_rel(p)
         if type(p) ~= "string" or #p == 0 or #p > 256 then return false end
         if p:sub(1, 1) == "/" or p:sub(-1) == "/" or p:find("//", 1, true) then
@@ -66,6 +103,8 @@ function M.new(fs, options)
     -- The next path segments of every mount prefix below p: listing a
     -- synthetic mount level (save, save/account) without touching a
     -- backend. Returns nil when p is not on the synthetic mount tree.
+    ---@param p string path relative to the root
+    ---@return string[]? children nil when p is not on the synthetic mount tree
     local function mount_children(p)
         local base = (p == "") and "" or (p .. "/")
         local out, seen = {}, {}
@@ -84,6 +123,10 @@ function M.new(fs, options)
     end
 
     -- backend, subpath, is_mount_root
+    ---@param p string path relative to the root
+    ---@return table backend
+    ---@return string sub path within that backend
+    ---@return boolean is_mount_root
     local function resolve(p)
         for _, mount in ipairs(self.mounts) do
             if p == mount.prefix then
@@ -96,6 +139,8 @@ function M.new(fs, options)
         return fs, p, false
     end
 
+    ---@param p string path relative to the root
+    ---@return launcher.ftp.stat? info nil when nothing is there
     local function vstat(p)
         local kids = mount_children(p)
         if kids then return { type = "directory", synthetic = true } end
@@ -107,6 +152,8 @@ function M.new(fs, options)
 
     -- Backend entries plus any synthetic mount children: the root shows
     -- the launcher save AND the mount tree.
+    ---@param p string directory path relative to the root
+    ---@return string[] entries backend items plus synthetic mount children
     local function vlist(p)
         local backend, sub, is_root = resolve(p)
         local items = backend.getDirectoryItems(is_root and "" or sub) or {}
@@ -117,6 +164,9 @@ function M.new(fs, options)
         return items
     end
 
+    ---@param line any one control-connection command line
+    ---@return string reply
+    ---@return launcher.ftp.action? action data-connection work for the server
     function self:handle(line)
         if type(line) ~= "string" or #line > 1024 then return "500 command too long" end
         local cmd, arg = line:match("^(%a+)%s*(.-)%s*$")
@@ -252,6 +302,8 @@ function M.new(fs, options)
             if is_root then return "550 cannot replace a mount root" end
             return "150 opening data connection", { op = "receive", path = p,
                 max_bytes = MAX_UPLOAD,
+                ---@param data any the uploaded bytes
+                ---@return string reply
                 complete = function(data)
                     if type(data) ~= "string" or #data > MAX_UPLOAD then
                         return "552 upload exceeds limit"

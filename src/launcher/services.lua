@@ -27,6 +27,10 @@ M.PORTS = {rpc = 9026, ftp = 5000, pasv = 5001}
 -- is already up. A worker must set it: the init runs once per PROCESS on
 -- the main thread, and re-running it from a second thread is not something
 -- this port has been shown to tolerate.
+---@param deps table socket module, ffi, victim, info and an optional
+---                 dispatch; initialized and ip adopt the process-global
+---                 network state instead of bringing it up again
+---@return table adapter as launcher.socket.new built it
 function M.adapter(deps)
     assert(type(deps) == "table", "services.adapter needs a deps table")
     local socket = assert(deps.socket, "no socket module")
@@ -42,6 +46,11 @@ function M.adapter(deps)
     return self
 end
 
+---@class launcher.services.listener
+---@field name string     key the bound descriptor is filed under
+---@field port number     TCP port to bind
+---@field backlog? number listen backlog; the adapter's default when absent
+
 -- Bind several listeners as one unit.
 --
 -- All-or-nothing: a partial bind leaks the sockets that did succeed, and a
@@ -50,6 +59,11 @@ end
 --
 -- specs: array of {name=..., port=..., backlog=...}
 -- returns fds (name -> fd), order (array of fds) | nil, error
+---@param adapter table socket adapter, as M.adapter returns one
+---@param specs launcher.services.listener[]
+---@return table<string, number>? fds listening descriptor by name
+---@return number[]|string|nil order the descriptors in bind order, or the
+---                                 reason when fds is nil
 function M.bind(adapter, specs)
     assert(adapter and type(specs) == "table", "services.bind needs an adapter and specs")
     local fds, order = {}, {}
@@ -69,6 +83,9 @@ end
 -- Close a bound set. Safe to call twice and safe on a partial set: a
 -- teardown path runs when something has already gone wrong, so it must not
 -- be able to raise.
+---@param adapter table? socket adapter; a nil adapter is a no-op
+---@param order number[]? descriptors in bind order, as M.bind returned them
+---@return nil
 function M.unbind(adapter, order)
     if not (adapter and order) then return end
     for i = #order, 1, -1 do
@@ -81,6 +98,11 @@ end
 -- opts carries everything environment-specific: the clock (love.timer on
 -- main, os.clock in a worker), the event sink, the eval environment and
 -- any extra dispatch methods.
+---@param deps table rpc module and the io transport it drives
+---@param listener number the bound RPC listening descriptor
+---@param opts? table passed to launcher.rpc whole: clock, event sink, eval
+---                  environment and any extra dispatch methods
+---@return table server
 function M.rpc(deps, listener, opts)
     local rpc = assert(deps.rpc, "no rpc module")
     assert(deps.io, "no transport")
@@ -93,11 +115,22 @@ function M.rpc(deps, listener, opts)
     return rpc.new(deps.io, listener, opts or {})
 end
 
+---@class launcher.services.ftp_options
+---@field ip string            the address PASV advertises to clients
+---@field passive_port? number defaults to M.PORTS.pasv
+---@field clock? fun(): number seconds; love.timer on main, os.clock in a worker
+---@field on_event? fun(kind: string, detail: any)
+---@field mounts? table        save-mount backend, injected by the research side
+
 -- Construct the FTP server.
 --
 -- mounts is deliberately a caller-supplied value and defaults to nothing:
 -- the launcher ships the mount ROUTER, never a save-mount backend. Account
 -- mounts are injected at runtime by the research side when they are wanted.
+---@param deps table ftp_server module, the io transport and the filesystem
+---@param fds table<string, number> bound listeners; ftp and pasv are required
+---@param opts? launcher.services.ftp_options
+---@return table server
 function M.ftp(deps, fds, opts)
     local ftp = assert(deps.ftp, "no ftp_server module")
     opts = opts or {}
@@ -114,6 +147,9 @@ end
 
 -- Close a server of either kind. ftp_server exposes close_all (it owns
 -- several sessions), rpc exposes close.
+---@param server table? rpc or ftp server; nil is a no-op
+---@param why? string reason recorded with the close
+---@return nil
 function M.close_server(server, why)
     if not server then return end
     pcall(server.close_all or server.close, server, why or "server stopped")

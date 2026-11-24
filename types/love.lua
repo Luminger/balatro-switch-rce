@@ -101,12 +101,18 @@
 -- The launcher's own native-call surface, installed onto the love table at
 -- boot by launcher/native.lua. It is part of the love table on the console
 -- precisely so pushed code can reach it without a require.
+-- Exactly what launcher/native.lua installs. The table also indexes through
+-- to the real ffi module, so ordinary cdefs, casts and reads work on it.
 ---@class love.ffi
 ---@field raw ffilib
----@field u table
----@field declare fun(ret: string, args: string[], address: number): function
+---@field declare fun(ret: string, args: string[], address: number): function?, table?
 ---@field invoke fun(target: number, ...: any): any
----@field metatype fun(ffi: ffilib, ctype: string, mt: table): any
+---@field describe fun(fn: function): table?
+---@field metatype fun(ctype: string, mt: table): any
+---@field u64_eq fun(a: any, b: any): boolean
+---@field u64_is_zero fun(v: any): boolean
+---@field native_ready fun(): boolean?, string?
+---@field ffi_call table the native-call module itself
 
 ---@class love
 ---@field filesystem love.filesystem

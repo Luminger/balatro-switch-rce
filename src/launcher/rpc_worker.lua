@@ -17,16 +17,24 @@
 local ctl = love.thread.getChannel("launcher_rpc_ctl")
 local status = love.thread.getChannel("launcher_rpc_status")
 
+---@param message any stringified before it crosses the channel
+---@return nil
 local function say(message) status:push(tostring(message)) end
+
+---@param message any
+---@return nil
 local function fatal(message) say("FATAL " .. tostring(message)) end
 
 -- Load the bootstrap first; it is the only module read by hand.
+---@param name string path in the save, as love.filesystem names it
+---@return string? source nil when the file is missing or empty
 local function read_module(name)
     local src = love.filesystem.read(name)
     if type(src) ~= "string" or #src == 0 then return nil end
     return src
 end
 
+---@return table worker the launcher.worker module
 local ok_boot, worker = pcall(function()
     local src = read_module("launcher/worker.lua")
     assert(src, "cannot read launcher/worker.lua")
@@ -69,10 +77,17 @@ local info = {sdk_base = cfg.sdk_base, version = cfg.version or "1.0.1o-FULL",
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
                      build_id = cfg.build_id,
+                     ---@param k string
+                     ---@param v any
+                     ---@return nil
                      setglobal = function(k, v) rawset(_G, k, v) end}
 say("phase:modules-loaded")
 
 local ffi_call = mods["launcher.native_call"]
+---@param target integer address to dispatch to
+---@param args any[]? general-purpose arguments, none by default
+---@return table? result {raw, int32, int64}, or nil when dispatch failed
+---@return string? reason
 local function call(target, args)
     return ffi_call.gp_invoke(ffi, victim, info, target, args or {})
 end
@@ -97,6 +112,10 @@ local eval_bridge = mods["launcher.eval_bridge"]
 
 local forwarder
 do
+    ---@param ret string return type of the callee
+    ---@param args string[] argument types of the callee
+    ---@param address integer where the callee starts
+    ---@return function callable
     local bound, sync_why = sync.bind(ffi, {declare = function(ret, args, address)
         return ffi_call.declare(ffi, victim, info, ret, args, address)
     end}, info, {barrier_offset = cfg.barrier_offset})
@@ -148,6 +167,7 @@ local server = services.rpc({io = adapter:transport(), rpc = mods["launcher.rpc"
     eval_target = "worker",
     eval_forward = forwarder,
     dispatch = {
+        ---@return table reply what this worker reports about itself
         attest = function()
             return {result = {state = "serving", host = "worker",
                               build = cfg.build_id, port = cfg.port,
@@ -185,6 +205,8 @@ end
 
 -- Release everything owned here. A leaked listener holds its port until
 -- the process restarts; a lost RPC must not trigger a title exit.
+---@return nil
 pcall(function() services.close_server(server, stop_reason) end)
+---@return nil
 pcall(function() services.unbind(adapter, {fds.rpc}) end)
 say("STOPPED " .. stop_reason)

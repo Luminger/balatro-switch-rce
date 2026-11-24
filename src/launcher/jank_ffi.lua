@@ -49,8 +49,15 @@
 
 local M = { FUNC_F = 0x28, L_SLOT = 0x18, VT_CALLEE = 0x18 }
 
+-- A 64-bit view of an absolute address. Every cast on this VM takes the
+-- slow C path, so callers cache what comes back rather than re-casting.
+---@param ffi table
+---@param addr integer
+---@return any pointer uint64_t* at addr
 local function u64(ffi, addr) return ffi.cast("uint64_t*", ffi.cast("uintptr_t", addr)) end
 
+---@param v any a GC object whose tostring() prints its address
+---@return integer? address nil when tostring() printed no address
 function M.obj_addr(v)
     local hex = tostring(v):match("[%a]+:%s*0x(%x+)")
     return hex and tonumber(hex, 16) or nil
@@ -60,12 +67,23 @@ end
 -- thunk walks. Both live in one buffer, which is also why the vtable pointer
 -- sits at +0, where an output-pointer callee will happily overwrite it after
 -- the call (it is only read before).
+---@class launcher.jank_ffi.ctrl
+---@field buf any uint8_t[] owning the memory; the block dies with it
+---@field addr integer 16-byte-aligned address of the block inside buf
+---@field size integer bytes asked for, excluding the alignment slack
+---@field u64 fun(off: integer): any uint64_t* view at addr + off
+
+---@param ffi table
+---@param size integer? control block bytes, 0x200 by default
+---@return launcher.jank_ffi.ctrl
 function M.ctrl(ffi, size)
     size = size or 0x200
     local buf = ffi.new("uint8_t[?]", size + 0x40)
     local raw = tonumber(ffi.cast("uintptr_t", buf))
     local addr = raw + (0x10 - raw % 0x10) % 0x10          -- 16-byte aligned
     return { buf = buf, addr = addr, size = size,
+             ---@param off integer byte offset from the aligned base
+             ---@return any pointer uint64_t* at addr + off
              u64 = function(off) return u64(ffi, addr + off) end }
 end
 
@@ -110,6 +128,9 @@ M.gc_aware = has_isrunning
 M.POLICIES = { restore = true, caller = true }
 local policy = "restore"
 
+---@param name string a key of M.POLICIES: "restore" or "caller"
+---@return boolean? ok nil when the policy was refused
+---@return string? reason
 function M.set_gc_policy(name)
     if not M.POLICIES[name] then
         return nil, "unknown GC policy: " .. tostring(name)
@@ -122,10 +143,14 @@ function M.set_gc_policy(name)
     return true
 end
 
+---@return string policy the GC policy borrows currently run under
 function M.gc_policy() return policy end
 
 -- Prepare the collector for a borrow. Returns whether it must be
 -- restarted afterwards, or nil plus a reason to refuse the call.
+---@return boolean? restart true when the borrow stopped the collector and
+---must restart it; nil when the call must be refused instead
+---@return string? reason
 local function gc_enter()
     if policy == "caller" then
         if collectgarbage("isrunning") then
@@ -155,13 +180,29 @@ end
 -- the borrowed field can be cached too. The coroutine never finishes: it
 -- yields after each call and is resumed for the next one, which is also
 -- what keeps the borrowed field restorable.
+---@class launcher.jank_ffi.state
+---@field co thread the coroutine whose lua_State is borrowed
+---@field L integer address of that lua_State
+---@field func_slot any uint64_t* at GCfunc+FUNC_F, the C function pointer
+---@field l_slot any uint64_t* at L+L_SLOT, the borrowed field
+---@field thunk_word any? cached uint64_t cast of thunk_raw
+---@field thunk_raw integer? the thunk thunk_word was cast from
+---@field borrowed any? cached uint64_t cast of ctrl_raw
+---@field ctrl_raw integer? the control block address borrowed was cast from
 local states = setmetatable({}, { __mode = "k" })
 
+---@param ffi table
+---@param victim function the C function whose GCfunc is borrowed
+---@return launcher.jank_ffi.state? state
+---@return string? reason
 local function state_for(ffi, victim)
     local st = states[victim]
     if st then return st end
     local obj = M.obj_addr(victim)
     if not obj then return nil, "no GCfunc address" end
+    -- The body never runs to completion: it yields after each call and is
+    -- resumed for the next, which is what keeps one lua_State alive.
+    ---@return nil
     local co = coroutine.create(function()
         while true do victim(); coroutine.yield() end
     end)
@@ -176,8 +217,25 @@ end
 
 -- Exposed so a caller can confirm the cached state belongs to the victim it
 -- thinks it does, and for tests.
+---@param ffi table
+---@param victim function the C function whose GCfunc is borrowed
+---@return launcher.jank_ffi.state? state
+---@return string? reason
 function M.state(ffi, victim) return state_for(ffi, victim) end
 
+-- What one borrow produced. The victim returns no values, so `ret` is the
+-- result count BC_FUNCC read back, and `L` is the lua_State the laundered
+-- call ran inside, which the caller needs to read its own results out.
+---@class launcher.jank_ffi.result
+---@field ret integer BC_FUNCC's result count
+---@field L integer address of the borrowed lua_State
+
+---@param ffi table
+---@param victim function the C function whose GCfunc is borrowed
+---@param thunk integer address of the thunk BC_FUNCC is pointed at
+---@param ctrl launcher.jank_ffi.ctrl the block the thunk enters with
+---@return launcher.jank_ffi.result? result nil when the call did not run
+---@return string? reason
 function M.call_ptr(ffi, victim, thunk, ctrl)
     -- The collector is dealt with before ANY allocation, not merely before
     -- the borrow. Building the cached state allocates (a coroutine, and the
@@ -186,6 +244,10 @@ function M.call_ptr(ffi, victim, thunk, ctrl)
     -- case analysis of which allocations happen to be safe.
     local restart, refused = gc_enter()
     if restart == nil then return nil, refused end
+    ---@param a any
+    ---@param b any
+    ---@return any
+    ---@return any
     local function leave(a, b)
         if restart then collectgarbage("restart") end
         return a, b

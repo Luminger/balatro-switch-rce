@@ -20,12 +20,26 @@ local M = {}
 
 local MOD0_MAGIC = 0x30444f4d   -- "MOD0"
 
+---@param ffi table
+---@param a integer address to read
+---@return integer word
 local function rd32(ffi, a) return ffi.cast("uint32_t*", ffi.cast("uintptr_t", a))[0] end
+
+-- A 64-bit read stays cdata: a word out of the image is not promised to
+-- convert, which is why every caller below either tonumbers it with a check
+-- or only formats it.
+---@param ffi table
+---@param a integer address to read
+---@return any word uint64_t cdata
 local function rd64(ffi, a) return ffi.cast("uint64_t*", ffi.cast("uintptr_t", a))[0] end
+
+---@param v any number or integer cdata
+---@return string
 local function hex(v) return string.format("0x%x", tonumber(v) or 0) end
 
 
 -- The game is never loaded; read the title's unshadowed romfs version.
+---@return string? version first line of version.jkr, if the title ships one
 function M.version()
     local v = love.filesystem.read("version.jkr")
     return type(v) == "string" and v:match("^[^\r\n]+") or nil
@@ -33,6 +47,8 @@ end
 
 -- A version string is only a hint; see offsets.lua. Kept for the log banner
 -- and for tests that need a specific profile by name.
+---@param version string?
+---@return table? profile one of offsets.profiles
 function M.table_for(version)
     return offsets.for_version(version)
 end
@@ -42,6 +58,10 @@ end
 -- would not be. A profile without a signature is a programming error and
 -- refuses the whole resolve rather than being tried blind: an unsignatured
 -- profile would match ANY image and then compute bases from wrong offsets.
+---@param ffi table
+---@param anchor any address of the running `present`, from jit.util.funcinfo
+---@return table? profile one of offsets.profiles
+---@return string? reason
 local function select_profile(ffi, anchor)
     local widest = 0
     for _, profile in ipairs(offsets.profiles) do
@@ -76,6 +96,8 @@ end
 -- we do not recognise is NOT evidence of a mismatch, so it is accepted and
 -- logged: refusing on it would strand a title the signature gate, the MOD0
 -- checks and the memcpy gate have all vouched for.
+---@param profile table the profile the code signature selected
+---@return string? conflict why these offsets must not be used
 function M.identity_conflict(profile)
     local fs = love and love.filesystem
     local get = fs and fs.getIdentity
@@ -99,6 +121,24 @@ function M.identity_conflict(profile)
     return nil
 end
 
+-- What a successful resolve hands to every native module: which image is
+-- running, where its two modules are, and the per-image tables the byte
+-- gates downstream are held to. `off`, `expect` and `signatures` are the
+-- selected profile's own, never another image's.
+---@class launcher.resolve.image
+---@field profile string      profile id, e.g. "balatro-1.0.1o"
+---@field game string?        game key the profile names, e.g. "balatro"
+---@field version string?     romfs version string; a hint, never a key
+---@field identity string?    save identity directory the title sets
+---@field main_base integer   resolved base of the main module
+---@field sdk_base integer    resolved base of the nnSdk module
+---@field off table           the profile's sdk offsets, by key
+---@field expect table?       expected code bytes, by key
+---@field signatures table?   per-image accepted encodings; see offsets.signature
+
+---@param ffi table
+---@return launcher.resolve.image? image
+---@return string? reason
 function M.resolve(ffi)
     local version = M.version()
 

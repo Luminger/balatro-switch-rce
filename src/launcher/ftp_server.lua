@@ -19,25 +19,72 @@ local CHUNK, MAX_COMMAND, DATA_WAIT = 4096, 8192, 15
 local CONTROL_IDLE, TRANSFER_IDLE = 90, 30
 local MAX_SESSIONS = 4
 
+-- One control connection plus whatever data connection it is using. The
+-- transfer fields live exactly as long as that data connection does:
+-- drop_data clears them together with the descriptor.
+---@class launcher.ftp_server.session
+---@field fd number control descriptor
+---@field peer string? "address:port" of the control peer, nil when unreadable
+---@field core table the launcher.ftp command core serving this session
+---@field input string control bytes received but not yet a whole command
+---@field out string control bytes waiting to be written
+---@field plan launcher.ftp.action? armed transfer, nil while idle
+---@field plan_started number? clock() when the transfer was armed
+---@field data_fd number? data descriptor, nil until the passive connection arrives
+---@field data_peer string? "address:port" of the data peer
+---@field pasv boolean PASV/EPSV answered, so a transfer may be armed
+---@field closing boolean QUIT or overflow: close once out is drained
+---@field parts string[]? STOR chunks received so far, nil without a data connection
+---@field total number? bytes received so far, against the plan's cap
+---@field data_pos number? next byte of the plan's data to send, 1-based
+---@field last_progress number clock() of the last byte moved, for the idle timeouts
+
+-- What the caller hands through to the FTP core; the mount router itself
+-- lives in launcher.ftp.
+---@class launcher.ftp_server.session_options
+---@field mounts launcher.ftp.mount[]? backends grafted below the root
+
 -- "192.168.1.5:51000" -> "192.168.1.5". Ports differ between the control
 -- and data connections, so only the address may be compared.
+---@param peer string? peer label as the transport reported it
+---@return string? host nil when there was no readable peer
 local function host_of(peer)
     if type(peer) ~= "string" then return nil end
     return peer:match("^([^:]+):") or peer
 end
 
+---@param io launcher.socket.transport nonblocking accept/recv/send/close
+---@param fs table default filesystem backend, handed to the FTP core
+---@param control_listener number bound, listening control descriptor
+---@param passive_listener number bound listener shared by every data transfer
+---@param ip string dotted quad the PASV reply advertises
+---@param passive_port integer port the PASV and EPSV replies advertise
+---@param clock? fun(): number seconds; love.timer by default
+---@param on_event? fun(kind: string, detail: any) connect/command/transfer/error trace
+---@param session_options? launcher.ftp_server.session_options
+---@return table server step, close, close_all and sessions_open
 function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clock, on_event, session_options)
     assert(io and fs and control_listener and passive_listener and ip and passive_port)
+    ---@return number seconds
     clock = clock or function() return love.timer.getTime() end
     local self = { io=io, fs=fs, control_listener=control_listener,
                    passive_listener=passive_listener, client=nil,
                    sessions={}, transfers=0, commands=0, max_sessions=MAX_SESSIONS }
+    ---@param kind string event class: connect, command, transfer, error, ...
+    ---@param detail string one line of context for the trace
+    ---@return nil
     local function emit(kind, detail)
         if on_event then pcall(on_event,kind,detail) end
     end
+    ---@param st launcher.ftp_server.session
+    ---@param line string one control reply, without its CRLF
+    ---@return nil
     local function enqueue(st, line)
         st.out = st.out .. line .. "\r\n"
     end
+    ---@param st launcher.ftp_server.session
+    ---@param reason? string recorded with the data-disconnect event
+    ---@return nil
     local function drop_data(st, reason)
         if st.data_fd then
             io.close(st.data_fd)
@@ -49,6 +96,9 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
         st.plan, st.pasv = nil, false
         st.parts, st.total, st.data_pos = nil, nil, nil
     end
+    ---@param st launcher.ftp_server.session
+    ---@param reason? string recorded with the disconnect event
+    ---@return nil
     local function forget(st, reason)
         drop_data(st,reason)
         io.close(st.fd)
@@ -61,12 +111,16 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
     end
 
     -- close(reason) keeps its single-session meaning for the ACTIVE session.
+    ---@param reason? string recorded with the disconnect event
+    ---@return nil
     function self:close(reason)
         local st = self.client
         if not st then return end
         forget(st, reason)
     end
 
+    ---@param reason? string recorded with every disconnect event
+    ---@return nil
     function self:close_all(reason)
         while self.sessions[1] do forget(self.sessions[1], reason) end
     end
@@ -74,6 +128,10 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
     -- Accept and discard every connection queued on the passive listener
     -- that no session is waiting for. Runs when a session arms a transfer,
     -- so a stale connection can never be mistaken for the real client.
+    ---@param expect_host string? control address whose data connection to keep
+    ---@return number? fd the matching data descriptor, nil when none arrived
+    ---@return string? peer "address:port" of that descriptor
+    ---@return number dropped how many stale connections were discarded
     local function purge_passive(expect_host)
         local dropped = 0
         for _ = 1, 8 do
@@ -91,6 +149,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
     end
     self.purge_passive = purge_passive
 
+    ---@return string outcome accepted, refused, idle, or the accept error
     local function accept_control()
         local fd, peer_or_err = io.accept(self.control_listener)
         if not fd then
@@ -106,6 +165,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
                 tostring(peer_or_err),#self.sessions,self.max_sessions))
             return "refused"
         end
+        ---@type launcher.ftp_server.session
         local st = {fd=fd,peer=peer_or_err,
                     core=ftp.new(fs,{ip=ip,port=passive_port,
                                      mounts=session_options and session_options.mounts}),
@@ -121,6 +181,8 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
     end
 
     -- One session's bounded slice of work.
+    ---@param st launcher.ftp_server.session
+    ---@return string outcome what the slice did, or what closed the session
     local function advance(st)
         self.client = st
         local timeout=st.plan and TRANSFER_IDLE or CONTROL_IDLE
@@ -273,6 +335,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
 
     -- Round-robin so one busy transfer cannot starve another session, and a
     -- new client is accepted even while transfers are in flight.
+    ---@return string outcome the accept result, else what the serviced session did
     function self:step()
         if #self.sessions == 0 then return accept_control() end
         local outcome = "idle"
@@ -287,6 +350,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
     end
 
     -- Read-only diagnostic used to verify FTP idle expiry/session caps.
+    ---@return number open control sessions currently held
     function self:sessions_open() return #self.sessions end
     return self
 end

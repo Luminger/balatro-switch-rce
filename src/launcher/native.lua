@@ -37,15 +37,33 @@
 local ffi_call = require("launcher.native_call")
 local M = {}
 
+-- `backend` has the dispatch shape launcher/native_call.lua's gp_invoke
+-- provides; the alias is currently spelled in launcher/socket.lua, the other
+-- module that takes one as an argument.
+---@param love_table table the love table the surface is installed onto
+---@param ffi ffilib the real LuaJIT ffi module, reachable afterwards as api.raw
+---@param victim any the C victim object the dispatch marshals through
+---@param info table resolved image: sdk_base and off
+---@param backend? launcher.socket.dispatch defaults to native_call's gp_invoke
+---@return love.ffi api the surface, also installed as love_table.ffi
 function M.install(love_table, ffi, victim, info, backend)
     assert(love_table and ffi and victim and info and info.sdk_base)
     backend = backend or ffi_call.gp_invoke
+    -- The surface indexes through to the real ffi module, so ordinary
+    -- cdefs, casts and reads work on it as well as the calls below. The
+    -- cast is needed because setmetatable's result is modelled as the
+    -- union of the table and the metatable's __index.
     local api = setmetatable({ raw = ffi }, { __index = ffi })
+    ---@cast api love.ffi
 
     -- All-GP convenience: every argument is passed as a pointer-sized
     -- word and the raw 64-bit result comes back. It runs on the same
     -- full-ABI chain as declare(); it is a shorthand for callers that do
     -- not want to spell out a signature, not a separate older bridge.
+    ---@param target number absolute address of the callee
+    ---@param ... any up to eight integer/pointer arguments
+    ---@return table? result { raw, int32, int64 }
+    ---@return string? reason
     function api.invoke(target, ...)
         return backend(ffi, victim, info, target, {...})
     end
@@ -53,20 +71,39 @@ function M.install(love_table, ffi, victim, info, backend)
     -- Full-ABI surface. The one-time register snapshot it needs is taken
     -- lazily on the first call, so installing this costs nothing at boot and
     -- an unsupported image still fails in preflight rather than mid-chain.
+    ---@param ret string return ctype, or "void"
+    ---@param args string[] argument ctypes, in order
+    ---@param address number absolute address of the callee
+    ---@return function fn a plain Lua function calling through the chain
+    ---@return table plan the compiled signature
     function api.declare(ret, args, address)
         return ffi_call.declare(ffi, victim, info, ret, args, address)
     end
 
+    ---@param fn function a callable declare() returned
+    ---@return string? description nil when fn was not declared here
+    ---@return table? detail addr, plan, ret and args
     function api.describe(fn) return ffi_call.describe(fn) end
 
+    ---@param ctype string the cdecl to attach the metatable to
+    ---@param mt table metamethods; tailcalling shapes are refused
+    ---@return any ctype the metatype constructor
     function api.metatype(ctype, mt)
         return ffi_call.metatype(ffi, ctype, mt)
     end
 
+    ---@param a any 64-bit cdata
+    ---@param b any 64-bit cdata
+    ---@return boolean equal
     function api.u64_eq(a, b) return ffi_call.u64_eq(ffi, a, b) end
+
+    ---@param v any 64-bit cdata
+    ---@return boolean zero
     function api.u64_is_zero(v) return ffi_call.u64_is_zero(ffi, v) end
 
     -- Preflight without calling anything, for the status screen and tests.
+    ---@return boolean? ok nil when the image is not the one this chain needs
+    ---@return string? reason
     function api.native_ready() return ffi_call.preflight(ffi, info) end
 
     api.ffi_call = ffi_call
