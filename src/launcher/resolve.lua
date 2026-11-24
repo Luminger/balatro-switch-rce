@@ -147,6 +147,9 @@ function M.resolve(ffi)
     log.log(("[IMG] %s (%s) | main %s | sdk %s | MOD0 confirmed"):format(
         b.id, tostring(version or "unknown metadata"), hex(main_base), hex(sdk_base)))
     return { profile = b.id, game = b.game, version = version,
+             -- The save identity directory this title sets. A save opened
+             -- from the outside is rooted above it (launcher.savedata).
+             identity = b.identity,
              main_base = main_base, sdk_base = sdk_base,
              off = b.sdk, expect = b.expect,
              -- Carried so every byte gate downstream uses THIS image's

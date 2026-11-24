@@ -25,7 +25,7 @@ return function(T, H)
         return chunk()
     end
 
-    local files = {"manifest"}
+    local files = {"manifest", "savedata"}
     for _, name in ipairs(files) do
         local path = "payloads/" .. name .. ".lua"
         local spec, err = load_payload(path)
@@ -86,5 +86,31 @@ return function(T, H)
     local columns = payload.invoke(spec, {"lines"})
     check("manifest can format as console columns",
           type(columns) == "string" and columns ~= report)
+
+    -- ------------------------------------------------------------- savedata
+    H.files["conf.lua"] = "-- conf"
+    H.files["main.lua"] = "-- main"
+    H.files["settings.jkr"] = "game"
+    serving({profile = "balatro-1.0.1f", game = "balatro",
+             identity = ".lovegame", sdk_base = 0x1000, off = {}})
+    local sd = load_payload("payloads/savedata.lua")
+    local verdict = payload.invoke(sd, {})
+    check("savedata names the title and flags the save",
+          type(verdict) == "string"
+          and verdict:find("balatro-1.0.1f", 1, true) ~= nil
+          and verdict:find(".lovegame", 1, true) ~= nil
+          and verdict:find("exploit=true game_save=true", 1, true) ~= nil)
+    local listed = payload.invoke(sd, {"files"})
+    check("savedata can list every entry it found",
+          listed:find("conf.lua", 1, true) ~= nil
+          and #listed > #verdict)
+    -- An unrecognised image still serves RPC, and the save is still
+    -- readable: the payload must say which half is missing, not fail.
+    serving(nil)
+    local unknown = payload.invoke(sd, {})
+    check("savedata still reports on an unrecognised image",
+          type(unknown) == "string"
+          and unknown:find("not recognised", 1, true) ~= nil
+          and unknown:find("exploit=", 1, true) ~= nil)
     rawset(_G, "__LAUNCHER", nil)
 end

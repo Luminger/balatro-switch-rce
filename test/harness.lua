@@ -22,6 +22,7 @@ end
 function H.install()
     H.files, H.channels, H.threads = {}, {}, {}
     H.identity = ".lovegame"
+    H.romfs = {}
 
     H.drawn, H.printed, H.rects = 0, {}, {}
     H.canvas_blits, H.deny_canvas, H.active_canvas = 0, false, nil
@@ -62,6 +63,13 @@ function H.install()
                 return out
             end,
             getSaveDirectory = function() return "save:/.lovegame" end,
+            -- The real love.filesystem merges savedata with the romfs game
+            -- source, and getRealDirectory is the only thing that tells
+            -- them apart. H.romfs[path] marks an entry as the game's.
+            getRealDirectory = function(p)
+                if H.romfs and H.romfs[p] then return "romfs:/" end
+                return "save:/.lovegame"
+            end,
             -- Set by the title, not by us: the launcher uses it as
             -- independent evidence of which game it booted inside.
             getIdentity = function() return H.identity end,
