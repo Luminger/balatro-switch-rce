@@ -37,6 +37,38 @@ return function(T,H)
     check("a profile without a signature refuses the resolve",
           ok2 and res2==nil and tostring(why2):find("declares no present_head",1,true)~=nil)
 
+    -- One payload serves every title, so the save identity is the only
+    -- independent evidence that the code signature picked the right game.
+    do
+        local registry=require("launcher.offsets")
+        local balatro=registry.by_id("balatro-1.0.1f")
+        check("profiles declare the identity their title sets",
+              balatro.identity==".lovegame")
+
+        H.identity=".lovegame"
+        check("the matching identity raises no conflict",
+              resolve.identity_conflict(balatro)==nil)
+
+        -- A different KNOWN game's identity means the signature collided,
+        -- and those offsets must not be used.
+        local saved=registry.profiles
+        registry.profiles={balatro,{id="other-v1",game="other",
+                                    identity=".other",present=0x1000,
+                                    expect={present_head="ab"}}}
+        H.identity=".other"
+        local conflict=resolve.identity_conflict(balatro)
+        check("another game's identity refuses the profile",
+              conflict~=nil and tostring(conflict):find("belongs to other",1,true)~=nil)
+
+        -- An unknown identity is not evidence of a mismatch: refusing on it
+        -- would strand a title the signature and MOD0 gates vouched for.
+        H.identity=".something-new"
+        check("an unrecognised identity is accepted, not refused",
+              resolve.identity_conflict(balatro)==nil)
+        registry.profiles=saved
+        H.identity=".lovegame"
+    end
+
     local jank_ffi=require("launcher.jank_ffi")
     local ctrl=jank_ffi.ctrl(ffi,0x200)
     check("VM control block is aligned and retained",ctrl.addr%16==0 and ctrl.buf~=nil)

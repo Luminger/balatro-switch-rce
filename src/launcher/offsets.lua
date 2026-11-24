@@ -78,6 +78,9 @@ M.profiles = {
     {
         id = "balatro-1.0.1o",
         game = "balatro",
+        -- The save identity the title itself sets; see games.py, which build.py
+        -- cross-checks against this so the two cannot drift apart.
+        identity = ".lovegame",
         display = "Balatro 1.0.1o",
         versions = { "1.0.1o-FULL" },
 
@@ -151,6 +154,9 @@ M.profiles = {
     {
         id = "balatro-1.0.1f",
         game = "balatro",
+        -- The save identity the title itself sets; see games.py, which build.py
+        -- cross-checks against this so the two cannot drift apart.
+        identity = ".lovegame",
         display = "Balatro 1.0.1f",
         -- 0.9.2i-FULL reports a different version string and loads this image.
         versions = { "1.0.1f-FULL", "0.9.2i-FULL" },

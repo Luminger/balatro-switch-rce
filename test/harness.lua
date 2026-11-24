@@ -21,6 +21,8 @@ end
 
 function H.install()
     H.files, H.channels, H.threads = {}, {}, {}
+    H.identity = ".lovegame"
+
     H.drawn, H.printed, H.rects = 0, {}, {}
     H.canvas_blits, H.deny_canvas, H.active_canvas = 0, false, nil
     _G.love = {
@@ -60,6 +62,9 @@ function H.install()
                 return out
             end,
             getSaveDirectory = function() return "save:/.lovegame" end,
+            -- Set by the title, not by us: the launcher uses it as
+            -- independent evidence of which game it booted inside.
+            getIdentity = function() return H.identity end,
         },
         graphics = {
             -- Mirrors the hardware signatures: newFont(size) and
