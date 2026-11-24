@@ -2,8 +2,8 @@ return function(T,H)
     local check=T.check
     H.files["conf.lua"]="return 1"
     H.files["main.lua"]="return 2"
-    H.files["bl/a.lua"]="return 3"
-    local log=require("bl.log")
+    H.files["launcher/a.lua"]="return 3"
+    local log=require("launcher.log")
     log.banner("1.0.1f-FULL")
     check("branded identity and credit in file log",H.log():find("%[BOOT%]")
           and H.log():find("github.com/luminger",1,true))
@@ -31,7 +31,7 @@ return function(T,H)
         end
         return true
     end)())
-    check("no boot count or uptime",not H.files["bl_boots.txt"]
+    check("no boot count or uptime",not H.files["launcher_boots.txt"]
           and not H.log():find("uptime") and not H.log():find("boot #"))
     check("manifest identifies installed Lua",#log.manifest==3 and log.build_id:match("^%x%x%x%x%x%x%x%x$"))
     check("file log retains per-file hashes",H.log():find("%[HASH%]")~=nil)
@@ -40,11 +40,11 @@ return function(T,H)
         if dir=="workers" then error("directory does not exist") end
         return getDirectoryItems(dir)
     end
-    local id,n=require("bl.stamp").compute()
+    local id,n=require("launcher.fingerprint").compute()
     check("missing old worker directory does not break fingerprint",id==log.build_id and n==3)
     love.filesystem.getDirectoryItems=getDirectoryItems
     log.phase("network:socket")
-    check("phase breadcrumb persists",H.files["bl_phase.txt"]=="network:socket")
+    check("phase breadcrumb persists",H.files["launcher_phase.txt"]=="network:socket")
     check("contained Lua errors are logged",log.try("synthetic",function()error("boom")end)==nil
           and H.log():find("%[ERROR%] synthetic")~=nil)
 
@@ -58,7 +58,7 @@ return function(T,H)
     end)())
     log.lines={}
     for i=1,180 do log.lines[i]=("event %03d"):format(i) end
-    local console=require("bl.console")
+    local console=require("launcher.console")
     console.clock=function() return "2026-11-08 12:34:56 UTC" end
     console.draw("RPC 192.168.131.151:9026    FTP 192.168.131.151:5000")
     local brand,credit,recent,evicted=false,false,false,true
@@ -168,7 +168,7 @@ return function(T,H)
     -- Long RPC/FTP events must FOLD inside the viewport. Nothing may be
     -- drawn past the right margin, and the newest event must stay visible.
     local margin=math.max(12,math.floor(1920*0.012))
-    local long="[RPC] call #7 192.168.128.6:52464 207B local l=require(\"bl.log\");"..
+    local long="[RPC] call #7 192.168.128.6:52464 207B local l=require(\"launcher.log\");"..
                "local out={};for i=math.max(1,#l.lines-14),#l.lines do out[#out+1]=l.lines[i] end"
     log.lines={}
     for i=1,6 do log.lines[i]=("event %03d"):format(i) end
@@ -190,7 +190,7 @@ return function(T,H)
     -- Wrapping must break AFTER the tag, never inside the timestamp/tag
     -- prefix, so continuation rows start under the message text.
     local stamped="21:48:07.312  [RPC] call #7 192.168.128.6:52464 207B "..
-                  "local l=require(\"bl.log\");local out={};return out"
+                  "local l=require(\"launcher.log\");local out={};return out"
     local tag_indent=console.indent_for(stamped,80)
     check("indent clears the timestamp and the tag",
           tag_indent==#"21:48:07.312  [RPC] "
@@ -216,7 +216,7 @@ return function(T,H)
     -- The real app clock carries the date and the process timezone
     check("app clock shows date, time and timezone",
           (function()
-              local app=require("bl.app")
+              local app=require("launcher.app")
               local c=app.clock()
               -- %Z is the process-local zone (UTC on console, the host's
               -- zone in tests); only require that SOMETHING is reported
@@ -252,7 +252,7 @@ return function(T,H)
         -- (including the clear in the shadowed main.lua) and report it,
         -- so the custom run loop also skips present()
         local real_calls,frame_drawn=0,0
-        local hooks=require("bl.hooks")
+        local hooks=require("launcher.hooks")
         hooks.install({
             status=function() return status end,
             frame_drawn=function() frame_drawn=frame_drawn+1 end,

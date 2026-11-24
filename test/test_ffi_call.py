@@ -1,9 +1,9 @@
-"""Offline construction gate for the full-ABI native-call bridge (bl.ffi_call).
+"""Offline construction gate for the full-ABI native-call bridge (launcher.native_call).
 
 What this proves, and what it does not:
 
-  * the gadget bytes bl/ffi_call.lua preflights exist at the offsets
-    bl/offsets.lua names, in BOTH exact SDK images (1.0.1f and 1.0.1o), and
+  * the gadget bytes launcher/native_call.lua preflights exist at the offsets
+    launcher/offsets.lua names, in BOTH exact SDK images (1.0.1f and 1.0.1o), and
     the two builds carry byte-identical gadgets;
   * main's lj_vm_ffi_call stub really is zero padding, so this bridge is
     answering a real gap and not duplicating a working path;
@@ -33,16 +33,16 @@ HERE = pathlib.Path(__file__).resolve().parents[1]
 
 # Flat images of the title's own NSOs (file offset == virtual address). They
 # are not redistributable, so these tests skip unless you point at your own
-# dumps:  BL_FLAT_DIR=/path/to/dumps python3 -m unittest ...
+# dumps:  LAUNCHER_FLAT_DIR=/path/to/dumps python3 -m unittest ...
 # Expected names, 1.0.1f:  main.flat.bin  sdk.flat.bin
-FLAT_DIR = pathlib.Path(os.environ.get("BL_FLAT_DIR", HERE / "dumps"))
+FLAT_DIR = pathlib.Path(os.environ.get("LAUNCHER_FLAT_DIR", HERE / "dumps"))
 SDK_F = FLAT_DIR / "sdk.flat.bin"
 MAIN_F = FLAT_DIR / "main.flat.bin"
 
 SDK_F_SHA = "fb425c806154ad79d244a9b6022e5c10263706a128a1876feaa1c63998e6f2e4"
 MAIN_F_SHA = "8e3a5e6c1a37f7eee4f3ee9a85dbe4f5144689754c0707a0e592765716cb9674"
 
-# Offsets per build, as bl/offsets.lua declares them.
+# Offsets per build, as launcher/offsets.lua declares them.
 GADGETS = {
     "1.0.1f-FULL": {"ctx_restore": 0x56EE64, "ctx_save": 0x56EEF0,
                     "fp_capture": 0x56AED8, "fiber_capture": 0x32D3C,
@@ -85,8 +85,8 @@ CTX_D = lambda n: 0x110 + 8 * n  # noqa: E731
 DRIVER = r'''
 package.path = "src/?.lua;" .. package.path
 local ffi = require("ffi")
-local fc = require("bl.ffi_call")
-local off = require("bl.offsets")["1.0.1f-FULL"].sdk
+local fc = require("launcher.native_call")
+local off = require("launcher.offsets")["1.0.1f-FULL"].sdk
 
 -- A fake SDK image big enough to hold the gadget offsets we reference, with
 -- the capture gadget's first word set so the x22/x21 variant is detected.
@@ -216,8 +216,8 @@ class ExactImageTests(unittest.TestCase):
         self.assertEqual(VM_FFI_CALL_SITE + imm * 4, VM_FFI_CALL_STUB)
 
     def test_gadget_bytes_in_both_builds_and_offsets_table(self):
-        offsets_lua = (HERE / "src/bl/offsets.lua").read_text()
-        lua = (HERE / "src/bl/ffi_call.lua").read_text()
+        offsets_lua = (HERE / "src/launcher/offsets.lua").read_text()
+        lua = (HERE / "src/launcher/native_call.lua").read_text()
         for build, table in GADGETS.items():
             for name, off in table.items():
                 if name in VARIANTS:          # checked one-of, below
@@ -243,15 +243,15 @@ class ExactImageTests(unittest.TestCase):
             got = self.sdk[off:off + len(bytes.fromhex(options[0]))].hex()
             self.assertIn(got, options, f"{name} matches no known variant")
         # exactly one native-call implementation: every module that performs a
-        # native call must route through bl/ffi_call.lua, and nothing may
+        # native call must route through launcher/native_call.lua, and nothing may
         # carry its own copy of the chain's gadget signatures.
-        modules = sorted((HERE / "src/bl").glob("*.lua"))
+        modules = sorted((HERE / "src/launcher").glob("*.lua"))
         owners = [m.name for m in modules
                   if SIGNATURES["fiber_switch"] in m.read_text()]
-        self.assertEqual(owners, ["ffi_call.lua"], "chain bytes must live in one module")
-        for consumer in ("call.lua", "socket.lua", "app.lua"):
-            text = (HERE / "src/bl" / consumer).read_text()
-            self.assertNotIn("jffi", text, f"{consumer} must not drive the VM directly")
+        self.assertEqual(owners, ["native_call.lua"], "chain bytes must live in one module")
+        for consumer in ("native.lua", "socket.lua", "app.lua"):
+            text = (HERE / "src/launcher" / consumer).read_text()
+            self.assertNotIn("jank_ffi", text, f"{consumer} must not drive the VM directly")
         # both capture variants share frame 0x30, which the pop-window layout
         # in construct() depends on
         cap = _hexbytes(self.sdk, GADGETS["1.0.1f-FULL"]["fiber_capture"], 0x18)
@@ -552,7 +552,7 @@ class MarshallingOracleTests(unittest.TestCase):
         # first tostring(), and a Lua __call on the first invocation; both were
         # isolated on hardware. So assert both the surface and the absence of
         # the fatal construct.
-        module = (HERE / "src/bl/ffi_call.lua").read_text()
+        module = (HERE / "src/launcher/native_call.lua").read_text()
         code = "\n".join(l for l in module.splitlines()
                          if not l.lstrip().startswith("--"))
         # The callable surface must install no metamethods. One ffi.metatype
@@ -566,8 +566,8 @@ class MarshallingOracleTests(unittest.TestCase):
         driver = r'''
 package.path = "src/?.lua;" .. package.path
 local ffi = require("ffi")
-local fc = require("bl.ffi_call")
-local off = require("bl.offsets")["1.0.1f-FULL"].sdk
+local fc = require("launcher.native_call")
+local off = require("launcher.offsets")["1.0.1f-FULL"].sdk
 local buf = ffi.new("uint8_t[?]", 0x600000)
 local info = { sdk_base = tonumber(ffi.cast("uintptr_t", buf)), off = off }
 local fn, plan = fc.declare(ffi, nil, info, "double", {"double","double"}, 0x1234)

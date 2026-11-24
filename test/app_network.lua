@@ -1,19 +1,19 @@
 return function(T,H)
     local check=T.check
-    local info={sdk_base=0x10000000,off=require("bl.offsets")["1.0.1f-FULL"].sdk}
+    local info={sdk_base=0x10000000,off=require("launcher.offsets")["1.0.1f-FULL"].sdk}
     local function resolved()
-        package.loaded["bl.resolve"]={version=function()return "1.0.1f-FULL" end,
+        package.loaded["launcher.resolve"]={version=function()return "1.0.1f-FULL" end,
             resolve=function()return info end}
     end
     local function frames(n)
         for _=1,n do pcall(love.update,1/60);pcall(love.draw) end
     end
     H.files["conf.lua"],H.files["main.lua"]="return 1","return 2"
-    H.files["bl/app.lua"]="return 3"
+    H.files["launcher/app.lua"]="return 3"
     resolved()
     local starts,listeners,closes,unhealthy=0,0,0,false
     local current_ip="192.168.131.151"
-    package.loaded["bl.socket"]={new=function()
+    package.loaded["launcher.socket"]={new=function()
         starts=starts+1
         return {ip=current_ip,initialize=function(self)return self:refresh_ip() end,
             refresh_ip=function(self)
@@ -30,7 +30,7 @@ return function(T,H)
                 close=function()return 0 end,
             }end}
     end}
-    local app=require("bl.app").boot()
+    local app=require("launcher.app").boot()
     function love.update()end
     function love.draw()end
     pcall(love.update,1/60);pcall(love.draw)
@@ -49,7 +49,7 @@ return function(T,H)
     pcall(love.update,1/60);pcall(love.draw)
     check("second frame draws build hashes before socket initialization",
           app.state=="identifying" and starts==0
-          and #require("bl.log").manifest==3)
+          and #require("launcher.log").manifest==3)
     H.printed={}
     pcall(love.update,1/60);pcall(love.draw)
     check("third frame starts all three listeners",app.state=="serving"
@@ -72,7 +72,7 @@ return function(T,H)
           and not H.log():lower():find("full control",1,true))
     frames(2)
     check("listeners are not reopened every frame",listeners==3)
-    local again=require("bl.app").boot()
+    local again=require("launcher.app").boot()
     check("conf/main re-entry is silent",again==app and app.loads==nil)
 
     local now=1.5
@@ -129,11 +129,11 @@ return function(T,H)
           and listeners==18 and app.net.ip=="192.168.131.153" and starts==1)
 
     -- There is exactly one native-call implementation now, so app.lua picks
-    -- no dispatch and has no fallback: bl/socket.lua defaults to
-    -- bl.ffi_call.gp_invoke itself. Pin that app.lua stays out of it.
+    -- no dispatch and has no fallback: launcher/socket.lua defaults to
+    -- launcher.native_call.gp_invoke itself. Pin that app.lua stays out of it.
     H.install();H.reset_modules();resolved()
     local passed={}
-    package.loaded["bl.socket"]={new=function(_,_,_,dispatch)
+    package.loaded["launcher.socket"]={new=function(_,_,_,dispatch)
         passed[#passed+1]=dispatch or false
         return {ip="10.0.0.1",initialize=function()return true end,
             listener=function(_,port)return port end,
@@ -144,17 +144,17 @@ return function(T,H)
                 send=function()return nil,"would_block" end,
                 close=function()return 0 end}end}
     end}
-    local wired=require("bl.app").boot()
+    local wired=require("launcher.app").boot()
     function love.update()end
     function love.draw()end
     frames(5)
-    check("app.lua leaves the dispatch to bl/socket.lua",
+    check("app.lua leaves the dispatch to launcher/socket.lua",
           wired.state=="serving" and #passed==1 and passed[1]==false)
 
     H.install();H.reset_modules();resolved()
-    package.loaded["bl.socket"]={new=function()return {
+    package.loaded["launcher.socket"]={new=function()return {
         initialize=function()return nil,"synthetic socket error" end}end}
-    local failed=require("bl.app").boot()
+    local failed=require("launcher.app").boot()
     function love.update()end
     function love.draw()end
     frames(3)
@@ -164,7 +164,7 @@ return function(T,H)
     H.install();H.reset_modules();resolved()
     local time,attempts,objects=1.5,0,0
     love.timer.getTime=function()return time end
-    package.loaded["bl.socket"]={new=function()
+    package.loaded["launcher.socket"]={new=function()
         objects=objects+1
         return {ip="192.168.131.151",
             initialize=function()
@@ -181,7 +181,7 @@ return function(T,H)
                 close=function()return 0 end,
             }end}
     end}
-    local waiting=require("bl.app").boot()
+    local waiting=require("launcher.app").boot()
     function love.update()end
     function love.draw()end
     frames(3)

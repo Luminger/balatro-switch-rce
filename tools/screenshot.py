@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render docs/screenshot.png: the launcher's status screen after boot.
 
-Drives the REAL console UI (src/bl/console.lua via src/bl/app.lua) with
+Drives the REAL console UI (src/launcher/console.lua via src/launcher/app.lua) with
 stubbed love/resolve/sockets -- see tools/screenshot.lua -- captures its
 draw calls, and rasterizes them with the bundled JetBrains Mono subset
 at the same metrics LÖVE would use at 1280x720. The on-screen build id
@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
-FONT = ROOT / "src" / "bl" / "assets" / "mono.ttf"
+FONT = ROOT / "src" / "launcher" / "assets" / "mono.ttf"
 DRIVER = HERE / "screenshot.lua"
 
 W, H = 1280, 720            # Switch handheld output the console targets
@@ -31,7 +31,7 @@ SCALE = 2                   # render supersampled for a crisp README image
 def main() -> int:
     out = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "docs" / "screenshot.png"
 
-    # The console picks its font size from the window height (bl/console.lua):
+    # The console picks its font size from the window height (launcher/console.lua):
     # max(14, min(48, floor(h / 47))) -> 15 at 720p.
     size = max(14, min(48, H // 47))
     probe = ImageFont.truetype(FONT, size)

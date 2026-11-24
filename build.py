@@ -7,9 +7,9 @@ its save identity, Nintendo application id and which source files ship.
 
 For Balatro the install flow is:
 
-    .lovegame/conf.lua          shadows the cart's conf.lua -> requires bl.app
+    .lovegame/conf.lua          shadows the cart's conf.lua -> requires launcher.app
     .lovegame/main.lua          shadows the cart's main.lua -> Balatro skipped
-    .lovegame/bl/*.lua          guarded native-call layer (no automatic SDK calls)
+    .lovegame/launcher/*.lua          guarded native-call layer (no automatic SDK calls)
 
 That works because love.filesystem resolves savedata ahead of the romfs game
 source, which was proven on hardware:
@@ -88,7 +88,7 @@ def fnv1a(h: int, data: bytes) -> int:
 
 
 def fingerprint(files: dict[str, Path]) -> tuple[str, int, int, list[tuple[str, str, int]]]:
-    """The same FNV-1a over "path\\0contents" that src/bl/stamp.lua computes.
+    """The same FNV-1a over "path\\0contents" that src/launcher/fingerprint.lua computes.
 
     Implicit by construction: derived from the bytes themselves, so nothing
     needs bumping, nothing depends on git, and the value printed here is the
@@ -96,7 +96,7 @@ def fingerprint(files: dict[str, Path]) -> tuple[str, int, int, list[tuple[str, 
     """
     h, total, manifest = FNV_OFFSET, 0, []
     for rel in sorted(files):
-        # Must mirror TRACKED in src/bl/stamp.lua exactly, or the runtime
+        # Must mirror TRACKED in src/launcher/fingerprint.lua exactly, or the runtime
         # fingerprint and this one silently disagree.
         if not rel.endswith((".lua", ".ttf")):
             continue
@@ -108,7 +108,7 @@ def fingerprint(files: dict[str, Path]) -> tuple[str, int, int, list[tuple[str, 
 
 
 def crosscheck(game: game_registry.Game, files: dict[str, Path], expect: str) -> None:
-    """Run stamp.lua over the same files and require the same answer.
+    """Run fingerprint.lua over the same files and require the same answer.
 
     Two implementations of one hash drift silently, and the failure mode is a
     log that misidentifies its own build - so it is verified every build. The
@@ -147,7 +147,7 @@ love = {{ filesystem = {{
     getInfo = function(p) return known(p) and {{ size = 0 }} or nil end,
     read = slurp,
 }} }}
-local id = require("bl.stamp").compute()
+local id = require("launcher.fingerprint").compute()
 io.write(id)
 """
     proc = subprocess.run([lj, "-e", driver], capture_output=True, text=True, cwd=HERE)
@@ -155,7 +155,7 @@ io.write(id)
     if proc.returncode != 0 or got != expect:
         raise SystemExit(
             f"fingerprint mismatch: python={expect} lua={got!r}\n{proc.stderr.strip()}")
-    print(f"  fingerprint cross-checked against stamp.lua: {expect}")
+    print(f"  fingerprint cross-checked against fingerprint.lua: {expect}")
 
 
 def collect(game: game_registry.Game) -> dict[str, Path]:

@@ -173,17 +173,17 @@ end
 
 -- The module cache must be cleared between tests or state leaks across them.
 function H.reset_modules()
-    for _, name in ipairs({ "bl.app", "bl.log", "bl.console", "bl.hooks",
-                            "bl.call", "bl.ffi_call", "bl.jffi", "bl.stamp",
-                            "bl.rpc", "bl.ftp", "bl.ftp_server",
-                            "bl.socket", "bl.offsets", "bl.resolve", "bl.awake" }) do
+    for _, name in ipairs({ "launcher.app", "launcher.log", "launcher.console", "launcher.hooks",
+                            "launcher.native", "launcher.native_call", "launcher.jank_ffi", "launcher.fingerprint",
+                            "launcher.rpc", "launcher.ftp", "launcher.ftp_server",
+                            "launcher.socket", "launcher.offsets", "launcher.resolve", "launcher.awake" }) do
         package.loaded[name] = nil
     end
-    _G.__BL = nil
+    _G.__LAUNCHER = nil
 end
 
 function H.log()
-    return H.files["bl_log.txt"] or ""
+    return H.files["launcher_log.txt"] or ""
 end
 
 return H

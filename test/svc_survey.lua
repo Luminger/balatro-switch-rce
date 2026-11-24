@@ -8,8 +8,8 @@ return function(T)
     check("unknown SVC refused before any native call",
           survey.run("not_allowlisted"):find("REFUSED", 1, true) ~= nil)
 
-    local old_bl, old_love = rawget(_G, "__BL"), rawget(_G, "love")
-    rawset(_G, "__BL", {info = {version = "not-1.0.1o", sdk_base = 1}})
+    local old_bl, old_love = rawget(_G, "__LAUNCHER"), rawget(_G, "love")
+    rawset(_G, "__LAUNCHER", {info = {version = "not-1.0.1o", sdk_base = 1}})
     rawset(_G, "love", {ffi = {raw = ffi, declare = function() error("not called") end}})
     check("unknown title image refused before reading code memory",
           survey.run("cpu"):find("REFUSED", 1, true) ~= nil)
@@ -20,7 +20,7 @@ return function(T)
     for i = 1, #sig, 2 do
         image[0x168ba4 + (i - 1) / 2] = tonumber(sig:sub(i, i + 1), 16)
     end
-    rawset(_G, "__BL", {info = {version = "1.0.1o-FULL", sdk_base = base}})
+    rawset(_G, "__LAUNCHER", {info = {version = "1.0.1o-FULL", sdk_base = base}})
     local calls = 0
     love.ffi.declare = function(ret, args, target)
         calls = calls + 1
@@ -33,6 +33,6 @@ return function(T)
     image[0x168ba4] = 0
     check("altered stub bytes refuse call without invoking it",
           survey.run("cpu"):find("REFUSED", 1, true) ~= nil and calls == 1)
-    rawset(_G, "__BL", old_bl)
+    rawset(_G, "__LAUNCHER", old_bl)
     rawset(_G, "love", old_love)
 end

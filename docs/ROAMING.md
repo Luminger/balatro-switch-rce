@@ -2,7 +2,7 @@
 
 ## Why it previously stayed unreachable
 
-`bl/app.lua` only re-bound the three listeners on LÖVE focus/visibility
+`launcher/app.lua` only re-bound the three listeners on LÖVE focus/visibility
 changes, an update-clock gap of >8 seconds, or three consecutive listener
 `accept` errors. A normal Wi-Fi AP roam can produce **none** of those:
 frames keep running, focus stays true, the listener's nonblocking `poll`
@@ -11,9 +11,9 @@ DHCP address therefore left the screen advertising the **old** IP and the
 FTP PASV handler handing clients the old address.
 
 Two other independent liveness bugs made a same-address roam sticky:
-`bl/rpc.lua` has exactly one client, and a half-open old TCP connection could
+`launcher/rpc.lua` has exactly one client, and a half-open old TCP connection could
 remain in `reading` / `would_block` forever, rejecting every subsequent RPC
-client. `bl/ftp_server.lua` allowed up to four idle control sessions without
+client. `launcher/ftp_server.lua` allowed up to four idle control sessions without
 a timeout and, on reconnect, the launcher closed only *one* of the four;
 the rest retained old sockets. PASV's 15-second timer only covered waiting
 for a data socket, not a connected socket that stopped moving data.
@@ -48,11 +48,11 @@ checks pass** (run via `nix shell nixpkgs#luajit --command luajit test/run.lua`)
 
 Changes were staged via FTP and read back on the console, fingerprint
 **`9b69693f`** (20 Lua files). The **running** process still uses cached
-`bl.app`, `bl.rpc` and `bl.ftp_server`; this was a historical deployment
+`launcher.app`, `launcher.rpc` and `launcher.ftp_server`; this was a historical deployment
 requiring an operator-managed fresh title process. **Do not invoke a host
 title relaunch**: that mechanism has been removed because it can kill the
 title without a healthy return. After the operator has safely hard-restarted
-and Balatro is healthy, capture the screen's IP and `bl_log.txt` while moving between
+and Balatro is healthy, capture the screen's IP and `launcher_log.txt` while moving between
 APs. Expect `[NET] rebinding after IP changed …` for a DHCP change, or an
 `idle timeout` disconnect followed by a fresh accept for an unchanged IP.
 After a manual relaunch, the console reported fingerprint `9b69693f`,

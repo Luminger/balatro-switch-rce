@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """JSON-RPC CLI for the launcher's RPC server (the JSONRPC/1 protocol).
 
-A thin wrapper over bl_rpc.BlRpcClient: the positional request is a Lua
+A thin wrapper over launcher_rpc.BlRpcClient: the positional request is a Lua
 chunk (or --file a chunk file) evaluated by the server's eval method.
 Everything else - framing, marshalling, the error taxonomy, and the
-never-resend rule - lives in bl_rpc.py.
+never-resend rule - lives in launcher_rpc.py.
 
 There is no authentication and no transport security: every connection
 gets arbitrary Lua execution inside the title.
@@ -23,7 +23,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from bl_rpc import (BlRpcClient, RpcError, RpcTransportError)
+from launcher_rpc import (BlRpcClient, RpcError, RpcTransportError)
 
 DEFAULT_PORT = 9026
 

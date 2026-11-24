@@ -7,7 +7,7 @@ process with no Lua-visible error. If you write Lua against this title, these
 are operational rules, not trivia.
 
 All addresses are from the exact 1.0.1f `main` NSO; the 1.0.1o offsets are in
-`src/bl/offsets.lua`. Every behaviour below was measured on hardware.
+`src/launcher/offsets.lua`. Every behaviour below was measured on hardware.
 
 | # | defect | symptom | rule |
 | --- | --- | --- | --- |
@@ -92,7 +92,7 @@ at `+0x56ef4` and the next function at `+0x56f00`. Its single caller is
 Note what this means: that function has `lj_ccall_func` and `ccall_set_args`
 **inlined and fully working** — the build marshals every argument class
 correctly into a `CCallState` and then calls into padding. Only the dispatch
-is missing, which is what `src/bl/ffi_call.lua` rebuilds.
+is missing, which is what `src/launcher/native_call.lua` rebuilds.
 
 `ffi.load` and FFI callbacks are separately stubbed (*"no support for loading
 dynamic libraries for this OS"*, *"no support for callbacks on this OS"*), and

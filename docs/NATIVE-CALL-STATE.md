@@ -54,7 +54,7 @@ Combined with SDK `+0x56ee64` it could load x0–x7, call a chosen native
 function, capture its x0 at restore-context+0x58, reload context and let the
 launderer return zero. But the captured context's SP came from a *previous*
 launder invocation. Nothing proves that address equals the **current** frame;
-`jffi.call_ptr` currently creates a fresh coroutine per call. Review verdict:
+`jank_ffi.call_ptr` currently creates a fresh coroutine per call. Review verdict:
 **FAIL, do not deploy**. A separate exhaustive bounded candidate review found
 no whole function that alone loads 3+ arbitrary args, captures x0 and returns
 zero; `main+0x11a8a0` comes closest but needs uncontrolled incoming x1/x2,
@@ -73,7 +73,7 @@ and stores full x0 at `[x19+0x10]`; a second GP pop supplies the two slot
 pointers in reverse order and returns into the fiber switch, restoring the
 original stack from **this same native invocation**. Its saved LR returns to
 the launderer at `+0x7643c`, which forces BC_FUNCC's result count to zero.
-`bl/fiber_call.lua` constructs these frames and preflights the **entire**
+`launcher/fiber_call.lua` constructs these frames and preflights the **entire**
 consumed instruction ranges. `test/test_fiber_chain.py` checks the exact SDK
 SHA-256, full gadget bytes, and replays Lua's constructed frame through both
 switch saves, including the second switch's destructive overwrite of consumed
@@ -102,7 +102,7 @@ in `ctrl+0x38` to its fake-context slot. The old `call1`/`call2` experiment
 wrappers were deleted once the full GP/x0 bridge was hardware-confirmed.
 
 RPC and FTP modules include bounded main-thread protocol engines and
-`bl/socket.lua` typed SDK transport through `fiber_call.invoke`. The initial
+`launcher/socket.lua` typed SDK transport through `fiber_call.invoke`. The initial
 `--serve` marker was only a deployment switch; current source starts network
 by default after the first visible frame. The production suite was rewritten
 after deleting experiment code; it retains independent Lua and Python tests
@@ -176,7 +176,7 @@ Switch 2 execution, PAC/BTI behavior and SDK symbol interposition are not
 hardware-tested. A separate native Switch 2 Balatro build needs its own
 recovered profile; do not claim as-is support for that binary.
 
-## Full-ABI bridge `bl/ffi_call.lua` (2026-11-06) — offline-gated, not yet on hardware
+## Full-ABI bridge `launcher/native_call.lua` (2026-11-06) — offline-gated, not yet on hardware
 
 **The missing stub is now proven by direct read, superseding the earlier
 pattern inference.** In the exact 1.0.1f main NSO (`ea4822c0693642be…`),
@@ -201,7 +201,7 @@ callback mcode page is never reserved). The NPDM allows no `CreateCodeMemory`
 `.text` is R-X, so neither patching that `bl` nor loading our own code is
 available. `ldr:ro` is in the 49-service SAC but needs a Nintendo-signed NRR.
 
-**What the new module does.** `bl/ffi_call.lua` reimplements the dispatch from
+**What the new module does.** `launcher/native_call.lua` reimplements the dispatch from
 SDK instructions and reaches it through the one supported hook: `main+0x46238`
 looks up the ctype metamethod and, when the callee is not a function-pointer
 cdata, **tailcalls the ctype's `__call`** (`+0x46240..+0x46278`). So a struct
@@ -243,7 +243,7 @@ declare time. Nothing in the SDK surface we drive (nn::socket, nn::nifm,
 nn::ssl) exceeds 8+8.
 
 **Evidence status: offline only.** `test/test_ffi_call.py` (9 tests) checks
-both exact SDK images for the gadget bytes at the offsets `bl/offsets.lua`
+both exact SDK images for the gadget bytes at the offsets `launcher/offsets.lua`
 names, decodes the restore gadget's loads instruction-by-instruction to prove
 x0..x7/d0..d7/SP/LR/x18 coverage rather than trusting a comment, verifies the
 `bl` at `+0x46994` really targets the zero padding, and replays the **actual**
@@ -261,7 +261,7 @@ be `fc.snapshot()` alone (it exercises only the already-proven ≤8-GP path into
 ### Hardware run of the full-ABI bridge (2026-11-06, 1.0.1o, REPL-only)
 
 Evidence: `work/balatro-payload/evidence/ffi-call-hw-20261106T132348Z/`
-(summary, full `bl_log.txt`, extracted breadcrumbs). Loaded with
+(summary, full `launcher_log.txt`, extracted breadcrumbs). Loaded with
 `tools/balatro/repl_load.py` into the running main state; **nothing was
 written to savedata** beyond the launcher's own log, so the console still
 runs exactly the installed build.
@@ -280,7 +280,7 @@ calls: no wrong results, no crash, title `state=serving`, `io_errors=0`, and
 the existing `love.ffi.invoke` GP bridge still worked afterwards.
 
 **Two defects of this LuaJIT build, found on hardware and now worked around
-in `bl/ffi_call.lua`:**
+in `launcher/native_call.lua`:**
 
 1. `0ULL` and friends are **not 64-bit literals**: they evaluate to a plain
    Lua number equal to the ordinal of that literal in the chunk
@@ -290,7 +290,7 @@ in `bl/ffi_call.lua`:**
    ffi.cast("uint64_t",5)` is false, while `<`, arithmetic and `tonumber`
    behave, and `a == a` still holds. This produced a false "context save
    returned nonzero". Comparisons now use `u64_eq`/`u64_is_zero` on 32-bit
-   halves. (`bl/fiber_call.lua` stores `0xdeadbeefULL` as a never-compared
+   halves. (`launcher/fiber_call.lua` stores `0xdeadbeefULL` as a never-compared
    sentinel, so it is unaffected — noted, not changed.)
 
 **Retraction of the planned callable surface.** The earlier claim that an
@@ -360,7 +360,7 @@ is `LJLIB_ASM` and its `FFH_TAILCALL` is handled by `->fff_fallback`'s own
 tailcalls when the metamethod is a function and resolves a table via
 `lj_meta_tget` in C.
 
-**Workaround shipped:** `bl/ffi_call.lua` gained `M.metatype(ffi, ctype, mt)`
+**Workaround shipped:** `launcher/native_call.lua` gained `M.metatype(ffi, ctype, mt)`
 plus `M.FATAL_METAMETHODS`, which refuses every shape that would reach
 `lj_meta_tailcall` (a Lua `__call`/`__tostring`/`__pairs`/`__len`/`__concat`,
 any arithmetic or comparison metamethod, and a function `__index`/

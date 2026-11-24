@@ -1,5 +1,5 @@
 -- Marshalling oracle: on a DESKTOP LuaJIT (where lj_vm_ffi_call exists) run
--- the same calls twice - once through real ffi, once through bl.ffi_call's
+-- the same calls twice - once through real ffi, once through launcher.native_call's
 -- marshaller feeding a hand-written AAPCS64 interpreter - and compare.
 --
 -- This cannot and does not test the gadget chain (desktop has no NX SDK). It
@@ -8,7 +8,7 @@
 -- there would otherwise only show up as a wrong value on console.
 package.path = "src/?.lua;" .. package.path
 local ffi = require("ffi")
-local fc = require("bl.ffi_call")
+local fc = require("launcher.native_call")
 
 ffi.cdef[[
 double pow(double, double);

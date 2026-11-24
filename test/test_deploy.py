@@ -25,9 +25,9 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(deploy.fingerprint_bytes(data),expected)
 
     def test_remote_path_listing_is_restricted(self):
-        with mock.patch.object(deploy,"remote_eval",return_value="bl/app.lua;conf.lua;main.lua"):
+        with mock.patch.object(deploy,"remote_eval",return_value="launcher/app.lua;conf.lua;main.lua"):
             self.assertEqual(deploy.remote_files("host"),
-                             ["bl/app.lua","conf.lua","main.lua"])
+                             ["conf.lua","launcher/app.lua","main.lua"])
         with mock.patch.object(deploy,"remote_eval",return_value="../main.lua"):
             with self.assertRaises(RuntimeError):
                 deploy.remote_files("host")
@@ -35,13 +35,13 @@ class DeployTests(unittest.TestCase):
     def test_cleanup_requires_each_removal_and_save_commit(self):
         with mock.patch.object(deploy,"remote_eval",return_value="true,false|true"):
             with self.assertRaises(RuntimeError):
-                deploy.remove_files("host",["bl/obsolete.lua","workers/old.lua"])
+                deploy.remove_files("host",["launcher/obsolete.lua","workers/old.lua"])
         with mock.patch.object(deploy,"remote_eval",return_value="true,true|false"):
             with self.assertRaises(RuntimeError):
-                deploy.remove_files("host",["bl/obsolete.lua","workers/old.lua"])
+                deploy.remove_files("host",["launcher/obsolete.lua","workers/old.lua"])
         with mock.patch.object(deploy,"remote_eval",return_value="true,true|true") as call:
-            deploy.remove_files("host",["bl/obsolete.lua","workers/old.lua"])
-            self.assertIn('love.filesystem.append("bl_log.txt"',call.call_args.args[1])
+            deploy.remove_files("host",["launcher/obsolete.lua","workers/old.lua"])
+            self.assertIn('love.filesystem.append("launcher_log.txt"',call.call_args.args[1])
 
 
 if __name__ == "__main__":

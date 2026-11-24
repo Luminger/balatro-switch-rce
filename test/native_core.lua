@@ -2,7 +2,7 @@ return function(T,H)
     local check=T.check
     local ffi=require("ffi")
     H.files["version.jkr"]="1.0.1f-FULL\n1.0.1f"
-    local resolve=require("bl.resolve")
+    local resolve=require("launcher.resolve")
     check("reads unshadowed title version",resolve.version()=="1.0.1f-FULL")
     local off=resolve.table_for("1.0.1f-FULL")
     check("exact binary profile and alias",off and
@@ -18,14 +18,14 @@ return function(T,H)
     check("unknown metadata still rejects foreign code before base reads",
           ok and result==nil and tostring(reason):find("unsupported present code image"))
 
-    local jffi=require("bl.jffi")
-    local ctrl=jffi.ctrl(ffi,0x200)
+    local jank_ffi=require("launcher.jank_ffi")
+    local ctrl=jank_ffi.ctrl(ffi,0x200)
     check("VM control block is aligned and retained",ctrl.addr%16==0 and ctrl.buf~=nil)
     check("known-good coroutine tail thunk matches original image",
-          jffi.L_SLOT==0x18 and jffi.VT_CALLEE==0x18
+          jank_ffi.L_SLOT==0x18 and jank_ffi.VT_CALLEE==0x18
           and off.sdk.thunk_ptr==0x8b1ac)
     local f=setmetatable({},{__tostring=function()return "function: 0x1234abcd" end})
-    check("C-function object address parsed",jffi.obj_addr(f)==0x1234abcd)
+    check("C-function object address parsed",jank_ffi.obj_addr(f)==0x1234abcd)
 
     -- REGRESSION: lua_State+0x18 is gclist, and propagatemark rewrites it for
     -- threads (th->gclist = grayagain). Restoring a snapshot taken before an
@@ -41,8 +41,8 @@ return function(T,H)
         local victim_addr=tonumber(ffi.cast("uintptr_t",victim_obj))
         local events,running={},true
         local real_collect=collectgarbage
-        local fake_L=slot_addr-jffi.L_SLOT
-        local saved_obj_addr=jffi.obj_addr
+        local fake_L=slot_addr-jank_ffi.L_SLOT
+        local saved_obj_addr=jank_ffi.obj_addr
         local observed_during_borrow=nil
         slot[0]=0xcafef00dULL
         collectgarbage=function(what)
@@ -50,7 +50,7 @@ return function(T,H)
             elseif what=="restart" then running=true events[#events+1]="restart"
             else return real_collect(what) end
         end
-        jffi.obj_addr=function(v)
+        jank_ffi.obj_addr=function(v)
             -- Mimics tostring()'s allocation: a GC step here must be
             -- impossible, i.e. the collector is already stopped.
             events[#events+1]=running and "ALLOC-WITH-GC-RUNNING" or "alloc"
@@ -62,9 +62,9 @@ return function(T,H)
             events[#events+1]=running and "BORROW-WITH-GC-RUNNING" or "borrow"
         end})
         local fake_ctrl={addr=0x4000}
-        local out,why=jffi.call_ptr(ffi,probe,0x99,fake_ctrl)
+        local out,why=jank_ffi.call_ptr(ffi,probe,0x99,fake_ctrl)
         collectgarbage=real_collect
-        jffi.obj_addr=saved_obj_addr
+        jank_ffi.obj_addr=saved_obj_addr
         check("gclist borrow completed through the thunk",out~=nil,why)
         check("collector is stopped before the first allocation",
               events[1]=="stop")
@@ -96,7 +96,7 @@ return function(T,H)
             local victim_addr=tonumber(ffi.cast("uintptr_t",victim_obj))
             local events,running={},initially_running
             local real_collect=collectgarbage
-            local saved_obj_addr=jffi.obj_addr
+            local saved_obj_addr=jank_ffi.obj_addr
             slot[0]=0xcafef00dULL
             collectgarbage=function(what)
                 if what=="stop" then running=false events[#events+1]="stop"
@@ -104,9 +104,9 @@ return function(T,H)
                 elseif what=="isrunning" then return running
                 else return real_collect(what) end
             end
-            jffi.obj_addr=function(v)
+            jank_ffi.obj_addr=function(v)
                 events[#events+1]=running and "ALLOC-WITH-GC-RUNNING" or "alloc"
-                if type(v)=="thread" then return slot_addr-jffi.L_SLOT end
+                if type(v)=="thread" then return slot_addr-jank_ffi.L_SLOT end
                 return victim_addr
             end
             local borrowed=false
@@ -114,13 +114,13 @@ return function(T,H)
                 borrowed=true
                 events[#events+1]=running and "BORROW-WITH-GC-RUNNING" or "borrow"
             end})
-            local previous=jffi.gc_policy()
+            local previous=jank_ffi.gc_policy()
             local set_ok,set_why=true,nil
-            if policy then set_ok,set_why=jffi.set_gc_policy(policy) end
-            local out,why=jffi.call_ptr(ffi,probe,0x99,{addr=0x4000})
-            jffi.set_gc_policy(previous)
+            if policy then set_ok,set_why=jank_ffi.set_gc_policy(policy) end
+            local out,why=jank_ffi.call_ptr(ffi,probe,0x99,{addr=0x4000})
+            jank_ffi.set_gc_policy(previous)
             collectgarbage=real_collect
-            jffi.obj_addr=saved_obj_addr
+            jank_ffi.obj_addr=saved_obj_addr
             local unsafe=false
             for _,e in ipairs(events) do
                 if e:find("GC%-RUNNING") then unsafe=true end
@@ -162,8 +162,8 @@ return function(T,H)
         check("a refused call leaves the collector as it was",r.running==true)
 
         check("an unknown GC policy is rejected",
-              jffi.set_gc_policy("sometimes")==nil and jffi.gc_policy()=="restore")
-        check("the default policy is restore",jffi.gc_policy()=="restore")
+              jank_ffi.set_gc_policy("sometimes")==nil and jank_ffi.gc_policy()=="restore")
+        check("the default policy is restore",jank_ffi.gc_policy()=="restore")
     end
 
     -- A LuaJIT without collectgarbage("isrunning") cannot tell what the
@@ -176,10 +176,10 @@ return function(T,H)
             if what=="isrunning" then error("bad option 'isrunning'") end
             return real_collect(what)
         end
-        package.loaded["bl.jffi"]=nil
-        local old=require("bl.jffi")
+        package.loaded["launcher.jank_ffi"]=nil
+        local old=require("launcher.jank_ffi")
         collectgarbage=real_collect
-        package.loaded["bl.jffi"]=jffi
+        package.loaded["launcher.jank_ffi"]=jank_ffi
         check("a LuaJIT without isrunning is detected",old.gc_aware==false)
         local ok,why=old.set_gc_policy("caller")
         check("the caller policy is refused when it cannot be checked",
@@ -188,14 +188,14 @@ return function(T,H)
     end
 
     -- Native frame construction is asserted where the implementation lives:
-    -- bl/ffi_call.lua is the only native-call chain. Its frame geometry,
+    -- launcher/native_call.lua is the only native-call chain. Its frame geometry,
     -- argument placement, launder contract and return chain are checked in
     -- test/native_ffi.lua, and replayed instruction by instruction against
     -- the exact images in test/test_ffi_call.py.
     local info={sdk_base=0x10000000,off=off.sdk}
 
     local seen
-    local facade=require("bl.call").install(love,ffi,function()end,info,
+    local facade=require("launcher.native").install(love,ffi,function()end,info,
         function(_,_,_,target,args)
             seen={target=target,args=args}
             return {raw=ffi.cast("uint64_t",16),int32=ffi.cast("int32_t",16)}
@@ -206,7 +206,7 @@ return function(T,H)
           and seen.args[1]==2 and seen.args[3]==6
           and require("ffi")==ffi and facade.new("uint8_t[1]")~=nil)
 
-    local types=require("bl.socket_types")
+    local types=require("launcher.socket_types")
     local sa=types.sockaddr_in(9026)
     check("sockaddr layout and port",ffi.sizeof(sa)==16 and sa.family==2
           and sa.port_hi==35 and sa.port_lo==66)

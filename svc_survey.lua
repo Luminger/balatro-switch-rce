@@ -44,7 +44,7 @@ end
 function M.run(name)
     local spec = stubs[name]
     if not spec then return "REFUSED: not a non-destructive allowlisted SVC" end
-    local BL = rawget(_G, "__BL")
+    local BL = rawget(_G, "__LAUNCHER")
     if not (BL and BL.info and BL.info.version == "1.0.1o-FULL"
             and BL.info.sdk_base and love and love.ffi
             and type(love.ffi.declare) == "function") then

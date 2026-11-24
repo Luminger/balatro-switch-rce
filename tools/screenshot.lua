@@ -14,7 +14,7 @@ local out_path = assert(arg and arg[3], "output path argument")
 local ROOT = (arg[0]:match("^(.*)/") or ".") .. "/.."
 
 -- Deterministic wall clock: fixed second, milliseconds from the frame
--- counter, matching how bl.log derives stamps from the monotonic timer.
+-- counter, matching how launcher.log derives stamps from the monotonic timer.
 local FIXED = os.time({ year = 2026, month = 11, day = 2, hour = 21, min = 48, sec = 2 })
 local real_date = os.date
 os.time = function() return FIXED end
@@ -41,13 +41,13 @@ local function list_dir(rel)
 end
 files["conf.lua"] = assert(load_file("conf.lua"))
 files["main.lua"] = assert(load_file("main.lua"))
-for _, name in ipairs(list_dir("bl")) do
+for _, name in ipairs(list_dir("launcher")) do
     if name:match("%.lua$") or name:match("%.ttf$") then
-        files["bl/" .. name] = assert(load_file("bl/" .. name))
+        files["launcher/" .. name] = assert(load_file("launcher/" .. name))
     end
 end
-for _, name in ipairs(list_dir("bl/assets")) do
-    files["bl/assets/" .. name] = assert(load_file("bl/assets/" .. name))
+for _, name in ipairs(list_dir("launcher/assets")) do
+    files["launcher/assets/" .. name] = assert(load_file("launcher/assets/" .. name))
 end
 
 -- Captured draw ops for the final frame.
@@ -135,13 +135,13 @@ package.path = ROOT .. "/src/?.lua;" .. package.path
 
 -- The binary image resolves to the known Switch 1 profile...
 local info = { sdk_base = 0x10000000,
-               off = require("bl.offsets")["1.0.1f-FULL"].sdk }
-package.loaded["bl.resolve"] = {
+               off = require("launcher.offsets")["1.0.1f-FULL"].sdk }
+package.loaded["launcher.resolve"] = {
     version = function() return "1.0.1f-FULL" end,
     resolve = function() return info end,
 }
 -- ...and nifm/bsd come up immediately on a known address.
-package.loaded["bl.socket"] = { new = function()
+package.loaded["launcher.socket"] = { new = function()
     return { ip = CONSOLE_IP,
              initialize = function() return true end,
              listener = function(_, port) return port end,
@@ -154,7 +154,7 @@ package.loaded["bl.socket"] = { new = function()
              end }
 end }
 
-local app = require("bl.app").boot()
+local app = require("launcher.app").boot()
 function love.update() end
 function love.draw() end
 
@@ -183,6 +183,6 @@ for _, o in ipairs(ops) do
 end
 fh:close()
 
-local log = require("bl.log")
+local log = require("launcher.log")
 io.stderr:write(("build %s, %d ops, %d log lines\n")
     :format(log.build_id, #ops, #log.lines))

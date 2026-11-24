@@ -41,7 +41,7 @@ update); all three ship from this repository and are built by the same
   patch.
 - **Written for exact images**: the Switch 1 edition at the cartridge's
   stock patch level (**1.0.1f**) and at the latest patch (**1.0.1o**);
-  see `src/bl/offsets.lua`.
+  see `src/launcher/offsets.lua`.
 
 Using this software may violate Nintendo's terms of service and can get a
 console banned. Run it on hardware you own and accept the risk yourself.
@@ -53,7 +53,7 @@ executable is a LÖVE runtime that loads `conf.lua` and `main.lua` from
 romfs. LÖVE's `love.filesystem` mounts the **savedata ahead of romfs**, so
 identically-named files in savedata shadow their romfs counterparts. A
 save that carries `.lovegame/conf.lua`, `.lovegame/main.lua` and
-`.lovegame/bl/*.lua` therefore replaces the game's own entry points: the
+`.lovegame/launcher/*.lua` therefore replaces the game's own entry points: the
 title boots straight into a standalone launcher instead of Balatro. The
 save is written with an ordinary save manager (JKSV) on a hacked console,
 or on Switch 2 it simply arrives with the official transfer, which moves
@@ -67,7 +67,7 @@ the save verbatim.
 - **RPC**: evaluate Lua in the title's process,
   `python3 rpc.py <console-ip> 'return 2+2'`.
 - **FTP**: read/replace the launcher's own files (`conf.lua`, `main.lua`,
-  `bl/*.lua`, `workers/*.lua`), so the launcher re-stages itself without a
+  `launcher/*.lua`, `workers/*.lua`), so the launcher re-stages itself without a
   save restore.
 - An append-only savedata log of every RPC/FTP peer, command and transfer
   (passwords are never logged), a phase breadcrumb that survives aborts,
@@ -89,7 +89,7 @@ plain Lua functions:
 
 ```lua
 -- in an RPC chunk: resolve from the SDK's export table, then declare
-local sdk  = package.loaded["bl.app"].info.sdk_base
+local sdk  = package.loaded["launcher.app"].info.sdk_base
 local pow  = love.ffi.declare("double", {"double", "double"}, sdk + 0x544470)
 local blen = love.ffi.declare("size_t", {"const char *"},     sdk + 0x53b620)
 
@@ -127,9 +127,9 @@ fallback: an unfamiliar image fails closed in `preflight`, which checks every
 byte the chain will execute before any transfer of control. New code should
 use `declare`.
 
-> Upgrading from the initial release: `bl/fiber_call.lua` no longer exists.
+> Upgrading from the initial release: `launcher/fiber_call.lua` no longer exists.
 > `love.ffi.invoke` is unchanged, so scripts that used it keep working; code
-> that required that module directly should require `bl.ffi_call` and call
+> that required that module directly should require `launcher.native_call` and call
 > `gp_invoke` instead.
 
 ## Supported games
@@ -145,7 +145,7 @@ Every supported target is declared in [`games.py`](games.py); `build.py
 only needs a new entry there plus its launcher sources vendored under
 `games/<name>/src/`. Each game picks its own save identity, application
 id, root files and tracked subdirectories; the on-console fingerprint
-cross-check (`bl/stamp.lua`) is opt-in because third-party ports need
+cross-check (`launcher/fingerprint.lua`) is opt-in because third-party ports need
 not ship it.
 
 ### Notes on Gravity Circuit
@@ -194,11 +194,11 @@ nix develop -c python3 build.py --game arco     -o Arco-new.zip
 
 Each build validates syntax, Lua/Python tests (Balatro only) and the
 runtime file fingerprint (Balatro only; the Gravity Circuit and Arco
-ports do not ship a stamp module), and writes a manifest next to the
+ports do not ship a fingerprint module), and writes a manifest next to the
 archive. Three tests compare
 the native-call gadgets against the title's own code and skip unless you
 point them at your own flat NSO dumps:
-`BL_FLAT_DIR=/path/to/dumps` containing `main.flat.bin` and `sdk.flat.bin`
+`LAUNCHER_FLAT_DIR=/path/to/dumps` containing `main.flat.bin` and `sdk.flat.bin`
 (file offset == virtual address). No dumps are redistributed here. The archive
 contains no game profiles or settings: only launcher files, the bundled
 font license, and generated JKSV metadata with a **zero account UID**;
@@ -241,7 +241,7 @@ closed on it.
 
 The RPC server speaks JSON-RPC 2.0 with a `JSONRPC/1` connection opener:
 see `docs/rpc-protocol.md` for the wire format, methods, error codes and
-the client library (`bl_rpc.py` / `rpc.py`).
+the client library (`launcher_rpc.py` / `rpc.py`).
 
 ## Live use
 
@@ -251,8 +251,8 @@ services are unauthenticated and unencrypted, by choice.
 
 ```sh
 python3 rpc.py <console-ip> 'return 2+2'
-curl --disable-epsv ftp://<console-ip>:5000/bl_log.txt
-curl --disable-epsv -T local.lua ftp://<console-ip>:5000/bl/local.lua
+curl --disable-epsv ftp://<console-ip>:5000/launcher_log.txt
+curl --disable-epsv -T local.lua ftp://<console-ip>:5000/launcher/local.lua
 ```
 
 Use RPC to inspect a newly uploaded Lua file immediately, or relaunch the
@@ -270,7 +270,7 @@ or an external save manager; there is no in-app kill switch.
 ## Legal
 
 Code: **GPL-3.0** (see `LICENSE`). The bundled JetBrains Mono subset in
-`src/bl/assets/` is under the SIL Open Font License 1.1 (`OFL.txt`), which
+`src/launcher/assets/` is under the SIL Open Font License 1.1 (`OFL.txt`), which
 also ships inside every built save archive.
 
 "Balatro" and "Nintendo Switch" are trademarks of their respective owners;

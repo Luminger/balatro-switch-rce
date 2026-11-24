@@ -2,15 +2,15 @@ return function(T,H)
     local check=T.check
     H.files["conf.lua"]="return 1"
     H.files["main.lua"]="return 2"
-    local log=require("bl.log")
-    local stamp=require("bl.stamp")
-    local console=require("bl.console")
+    local log=require("launcher.log")
+    local stamp=require("launcher.fingerprint")
+    local console=require("launcher.console")
     console.clock=function() return "21:48:07" end
     local status="RPC 192.168.131.151:9026    FTP 192.168.131.151:5000"
 
     log.manifest={}
     for i=1,19 do
-        log.manifest[i]={path=("bl/module_%02d.lua"):format(i),
+        log.manifest[i]={path=("launcher/module_%02d.lua"):format(i),
                          hash=("%08x"):format(i*1234567),size=(i*811)%90000}
     end
 

@@ -1,0 +1,161 @@
+-- Event log: bounded on-screen history, append-only savedata file, and an
+-- abort-surviving phase breadcrumb. Build identity comes from the Lua files
+-- actually installed, not git, a manual version or a boot counter.
+local M = { lines = {}, max = 160, manifest = {}, build_id = "identifying",
+            CREDIT = "Free and open source, download at: "..
+                     "https://github.com/luminger/balatro-switch-rce" }
+
+local LOG_FILE, PHASE_FILE = "launcher_log.txt", "launcher_phase.txt"
+
+-- Every event is stamped on arrival with a millisecond wall clock.
+--
+-- os.date alone has one-second resolution, so the sub-second part comes from
+-- the monotonic frame timer, anchored to os.time() once. Intervals between
+-- entries are therefore exact, and the displayed time cannot run backwards
+-- the way two independently sampled clocks can. The anchor is taken from an
+-- integer os.time(), so the sub-second PHASE can be off by up to a second
+-- against true civil time; the milliseconds are for ordering and durations,
+-- not for correlating with another machine's clock.
+local anchor_wall, anchor_mono = nil, nil
+
+local function monotonic()
+    if love and love.timer and love.timer.getTime then return love.timer.getTime() end
+    return os.clock()
+end
+
+function M.timestamp()
+    local mono = monotonic()
+    if not anchor_wall then anchor_wall, anchor_mono = os.time(), mono end
+    local wall = anchor_wall + (mono - anchor_mono)
+    local whole = math.floor(wall)
+    local ms = math.floor((wall - whole) * 1000)
+    local ok, clock = pcall(os.date, "%H:%M:%S", whole)
+    return ("%s.%03d"):format(ok and clock or "--:--:--", ms)
+end
+
+-- The filesystem this module writes through.
+--
+-- Normally love.filesystem directly. Once a second thread can also write,
+-- app.lua installs a launcher.locked_filesystem wrapper instead: two concurrent writers
+-- crash this port's PhysFS, measured, so every writer must hold the same
+-- lock. Until that moment there IS no second writer, which is why log.lua
+-- works unwrapped from the first line of boot - long before the native
+-- bridge the lock needs even exists.
+local backend = nil
+
+function M.set_filesystem(fs)
+    backend = fs
+    return backend ~= nil
+end
+
+local function filesystem()
+    return backend or (love and love.filesystem)
+end
+
+local function append_file(msg)
+    local fs = filesystem()
+    if fs and fs.append then pcall(fs.append, LOG_FILE, tostring(msg) .. "\n") end
+end
+
+function M.phase(name)
+    local fs = filesystem()
+    if fs and fs.write then pcall(fs.write, PHASE_FILE, tostring(name)) end
+    return name
+end
+
+-- Durable stage records: an append-only history in launcher_stage.txt, COMMITTED
+-- to the save immediately through an injected native committer, so a
+-- wedge or hard crash cannot lose the last completed stage. launcher_phase.txt
+-- keeps its current-phase overwrite semantics; stages are a trail, not a
+-- state. The committer is installed by app.lua once the bridge resolves
+-- (log.lua itself stays native-free and works before the bridge exists);
+-- until then stages append without a commit, like every ordinary write.
+local STAGE_FILE = "launcher_stage.txt"
+local committer = nil
+
+function M.set_committer(fn)
+    committer = type(fn) == "function" and fn or nil
+    return committer ~= nil
+end
+
+function M.stage(name, detail)
+    name = tostring(name)
+    local line = ("%s  STAGE %s %s"):format(M.timestamp(), name,
+        detail ~= nil and tostring(detail) or "")
+    local fs = filesystem()
+    if fs and fs.append then pcall(fs.append, STAGE_FILE, line .. "\n") end
+    if committer then
+        local ok, committed, why = pcall(committer)
+        if ok and committed == true then
+            return name
+        end
+        -- A failed commit is recorded, never fatal: the launcher keeps
+        -- serving and the stage trail names the durability gap.
+        why = why or committed
+        if fs and fs.append then
+            pcall(fs.append, STAGE_FILE,
+                ("%s  STAGE-COMMIT-FAILED %s %s\n")
+                    :format(M.timestamp(), name, why))
+        end
+        return nil, why
+    end
+    return name
+end
+
+-- Lines are stored already stamped, so the screen, the savedata file and an
+-- RPC reader all see identical text; nothing re-derives a time later.
+-- Bumped by every rendered line; the console's frame cache rebuilds when
+-- it changes, so a new log event forces exactly one repaint.
+M.generation = 0
+
+function M.log(msg)
+    msg = tostring(msg)
+    local stamp = M.timestamp()
+    for line in (msg .. "\n"):gmatch("(.-)\n") do
+        local stamped = stamp .. "  " .. line
+        M.lines[#M.lines + 1] = stamped
+        append_file(stamped)
+        M.generation = M.generation + 1
+    end
+    while #M.lines > M.max do table.remove(M.lines, 1) end
+    return msg
+end
+
+function M.try(what, f, ...)
+    local ok, a = pcall(f, ...)
+    if not ok then
+        M.log(("[ERROR] %s: %s"):format(tostring(what), tostring(a)))
+        return nil
+    end
+    return a == nil and true or a
+end
+
+local function build_id()
+    local ok, stamp = pcall(require, "launcher.fingerprint")
+    if not ok then return "nostamp", 0, 0, nil, nil end
+    local ok2, id, n, bytes, manifest = pcall(stamp.compute)
+    if not ok2 then return "stampfail", 0, 0, nil, nil end
+    return id, n, bytes, manifest, stamp
+end
+M.build = build_id
+
+function M.banner(version)
+    local id, nfiles, nbytes, manifest, stamp = build_id()
+    M.build_id, M.manifest = id, manifest or {}
+    M.log(("[BOOT] %s / image %s / %d files / %dB")
+        :format(tostring(version), id, nfiles, nbytes))
+    -- Credits are a permanent footer in the console, not a log event: an
+    -- event scrolls away, and attribution should not.
+    append_file(M.timestamp() .. "  " .. M.CREDIT)
+    -- The installed-file manifest is ordinary log content, not a separate
+    -- always-on widget: it scrolls away with everything else, and the
+    -- append-only file keeps it for every launch.
+    if manifest and stamp then
+        for _, line in ipairs(stamp.manifest_lines(manifest, 3)) do
+            M.log("[HASH] " .. line)
+        end
+    end
+    return id
+end
+
+return M

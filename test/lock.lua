@@ -1,4 +1,4 @@
--- bl.lock: two-party mutual exclusion without atomics.
+-- launcher.lock: two-party mutual exclusion without atomics.
 --
 -- Real concurrency cannot be reproduced offline, so what is checked here
 -- is the protocol itself: the exact sequence of loads and stores
@@ -11,7 +11,7 @@
 -- precisely what it would be doing.
 return function(T, H)
     local ffi = require("ffi")
-    local lock = require("bl.lock")
+    local lock = require("launcher.lock")
 
     local function region()
         local buf = ffi.new("uint8_t[?]", lock.SIZE + 64)

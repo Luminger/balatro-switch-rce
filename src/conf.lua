@@ -27,13 +27,13 @@ end
 -- exists, so it is an unrecoverable (and with F_NO_ERROR_HAND, silent) boot
 -- failure.
 pcall(function()
-    local ok, app = pcall(require, "bl.app")
+    local ok, app = pcall(require, "launcher.app")
     if not ok then
-        pcall(love.filesystem.append, "bl_log.txt", "[conf] require bl.app: " .. tostring(app) .. "\n")
+        pcall(love.filesystem.append, "launcher_log.txt", "[conf] require launcher.app: " .. tostring(app) .. "\n")
         return
     end
     local ok2, err = pcall(app.boot)
     if not ok2 then
-        pcall(love.filesystem.append, "bl_log.txt", "[conf] app.boot: " .. tostring(err) .. "\n")
+        pcall(love.filesystem.append, "launcher_log.txt", "[conf] app.boot: " .. tostring(err) .. "\n")
     end
 end)

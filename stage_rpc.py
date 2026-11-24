@@ -7,7 +7,7 @@ exactly the transfer that would deploy the fix. RPC is independent, so it is
 the recovery channel.
 
 Writes are chunked, hex-encoded, verified per file against the FNV-1a hash
-that bl/stamp.lua computes, and the runtime fingerprint is checked at the
+that launcher/fingerprint.lua computes, and the runtime fingerprint is checked at the
 end. Nothing is written unless the console reports the expected current
 fingerprint first.
 """
@@ -34,13 +34,13 @@ def call(host: str, code: str, timeout: float = 20.0) -> str:
     return text
 
 
-RUNNING = 'local m=require("bl.stamp")'
+RUNNING = 'local m=require("launcher.fingerprint")'
 # Verification must use the stamp just written, not the one loaded at boot:
 # an older stamp may not enumerate everything the new build ships (assets
 # were invisible to it). Loaded in a throwaway chunk, so process state and
 # package.loaded are untouched.
-STAGED = ('local src=assert(love.filesystem.read("bl/stamp.lua"))'
-          ' local m=assert(loadstring(src,"@bl/stamp-verify"))()')
+STAGED = ('local src=assert(love.filesystem.read("launcher/fingerprint.lua"))'
+          ' local m=assert(loadstring(src,"@launcher/fingerprint-verify"))()')
 
 
 def identity(host: str, source: str = RUNNING) -> tuple[str, int, int]:
@@ -54,10 +54,10 @@ def identity(host: str, source: str = RUNNING) -> tuple[str, int, int]:
 
 def push_file(host: str, rel: str, data: bytes) -> None:
     """Write one file in chunks, then verify its bytes on the console."""
-    call(host, f'_G.__BL_STAGE={{}} return "ready {rel}"')
+    call(host, f'_G.__LAUNCHER_STAGE={{}} return "ready {rel}"')
     for offset in range(0, max(len(data), 1), CHUNK):
         piece = data[offset:offset + CHUNK]
-        code = (f'local hex="{piece.hex()}" local t=_G.__BL_STAGE'
+        code = (f'local hex="{piece.hex()}" local t=_G.__LAUNCHER_STAGE'
                 ' for i=1,#hex,2 do t[#t+1]=string.char(tonumber(hex:sub(i,i+1),16)) end'
                 ' return #t')
         call(host, code)
@@ -65,7 +65,7 @@ def push_file(host: str, rel: str, data: bytes) -> None:
     parent = rel.rsplit("/", 1)[0] if "/" in rel else None
     make_dir = (f' love.filesystem.createDirectory("{parent}")'
                 if parent else '')
-    code = (f'local body=table.concat(_G.__BL_STAGE) _G.__BL_STAGE=nil'
+    code = (f'local body=table.concat(_G.__LAUNCHER_STAGE) _G.__LAUNCHER_STAGE=nil'
             f' if #body~={len(data)} then return "size "..#body end'
             f'{make_dir}'
             f' local ok,err=love.filesystem.write("{rel}",body)'
@@ -95,7 +95,7 @@ def main() -> int:
 
     game = game_registry.get(args.game)
     if not game.fingerprint:
-        ap.error(f"{game.display_name} ships no stamp module, so a staged tree cannot be "
+        ap.error(f"{game.display_name} ships no fingerprint module, so a staged tree cannot be "
                  "verified against the running process; build and restore the save instead")
 
     source = build.collect(game)

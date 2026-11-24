@@ -1,43 +1,43 @@
 return function(T,H)
     local check=T.check
 
-    H.files["bl/app.lua"]="old"
+    H.files["launcher/app.lua"]="old"
     H.files["main.lua"]="return 1"
-    H.files["bl_log.txt"]="log evidence"
+    H.files["launcher_log.txt"]="log evidence"
     H.files[".lovegame/x"]="junk"
     local fs=love.filesystem
     local getInfo=fs.getInfo
     fs.getInfo=function(p)
-        if p=="" or p=="bl" or p=="workers" or p=="bl/assets" or p=="payload" then
+        if p=="" or p=="launcher" or p=="workers" or p=="launcher/assets" or p=="payload" then
             return {type="directory",size=0} end
         return getInfo(p)
     end
-    local ftp=require("bl.ftp").new(fs,{ip="192.168.131.151",port=5001})
+    local ftp=require("launcher.ftp").new(fs,{ip="192.168.131.151",port=5001})
     check("FTP advertises PASV",ftp:handle("PASV"):find("192,168,131,151,19,137")~=nil)
     check("FTP advertises EPSV",
           ftp:handle("EPSV")=="229 Entering Extended Passive Mode (|||5001|)")
     -- No content allowlist anymore: the log and any save path are writable.
-    local _,upload=ftp:handle("STOR /bl_log.txt")
+    local _,upload=ftp:handle("STOR /launcher_log.txt")
     check("STOR can overwrite the log",
           upload and upload.complete("new log")=="226 stored"
-          and H.files["bl_log.txt"]=="new log")
+          and H.files["launcher_log.txt"]=="new log")
     local _,anywhere=ftp:handle("STOR /.lovegame/data")
     check("STOR reaches arbitrary save paths",
           anywhere and anywhere.complete("x")=="226 stored"
           and H.files[".lovegame/data"]=="x")
     check("traversal and NUL stay rejected",
-          ftp:handle("STOR /../bl/app.lua")=="550 invalid path"
-          and ftp:handle("RETR /bl/app\0.lua")=="550 invalid path")
-    local r,plan=ftp:handle("RETR bl_log.txt")
+          ftp:handle("STOR /../launcher/app.lua")=="550 invalid path"
+          and ftp:handle("RETR /launcher/app\0.lua")=="550 invalid path")
+    local r,plan=ftp:handle("RETR launcher_log.txt")
     check("FTP can retrieve any file",r:find("150") and plan.data=="new log")
     -- DELE anywhere; the harness remove covers it
-    H.files["bl/old_module.lua"]="deprecated"
+    H.files["launcher/old_module.lua"]="deprecated"
     check("DELE removes any file",
-          ftp:handle("DELE /bl/old_module.lua"):find("250 deleted",1,true)
-          and H.files["bl/old_module.lua"]==nil)
+          ftp:handle("DELE /launcher/old_module.lua"):find("250 deleted",1,true)
+          and H.files["launcher/old_module.lua"]==nil)
     check("DELE refuses directories and missing files",
-          ftp:handle("DELE /bl")=="550 not a file"
-          and ftp:handle("DELE /bl/ghost.lua")=="550 not found")
+          ftp:handle("DELE /launcher")=="550 not a file"
+          and ftp:handle("DELE /launcher/ghost.lua")=="550 not found")
     check("RMD of an absent path is refused",
           ftp:handle("RMD /save")=="550 not found")
 
@@ -65,7 +65,7 @@ return function(T,H)
             return p=="" and {"profile"} or {"settings.meta"}
         end,
     }
-    local mftp=require("bl.ftp").new(fs,{ip="192.168.131.151",port=5001,
+    local mftp=require("launcher.ftp").new(fs,{ip="192.168.131.151",port=5001,
         mounts={{prefix="save/account/0123abcd",fs=uidafs}}})
     check("CWD descends the synthetic mount tree",
           mftp:handle("CWD /save/account/0123abcd")=="250 directory changed"
@@ -95,19 +95,19 @@ return function(T,H)
           synthetic.data:find("0123abcd"))
     local _,mroot=mftp:handle("LIST /")
     check("root listing is real and includes the mount tree",
-          mroot.data:find("bl") and mroot.data:find("save")
-          and mroot.data:find("bl_log.txt"))
+          mroot.data:find("launcher") and mroot.data:find("save")
+          and mroot.data:find("launcher_log.txt"))
     check("RMD refuses the synthetic mount tree",
           mftp:handle("RMD /save")=="550 the mount tree is not a real directory")
     check("mounted SIZE reports backend metadata",
           mftp:handle("SIZE /save/account/0123abcd/profile/settings.meta")=="213 13")
     check("root paths still reach the default backend",
-          mftp:handle("RETR /bl_log.txt"):find("150",1,true))
+          mftp:handle("RETR /launcher_log.txt"):find("150",1,true))
     -- ftp_server forwards session mount options to each control session
     do
         local mounted_core
         local fake_core_new
-        local okm,mod=pcall(require,"bl.ftp")
+        local okm,mod=pcall(require,"launcher.ftp")
         local saved_new=mod.new
         mod.new=function(fsi,opts)
             mounted_core={fs=fsi,mounts=opts and opts.mounts}
@@ -119,7 +119,7 @@ return function(T,H)
             send=function(_,d) return #d end,
             close=function() end,
         }
-        local srv3=require("bl.ftp_server").new(io3,fs,100,101,
+        local srv3=require("launcher.ftp_server").new(io3,fs,100,101,
             "192.168.131.151",5001,nil,function()end,
             {mounts={{prefix="save/account/0123abcd",fs=uidafs}}})
         for _=1,4 do srv3:step() end
@@ -130,8 +130,8 @@ return function(T,H)
         srv3:close_all("test")
     end
 
-    local ctl="USER nx\r\nPASS secret\r\nPASV\r\nSTOR /bl/fromftp.lua\r\n"..
-              "PASV\r\nRETR /bl/fromftp.lua\r\nQUIT\r\n"
+    local ctl="USER nx\r\nPASS secret\r\nPASV\r\nSTOR /launcher/fromftp.lua\r\n"..
+              "PASV\r\nRETR /launcher/fromftp.lua\r\nQUIT\r\n"
     local uploaded={"return 7",""}
     local output,data_output,closedfds,events_ftp="","",{},{ }
     local got_ctl,data_clients=false,0
@@ -168,19 +168,19 @@ return function(T,H)
         end,
         close=function(fd)closedfds[#closedfds+1]=fd end,
     }
-    local server=require("bl.ftp_server").new(fake,fs,100,101,
+    local server=require("launcher.ftp_server").new(fake,fs,100,101,
         "192.168.131.151",5001,nil,
         function(kind,detail)events_ftp[#events_ftp+1]=kind.." "..detail end)
     for _=1,120 do server:step();if closedfds[#closedfds]==11 then break end end
     check("FTP serves more than one control session",server.max_sessions>=2)
     check("FTP PASV STOR/RETR roundtrip survived partial data sends",
-          server.transfers==2 and H.files["bl/fromftp.lua"]=="return 7"
+          server.transfers==2 and H.files["launcher/fromftp.lua"]=="return 7"
           and data_output=="return 7" and output:find("226 stored"))
     check("FTP closed both data clients and control",#closedfds==3 and closedfds[3]==11)
     local trace=table.concat(events_ftp,"\n")
     check("FTP logs peers, commands, transfer counts and disconnects",
           trace:find("connect.*192.168.131.20")
-          and trace:find("command.*STOR /bl/fromftp.lua")
+          and trace:find("command.*STOR /launcher/fromftp.lua")
           and trace:find("transfer.*STOR.*8B")
           and trace:find("data%-disconnect")
           and trace:find("disconnect.*192.168.131.20"))
@@ -194,7 +194,7 @@ return function(T,H)
     -- only bind a data connection from its own control address.
     do
         local closed,sent,evts={},{},{}
-        local ctl2="USER nx\r\nPASV\r\nRETR /bl/fromftp.lua\r\n"
+        local ctl2="USER nx\r\nPASV\r\nRETR /launcher/fromftp.lua\r\n"
         local offered,accepted_ctl=false,false
         local queue={{fd=70,peer="10.0.0.9:5555"},
                      {fd=71,peer="192.168.131.20:6001"}}
@@ -223,7 +223,7 @@ return function(T,H)
             end,
             close=function(fd)closed[#closed+1]=fd end,
         }
-        local srv2=require("bl.ftp_server").new(io2,fs,100,101,
+        local srv2=require("launcher.ftp_server").new(io2,fs,100,101,
             "192.168.131.151",5001,nil,
             function(k,d)evts[#evts+1]=k.." "..d end)
         for _=1,80 do srv2:step();if (sent[71] or ""):find("return 7") then break end end
@@ -252,7 +252,7 @@ return function(T,H)
             send=function(_,data)return #data end,
             close=function(fd)closed[#closed+1]=fd end,
         }
-        local server=require("bl.ftp_server").new(io_idle,fs,100,101,
+        local server=require("launcher.ftp_server").new(io_idle,fs,100,101,
             "192.168.131.151",5001,function()return now end)
         server:step();server:step() -- accept and write greeting
         now=89;server:step()
@@ -279,7 +279,7 @@ return function(T,H)
             send=function(fd,text) sent[fd]=(sent[fd] or "")..text;return #text end,
             close=function(fd) closed[#closed+1]=fd end,
         }
-        local srv3=require("bl.ftp_server").new(io3,fs,100,101,
+        local srv3=require("launcher.ftp_server").new(io3,fs,100,101,
             "192.168.131.151",5001,nil,function()end)
         for _=1,60 do srv3:step() end
         check("multiple control sessions are served concurrently",
@@ -300,7 +300,7 @@ return function(T,H)
     -- JSON-RPC 2.0 server (the only wire mode): the "JSONRPC/1" opener
     -- greets the connection, then 4-byte LE length + one message per frame.
     do
-        local json=require("bl.json")
+        local json=require("launcher.json")
         local OPENER="JSONRPC/1\n"
         local function le32(n)
             return string.char(n%256,math.floor(n/256)%256,
@@ -348,7 +348,7 @@ return function(T,H)
             send=function(_,text) sent=sent..text;return #text end,
             close=function() end,
         }
-        local srv=require("bl.rpc").new(jio,99,
+        local srv=require("launcher.rpc").new(jio,99,
             {clock=function() return 0 end,
              dispatch={attest=function()
                  return {result={identity="test-attest"}} end}})
@@ -479,7 +479,7 @@ return function(T,H)
                 recv=function() return "GET / HTTP/1.1",nil end,
                 send=function(_,text) sentb[#sentb+1]=text;return #text end,
                 close=function(fd) closed[#closed+1]=fd end}
-            local bsrv=require("bl.rpc").new(bad,99,{clock=function() return 0 end})
+            local bsrv=require("launcher.rpc").new(bad,99,{clock=function() return 0 end})
             for _=1,8 do bsrv:step() if not bsrv.client then break end end
             check("non-JSON-RPC connection is answered and closed",
                   #closed==1 and bsrv.client==nil
@@ -497,7 +497,7 @@ return function(T,H)
                 recv=function() return nil,"would_block" end,
                 send=function() return 1 end,
                 close=function(fd) closed2=closed2+1 end}
-            local ssrv=require("bl.rpc").new(stalled,99,
+            local ssrv=require("launcher.rpc").new(stalled,99,
                 {clock=function() return time end,idle_timeout=5})
             ssrv:step() -- accept
             time=4;ssrv:step()
@@ -510,12 +510,12 @@ return function(T,H)
 
         -- Durable stage records: append-only trail + injected committer
         do
-            local log=require("bl.log")
-            H.files["bl_stage.txt"]=nil
+            local log=require("launcher.log")
+            H.files["launcher_stage.txt"]=nil
             local committed={}
             check("stage records append and commit",
                   log.stage("probe-begin","x=1")=="probe-begin"
-                  and H.files["bl_stage.txt"]:find("STAGE probe%-begin x=1") ~= nil
+                  and H.files["launcher_stage.txt"]:find("STAGE probe%-begin x=1") ~= nil
                   and #committed==0)
             log.set_committer(function()
                 committed[#committed+1]=true
@@ -526,16 +526,16 @@ return function(T,H)
             log.set_committer(function() return nil,"commit result 0x5" end)
             check("a failed commit is recorded, not fatal",
                   log.stage("probe-end")==nil
-                  and H.files["bl_stage.txt"]:find("STAGE%-COMMIT%-FAILED probe%-end commit result 0x5") ~= nil)
+                  and H.files["launcher_stage.txt"]:find("STAGE%-COMMIT%-FAILED probe%-end commit result 0x5") ~= nil)
             log.set_committer(nil)
             check("committer can be retired",
                   log.stage("probe-tail")=="probe-tail")
         end
 
-        -- The savecommit mount-table walk on a constructed fake table
+        -- The save_commit mount-table walk on a constructed fake table
         do
             local ffi=require("ffi")
-            local savecommit=require("bl.savecommit")
+            local save_commit=require("launcher.save_commit")
             -- fake SDK region with the two signatures and a mount table
             -- the real RVAs reach ~0xb35870, so the fake image must too
             local base=ffi.new("uint8_t[?]",0xb40000+0x2000)
@@ -547,14 +547,14 @@ return function(T,H)
                     p[i]=tonumber(hex:sub(i*2+1,i*2+2),16)
                 end
             end
-            put(savecommit.FIND_SIG_OFFSET,savecommit.FIND_SIG_HEX)
-            put(savecommit.COMMIT_OFFSET,savecommit.COMMIT_HEX)
+            put(save_commit.FIND_SIG_OFFSET,save_commit.FIND_SIG_HEX)
+            put(save_commit.COMMIT_OFFSET,save_commit.COMMIT_HEX)
             local function u64at(a,v)
                 local p=ffi.cast("uint64_t*",ffi.cast("uintptr_t",a))
                 p[0]=ffi.cast("uint64_t",v)
             end
             -- construct: head -> node(sd) -> node(save) -> head
-            local head=sdk+savecommit.HEAD_RVA
+            local head=sdk+save_commit.HEAD_RVA
             local n1=sdk+0x800 local n2=sdk+0x900
             local acc1,acc2=n1-8,n2-8
             u64at(head+8,n1)
@@ -567,18 +567,18 @@ return function(T,H)
             local host_ok=function(a)
                 return type(a)=="number" and a>0x10000 and a%8==0
             end
-            local got,why=savecommit.find_save_accessor(ffi,sdk,nil,host_ok)
+            local got,why=save_commit.find_save_accessor(ffi,sdk,nil,host_ok)
             check("mount-table walk finds the save accessor",
                   got==acc2, "why="..tostring(why).." got="..tostring(got))
             -- a corrupted signature refuses
-            put(savecommit.COMMIT_OFFSET,"00000000000000000000000000000000")
-            local got2,why2=savecommit.find_save_accessor(ffi,sdk,nil,host_ok)
+            put(save_commit.COMMIT_OFFSET,"00000000000000000000000000000000")
+            local got2,why2=save_commit.find_save_accessor(ffi,sdk,nil,host_ok)
             check("a corrupted commit signature refuses the walk",
                   got2==nil and tostring(why2):find("signature",1,true))
             -- restore the signature, then test a saveless table
-            put(savecommit.COMMIT_OFFSET,savecommit.COMMIT_HEX)
+            put(save_commit.COMMIT_OFFSET,save_commit.COMMIT_HEX)
             ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",acc2+24)),"tmp\0",4)
-            local got3,why3=savecommit.find_save_accessor(ffi,sdk,nil,host_ok)
+            local got3,why3=save_commit.find_save_accessor(ffi,sdk,nil,host_ok)
             check("a table without a save mount refuses",
                   got3==nil and tostring(why3):find("no save mount") ~= nil,
                   "why3="..tostring(why3))
@@ -601,12 +601,12 @@ return function(T,H)
                 send=function(_,text) return #text end,
                 close=function() end,
             }
-            local srv2=require("bl.rpc").new(jio2,99,
+            local srv2=require("launcher.rpc").new(jio2,99,
                 {clock=function() return 0 end,
                  on_stage=function(entry,event)
                      stages[#stages+1]=event..":"..tostring(entry.method)
                  end})
-            local json=require("bl.json")
+            local json=require("launcher.json")
             local function le32(n)
                 return string.char(n%256,math.floor(n/256)%256,
                     math.floor(n/65536)%256,math.floor(n/16777216)%256)
@@ -653,7 +653,7 @@ return function(T,H)
                 send=function(fd,text) s2[fd]=(s2[fd] or "")..text;return #text end,
                 close=function() end,
             }
-            local csrv=require("bl.rpc").new(cio,99,
+            local csrv=require("launcher.rpc").new(cio,99,
                 {clock=function() return 0 end})
             for _=1,30 do csrv:step() end
             local a=decode_replies(s2[7] or "")
@@ -686,7 +686,7 @@ return function(T,H)
                     send=function(_,t) out=out..t;return #t end,
                     close=function() end}
                 opts.clock=opts.clock or function() return 0 end
-                local srv2=require("bl.rpc").new(io2,99,opts)
+                local srv2=require("launcher.rpc").new(io2,99,opts)
                 return {srv=srv2,
                         ask=function(req,steps)
                             local text=jrq(req)

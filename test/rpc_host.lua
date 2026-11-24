@@ -1,11 +1,11 @@
--- bl.rpc_host: choosing between a worker-hosted and an in-process RPC.
+-- launcher.rpc_host: choosing between a worker-hosted and an in-process RPC.
 --
 -- The failure paths matter more than the happy one here. A worker that
 -- cannot start must degrade to an in-process server rather than leaving
 -- the console unreachable: "no RPC and no FTP" is the one state this
 -- project cannot recover from over the network.
 return function(T, H)
-    local rpc_host = require("bl.rpc_host")
+    local rpc_host = require("launcher.rpc_host")
 
     local function channel()
         local q = {}
@@ -41,8 +41,8 @@ return function(T, H)
             -- before the spawn is correctly discarded.
             wait = function() if deps.on_wait then deps.on_wait() end end, barrier_offset = 0x132664}
             end},
-            shm = {create = function(_, size) return {address = 4096, size = size} end},
-            xthread = {OVERHEAD = 256,
+            shared_memory = {create = function(_, size) return {address = 4096, size = size} end},
+            cross_thread = {OVERHEAD = 256,
                        format = function() end,
                        producer = function() return {kind = "tx"} end,
                        consumer = function() return {kind = "rx"} end},
@@ -71,7 +71,7 @@ return function(T, H)
         local host, why = rpc_host.start_worker(deps)
         T.check("the worker starts and reports ready", host ~= nil, why)
         T.check("it runs the worker program from the save",
-                started.program == "bl/rpc_worker.lua" and started.ran == true)
+                started.program == "launcher/rpc_worker.lua" and started.ran == true)
         T.check("the host knows it is worker-hosted and on which port",
                 host.kind == "worker" and host.port == 9026)
         T.check("the measured timer frequency is carried, not assumed",
@@ -210,15 +210,15 @@ return function(T, H)
     -- and two concurrent writers crash this port. So it must refuse to
     -- start unless the lock could be established.
     do
-        local ftp_host = require("bl.ftp_host")
-        local lockmod = require("bl.lock")
+        local ftp_host = require("launcher.ftp_host")
+        local lockmod = require("launcher.lock")
         local ffi = require("ffi")
 
         local function ftp_rig(over)
             local deps = rig()
             deps.worker = {measure_hz = function() return 31250000 end}
             deps.lock = lockmod
-            deps.shm = {create = function(_, size)
+            deps.shared_memory = {create = function(_, size)
                 local buf = ffi.new("uint8_t[?]", size + 64)
                 local raw = tonumber(ffi.cast("uintptr_t", buf))
                 local base = raw + ((64 - raw % 64) % 64)
@@ -239,7 +239,7 @@ return function(T, H)
         local host, why = ftp_host.start_worker(deps)
         T.check("the ftp worker starts and reports ready", host ~= nil, why)
         T.check("it runs the ftp worker program",
-                host and host.program == "bl/ftp_worker.lua")
+                host and host.program == "launcher/ftp_worker.lua")
         T.check("both ports are carried",
                 host.port == 5000 and host.passive_port == 5001)
         T.check("main gets its end of the shared lock",
@@ -278,7 +278,7 @@ return function(T, H)
     -- listener means the new worker cannot bind, which on a rebind would
     -- silently cost the very service being restored.
     do
-        local worker_host = require("bl.worker_host")
+        local worker_host = require("launcher.worker_host")
         local function channel()
             local q = {}
             return {push = function(_, v) q[#q+1] = v end,

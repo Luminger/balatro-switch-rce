@@ -15,7 +15,7 @@ local ffi = BL.ffi
 local info = BL.info
 if not info then return "ERROR: native path not resolved" end
 
-local native = require("bl.ffi_call")
+local native = require("launcher.native_call")
 local sdk = info.sdk_base
 
 -- nn::oe::BeginAutoSleepDisabledSection export offsets, per known SDK image.
@@ -32,5 +32,5 @@ end
 local result, err = native.gp_invoke(ffi, love.graphics.present, info, sdk + off, {})
 if not result then return "ERROR: " .. tostring(err) end
 
-require("bl.log").log("[SYS] auto-sleep disabled via RPC payload")
+require("launcher.log").log("[SYS] auto-sleep disabled via RPC payload")
 return "OK: auto-sleep disabled"

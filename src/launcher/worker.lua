@@ -1,0 +1,195 @@
+-- Worker-thread bootstrap: everything a service worker needs before it can
+-- do anything useful, in one tested place.
+--
+-- A worker VM is not a small main state. It has no love.graphics, no
+-- love.timer, no package.path pointing at the save, no BL, and no resolved
+-- image. Each worker experiment rebuilt all of that inline, by hand, which
+-- is how the worker paths stayed untestable and drifted apart.
+--
+-- Everything here is injected, so the whole bootstrap runs offline against
+-- fakes. Only love.thread itself stays hardware-only.
+--
+-- THE VICTIM SHIM. The native-call bridge redirects a lua_CFunction's
+-- GCfunc pointer before dispatch, so the victim's body never executes - it
+-- only has to BE a C function. Main uses love.graphics.present; a worker
+-- has no graphics, so love.filesystem.getInfo serves identically. Code
+-- that reaches for love.graphics.present (the fs service chain does) gets
+-- a love.graphics table whose present IS that same C function.
+local M = {}
+
+-- Gadgets a worker needs, byte-gated before use like every other native
+-- entry point here.
+M.TICK = {offset = 1274432, bytes = "20e03bd5c0035fd6"} -- ARM generic timer
+M.SLEEP = {offset = 1274112, bytes = "b0cf1214"}        -- nn::os::SleepThread
+
+-- Read a set of modules out of the save and register them.
+--
+-- A worker cannot require() bl.* - its package.path does not include the
+-- save - so sources are read and loaded explicitly. read(name) returns the
+-- source or nil.
+function M.load_modules(read, names, loaded)
+    loaded = loaded or package.loaded
+    local mods = {}
+    for _, entry in ipairs(names) do
+        local file, modname = entry[1], entry[2]
+        local src = read(file)
+        if type(src) ~= "string" or #src == 0 then
+            return nil, "cannot read " .. file
+        end
+        local chunk, err = loadstring(src, "@worker/" .. file)
+        if not chunk then return nil, file .. ": " .. tostring(err) end
+        local ok, mod = pcall(chunk)
+        if not ok then return nil, file .. ": " .. tostring(mod) end
+        if mod == nil then mod = true end
+        loaded[modname] = mod
+        mods[modname] = mod
+    end
+    return mods
+end
+
+-- Verify a gadget's bytes before anything calls it.
+function M.gate(ffi, address, want_hex)
+    local p = ffi.cast("const uint8_t *", ffi.cast("uintptr_t", address))
+    local got = {}
+    for i = 0, (#want_hex / 2) - 1 do got[#got + 1] = ("%02x"):format(tonumber(p[i])) end
+    got = table.concat(got)
+    if got ~= want_hex then
+        return nil, ("byte gate failed: %s, expected %s"):format(got, want_hex)
+    end
+    return true
+end
+
+-- Install the shims the launcher's modules expect to find in a main state.
+--
+-- Returns the victim function. The caller passes in its own love table, so
+-- this is testable and so a worker cannot accidentally depend on the real
+-- one being present.
+function M.install_shims(env)
+    local love_tbl = assert(env.love, "no love table")
+    local victim = assert(env.victim, "no C victim function")
+    local info = assert(env.info, "no resolved image info")
+    -- A victim only needs to BE a C function; the bridge replaces its
+    -- GCfunc pointer before dispatch, so its body never runs.
+    love_tbl.graphics = love_tbl.graphics or {}
+    love_tbl.graphics.present = victim
+    local BL = {state = "serving", ffi = env.ffi, info = info,
+                log = {build_id = env.build_id or "worker"}}
+    env.setglobal("BL", BL)
+    local loaded = env.loaded or package.loaded
+    -- Nothing in a worker may append to the save's log: the main thread
+    -- owns that file, and a second writer is an open question (see the
+    -- plan's REV-4). Status goes back over a channel instead.
+    loaded["launcher.log"] = {log = function() end, phase = function() end,
+                        try = function(_, f, ...) return f(...) end,
+                        stage = function() end}
+    loaded["launcher.fingerprint"] = {compute = function() return env.build_id or "worker" end}
+    return BL
+end
+
+-- Measure the generic timer's frequency.
+--
+-- This MUST be measured, not assumed. Switch 1 runs the timer at 19.2 MHz
+-- and this Switch 2 console runs it at 31.25 MHz, so a hardcoded constant
+-- silently scales every timeout in the worker: a 4 second deadline fired
+-- at 2.5 seconds before this was measured.
+--
+-- Only a thread with a reference clock can do this, which means main.
+-- The result is passed to the worker in its config.
+function M.measure_hz(ffi, call, sdk_base, now, seconds)
+    seconds = seconds or 0.25
+    -- Gate the gadget BEFORE executing it. Measuring used to jump
+    -- straight to the address, so a base that was not this image - a
+    -- stubbed one in the offline harness, or an unprofiled build on
+    -- hardware - executed whatever happened to be there. That is a crash,
+    -- not an error, and pcall does not catch it.
+    local ok, why = M.gate(ffi, sdk_base + M.TICK.offset, M.TICK.bytes)
+    if not ok then return nil, "tick gadget: " .. tostring(why) end
+    local t0 = now()
+    local c0 = call(sdk_base + M.TICK.offset, {})
+    if not c0 then return nil, "tick dispatch failed" end
+    -- Bounded: a clock that does not advance would otherwise spin here
+    -- forever, on the thread that also draws.
+    local spins = 0
+    while now() - t0 < seconds do
+        spins = spins + 1
+        if spins > 50000000 then return nil, "reference clock did not advance" end
+    end
+    local elapsed = now() - t0
+    local c1 = call(sdk_base + M.TICK.offset, {})
+    if not c1 then return nil, "tick dispatch failed" end
+    local delta = tonumber(c1.raw) - tonumber(c0.raw)
+    if not (delta and delta > 0 and elapsed > 0) then
+        return nil, "timer did not advance"
+    end
+    return delta / elapsed
+end
+
+-- Bind the clock and the sleep a worker needs, since love.timer is absent.
+--
+-- call(target, args) performs a native call. hz is the measured timer
+-- frequency; a worker has no reference clock of its own, so it is given
+-- one rather than guessing. Returns {now=fn, sleep=fn, ticks=fn, hz=n}.
+function M.timing(ffi, call, sdk_base, hz)
+    local ok, why = M.gate(ffi, sdk_base + M.TICK.offset, M.TICK.bytes)
+    if not ok then return nil, "tick gadget: " .. tostring(why) end
+    ok, why = M.gate(ffi, sdk_base + M.SLEEP.offset, M.SLEEP.bytes)
+    if not ok then return nil, "sleep gadget: " .. tostring(why) end
+    if not (type(hz) == "number" and hz > 0) then
+        return nil, "no measured timer frequency"
+    end
+
+    local first = call(sdk_base + M.TICK.offset, {})
+    if not first then return nil, "tick dispatch failed" end
+    local second = call(sdk_base + M.TICK.offset, {})
+    local a, b = tonumber(first.raw), tonumber(second.raw)
+    if not (a and b and a > 0 and b > a) then
+        return nil, ("tick not monotonic: %s %s"):format(tostring(a), tostring(b))
+    end
+    local base = a
+    return {
+        -- Seconds since bootstrap, as love.timer.getTime would give.
+        now = function()
+            local t = call(sdk_base + M.TICK.offset, {})
+            if not t then return 0 end
+            return (tonumber(t.raw) - base) / hz
+        end,
+        -- A real sleep, so an idle worker costs no CPU. love.timer.sleep
+        -- does not exist here.
+        sleep = function(seconds)
+            call(sdk_base + M.SLEEP.offset, {math.floor(seconds * 1e9)})
+        end,
+        ticks = function()
+            local t = call(sdk_base + M.TICK.offset, {})
+            return t and tonumber(t.raw) or 0
+        end,
+        hz = hz,
+    }
+end
+
+-- Pull the worker's configuration off a channel.
+--
+-- Config crosses once at spawn and is not a timing path, so a channel is
+-- the right tool: it is the only thing available before shared memory
+-- addresses are known. Returns the config table or nil plus a reason.
+--
+-- The protocol is a flat sequence of key/value pushes terminated by "go",
+-- because this port's Thread:start() forwards no varargs into the chunk.
+function M.receive_config(channel, required, limit)
+    local cfg = {}
+    for _ = 1, (limit or 512) do
+        local key = channel:pop()
+        if key == nil then return nil, "config channel closed before \"go\"" end
+        if key == "go" then
+            for _, name in ipairs(required or {}) do
+                if cfg[name] == nil then
+                    return nil, "incomplete config: missing " .. name
+                end
+            end
+            return cfg
+        end
+        cfg[key] = channel:pop()
+    end
+    return nil, "config did not terminate"
+end
+
+return M

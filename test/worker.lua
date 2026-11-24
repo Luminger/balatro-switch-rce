@@ -1,4 +1,4 @@
--- bl.worker: the bootstrap every service worker runs before it can serve.
+-- launcher.worker: the bootstrap every service worker runs before it can serve.
 --
 -- This is the code that executes in a VM with no love.graphics, no
 -- love.timer, no package.path into the save and no BL. None of that can be
@@ -6,45 +6,45 @@
 -- here and only the thread spawn itself stays hardware-only.
 return function(T, H)
     local ffi = require("ffi")
-    local worker = require("bl.worker")
+    local worker = require("launcher.worker")
 
     -- --------------------------------------------------- module loading
     do
         local sources = {
-            ["bl/one.lua"] = "return {name='one'}",
-            ["bl/two.lua"] = "return {name='two', dep=package.loaded['bl.one']}",
+            ["launcher/one.lua"] = "return {name='one'}",
+            ["launcher/two.lua"] = "return {name='two', dep=package.loaded['launcher.one']}",
         }
         local read = function(name) return sources[name] end
         local loaded = {}
         local mods, why = worker.load_modules(read, {
-            {"bl/one.lua", "bl.one"}, {"bl/two.lua", "bl.two"}}, loaded)
+            {"launcher/one.lua", "launcher.one"}, {"launcher/two.lua", "launcher.two"}}, loaded)
         T.check("modules load from the save", mods ~= nil, why)
         T.check("each module is registered under its require name",
-                loaded["bl.one"].name == "one" and loaded["bl.two"].name == "two")
+                loaded["launcher.one"].name == "one" and loaded["launcher.two"].name == "two")
         -- Order matters: a worker loads bridge modules before the ones
         -- that require them.
         T.check("a module can see those loaded before it",
-                mods["bl.two"].dep == nil or mods["bl.two"].dep.name == "one")
+                mods["launcher.two"].dep == nil or mods["launcher.two"].dep.name == "one")
 
         local none, why2 = worker.load_modules(function() return nil end,
-                                               {{"bl/missing.lua", "bl.missing"}}, {})
+                                               {{"launcher/missing.lua", "launcher.missing"}}, {})
         T.check("a missing module source is reported, not ignored",
                 none == nil and tostring(why2):find("cannot read", 1, true) ~= nil)
 
         local bad, why3 = worker.load_modules(
             function() return "this is not lua %%%" end,
-            {{"bl/bad.lua", "bl.bad"}}, {})
+            {{"launcher/bad.lua", "launcher.bad"}}, {})
         T.check("a module that will not compile names the file",
-                bad == nil and tostring(why3):find("bl/bad.lua", 1, true) ~= nil)
+                bad == nil and tostring(why3):find("launcher/bad.lua", 1, true) ~= nil)
 
         local raises, why4 = worker.load_modules(
             function() return "error('module exploded')" end,
-            {{"bl/boom.lua", "bl.boom"}}, {})
+            {{"launcher/boom.lua", "launcher.boom"}}, {})
         T.check("a module that raises while loading is reported",
                 raises == nil and tostring(why4):find("exploded", 1, true) ~= nil)
 
         local empty = select(2, worker.load_modules(function() return "" end,
-                                                    {{"bl/e.lua", "bl.e"}}, {}))
+                                                    {{"launcher/e.lua", "launcher.e"}}, {}))
         T.check("an empty source is not a module",
                 tostring(empty):find("cannot read", 1, true) ~= nil)
     end
@@ -82,13 +82,13 @@ return function(T, H)
 
         -- A worker must not write the save's log: main owns that file and a
         -- second writer is an unresolved question.
-        T.check("bl.log is stubbed so a worker cannot append to the save",
-                loaded["bl.log"].log() == nil
-                and loaded["bl.log"].stage() == nil)
+        T.check("launcher.log is stubbed so a worker cannot append to the save",
+                loaded["launcher.log"].log() == nil
+                and loaded["launcher.log"].stage() == nil)
         T.check("the log stub still runs what it is handed",
-                loaded["bl.log"].try(nil, function(x) return x * 2 end, 21) == 42)
-        T.check("bl.stamp reports the worker build",
-                loaded["bl.stamp"].compute() == "test-worker")
+                loaded["launcher.log"].try(nil, function(x) return x * 2 end, 21) == 42)
+        T.check("launcher.fingerprint reports the worker build",
+                loaded["launcher.fingerprint"].compute() == "test-worker")
         T.check("shims refuse without a victim",
                 not pcall(worker.install_shims, {love = {}, info = {},
                                                  setglobal = function() end}))

@@ -24,7 +24,7 @@
             # Build driver, metadata encoder and RPC client (stdlib only),
             # plus Pillow for the screenshot renderer (tools/screenshot.py).
             (pkgs.python3.withPackages (ps: [ ps.pillow ]))
-            # Lua syntax checks, offline test harness and the stamp.lua
+            # Lua syntax checks, offline test harness and the fingerprint.lua
             # fingerprint cross-check.
             pkgs.luajit
           ];

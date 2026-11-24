@@ -1,6 +1,6 @@
 return function(T,H)
     local check=T.check
-    local awake=require('bl.awake')
+    local awake=require('launcher.awake')
     local state,calls=false,{}
     local backend={
         set=function(_,value)
@@ -54,16 +54,16 @@ return function(T,H)
     -- Wire the app lifecycle through the hooks without invoking any native
     -- code or asking LÖVE to restart the Lua state.
     H.install();H.reset_modules()
-    local info={sdk_base=0x10000000,off=require('bl.offsets')['1.0.1f-FULL'].sdk}
-    package.loaded['bl.resolve']={version=function()return 'test' end,
+    local info={sdk_base=0x10000000,off=require('launcher.offsets')['1.0.1f-FULL'].sdk}
+    package.loaded['launcher.resolve']={version=function()return 'test' end,
         resolve=function()return info end}
     local enabled,disabled,resumed=0,0,0
-    package.loaded['bl.awake']={new=function() return {
+    package.loaded['launcher.awake']={new=function() return {
         enable=function() enabled=enabled+1;return true end,
         disable=function() disabled=disabled+1;return true end,
         on_resume=function() resumed=resumed+1;return true end,
     } end}
-    package.loaded['bl.socket']={new=function() return {
+    package.loaded['launcher.socket']={new=function() return {
         ip='127.0.0.1',initialize=function()return true end,
         listener=function(_,port)return port end,close=function()return 0 end,
         transport=function()return {
@@ -73,7 +73,7 @@ return function(T,H)
             close=function()return 0 end,
         }end,
     }end}
-    local app=require('bl.app').boot()
+    local app=require('launcher.app').boot()
     function love.update()end
     function love.draw()end
     for _=1,3 do love.update(1/60);love.draw() end

@@ -5,7 +5,7 @@ archive for a given LÖVE-on-Switch target: the Nintendo application id and
 save sizes written into JKSV metadata, the save-identity directory that
 shadows the romfs tree, which files go into the archive, and which per-build
 sanity checks the launcher's source supports (the Balatro tree ships an
-on-console fingerprint computed by `bl/stamp.lua`; third-party ports need
+on-console fingerprint computed by `launcher/fingerprint.lua`; third-party ports need
 not). Add a new dict here and `build.py --game <name>` picks it up.
 
 To add a game: vendor its launcher sources under `games/<name>/src/`, pick
@@ -14,7 +14,7 @@ an identity string, record the application id and save/journal sizes from
 extensions ship. The root files (`top_level`) are the entry points the
 title loads first (conf.lua and/or main.lua); everything else is collected
 from `collect` ((subdir, extensions) tuples). Set `fingerprint=True` only
-if the sources include a `stamp.lua` whose TRACKED list matches the
+if the sources include a `fingerprint.lua` whose TRACKED list matches the
 archive's tracked extensions; the cross-check is how build.py proves that
 the on-console identity will read back the same value.
 """
@@ -45,7 +45,7 @@ class Game:
     collect: tuple[tuple[str, tuple[str, ...]], ...]
     # Shipped-but-not-fingerprinted files (relative-path -> source path).
     license_files: dict[str, Path] = field(default_factory=dict)
-    fingerprint: bool = False   # run stamp.lua cross-check of the FNV-1a identity
+    fingerprint: bool = False   # run fingerprint.lua cross-check of the FNV-1a identity
     tests: bool = False         # run test/run.lua and test/test_*.py before packing
 
 
@@ -61,12 +61,12 @@ GAMES: dict[str, Game] = {
         src=HERE / "src",
         top_level=(("conf.lua", "conf.lua"), ("main.lua", "main.lua")),
         collect=(
-            ("bl", (".lua",)),
+            ("launcher", (".lua",)),
             ("workers", (".lua",)),
-            ("bl/assets", (".ttf",)),
+            ("launcher/assets", (".ttf",)),
         ),
         license_files={
-            "bl/assets/OFL.txt": HERE / "src" / "bl" / "assets" / "OFL.txt",
+            "launcher/assets/OFL.txt": HERE / "src" / "launcher" / "assets" / "OFL.txt",
         },
         fingerprint=True,
         tests=True,

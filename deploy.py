@@ -9,7 +9,7 @@ implicitly: an untested restart method must not strand the FTP lifeline.
 
 Staging needs the launcher's own `stamp` module to report a runtime
 fingerprint, so it only applies to games whose tree ships one (today:
-Balatro). The stamp-less third-party ports in `games.py` are build-and-restore
+Balatro). The fingerprint-less third-party ports in `games.py` are build-and-restore
 only; this script refuses them rather than staging bytes it cannot verify.
 
 Usage: python3 deploy.py 192.168.131.151 --expect fc1c9d2d
@@ -38,7 +38,7 @@ def remote_eval(host: str, body: str) -> str:
 
 
 def remote_identity(host: str) -> tuple[str, int, int]:
-    text = remote_eval(host, 'local id,n,bytes=require("bl.stamp").compute();'
+    text = remote_eval(host, 'local id,n,bytes=require("launcher.fingerprint").compute();'
                              'return string.format("%s|%d|%d",id,n,bytes)')
     m = re.fullmatch(r"([0-9a-f]{8})\|(\d+)\|(\d+)", text)
     if not m:
@@ -47,12 +47,12 @@ def remote_identity(host: str) -> tuple[str, int, int]:
 
 
 def remote_files(host: str) -> list[str]:
-    text = remote_eval(host, 'return table.concat(require("bl.stamp").files(),";")')
+    text = remote_eval(host, 'return table.concat(require("launcher.fingerprint").files(),";")')
     paths = text.split(";") if text else []
-    # Mirrors TRACKED in src/bl/stamp.lua: launcher code plus launcher
+    # Mirrors TRACKED in src/launcher/fingerprint.lua: launcher code plus launcher
     # assets, in the launcher's own directories only.
-    allowed = re.compile(r"(?:bl/|workers/)?[A-Za-z0-9_-]+\.lua"
-                         r"|bl/assets/[A-Za-z0-9_-]+\.ttf")
+    allowed = re.compile(r"(?:launcher/|workers/)?[A-Za-z0-9_-]+\.lua"
+                         r"|launcher/assets/[A-Za-z0-9_-]+\.ttf")
     if not paths or any(not allowed.fullmatch(p) for p in paths) \
             or len(paths) != len(set(paths)):
         raise RuntimeError(f"invalid remote listing: {paths!r}")
@@ -86,7 +86,7 @@ def remove_files(host: str, paths: list[str]) -> None:
     result = remote_eval(host,
         'local paths={' + quoted + '};local out={};'
         'for _,p in ipairs(paths) do out[#out+1]=tostring(love.filesystem.remove(p)) end;'
-        'local committed=love.filesystem.append("bl_log.txt","[SYS] removed obsolete Lua\\n");'
+        'local committed=love.filesystem.append("launcher_log.txt","[SYS] removed obsolete Lua\\n");'
         'return table.concat(out,",").."|"..tostring(committed)')
     if result != ",".join("true" for _ in paths) + "|true":
         raise RuntimeError(f"remote file cleanup failed: {result!r} for {paths!r}")
@@ -113,7 +113,7 @@ def main() -> int:
 
     game = game_registry.get(args.game)
     if not game.fingerprint:
-        ap.error(f"{game.display_name} ships no stamp module, so a staged tree cannot be "
+        ap.error(f"{game.display_name} ships no fingerprint module, so a staged tree cannot be "
                  "verified against the running process; build and restore the save instead")
 
     source = build.collect(game)
@@ -163,7 +163,7 @@ def main() -> int:
             raise
         print(f"STAGED {target_id} ({count} Lua files, {size}B).")
         print("The running process still uses its loaded modules. Relaunch the title once;")
-        print("then verify RPC/FTP and remove old bl_boots.txt/bl_net_enabled via RPC.")
+        print("then verify RPC/FTP and remove old launcher_boots.txt/launcher_net_enabled via RPC.")
         return 0
     finally:
         ftp.close()

@@ -15,18 +15,18 @@
 
 function love.load()
     -- conf.lua normally booted the launcher already; reuse it if so.
-    local ok, mod = pcall(require, "bl.app")
+    local ok, mod = pcall(require, "launcher.app")
     if ok then
         mod.boot()
     else
-        pcall(love.filesystem.append, "bl_log.txt", "[main] require bl.app: " .. tostring(mod) .. "\n")
+        pcall(love.filesystem.append, "launcher_log.txt", "[main] require launcher.app: " .. tostring(mod) .. "\n")
     end
 end
 
 -- Custom run loop. The stock LÖVE loop clears, draws and presents every
 -- frame; ours only enters the graphics block when the console actually
 -- needs one (a clock tick, a log event, a status change - see
--- bl.console's needs_frame), and presents ONLY frames that were drawn.
+-- launcher.console's needs_frame), and presents ONLY frames that were drawn.
 -- Presenting an undrawn buffer is what flickered; skipping both the
 -- draw and the present leaves the front buffer displaying the last
 -- frame, which this port's error handler has always relied on between
@@ -82,7 +82,7 @@ function love.errhand(msg)
     -- No G here, so no F_NO_ERROR_HAND: we can show the error ourselves.
     -- (The launcher replaces this with its own once hooks are installed.)
     local text = "standalone error:\n" .. tostring(msg) .. "\n\n" .. debug.traceback("", 2)
-    pcall(love.filesystem.append, "bl_log.txt", "[main] " .. text .. "\n")
+    pcall(love.filesystem.append, "launcher_log.txt", "[main] " .. text .. "\n")
     if not (love.graphics and love.event) then return end
     local font = love.graphics.newFont(14)
     while true do

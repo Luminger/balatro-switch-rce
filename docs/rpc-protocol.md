@@ -1,7 +1,7 @@
 # The launcher RPC protocol (JSONRPC/1)
 
 The launcher exposes an unauthenticated JSON-RPC 2.0 server on TCP 9026
-(FTP on 5000, PASV 5001). It is spoken by `bl_rpc.py` (library) and
+(FTP on 5000, PASV 5001). It is spoken by `launcher_rpc.py` (library) and
 `rpc.py` (CLI) in this repository.
 
 The server normally runs in a worker thread rather than the main one, so
@@ -71,14 +71,14 @@ worker keeps answering everyone else throughout.
 `load` compiles `source` and registers it under `package.loaded[name]`
 with reload semantics (an existing module is unloaded first). `digest` is
 the FNV-1a of the source (Lua double arithmetic, first 4 KiB) and matches
-`bl_rpc.fnv32a`.
+`launcher_rpc.fnv32a`.
 
 `journal` returns the server's ring of the last 64 requests:
 `{seq, method, digest, t0, t1, state, code, head}`. A request that lost
 its transport can be resolved after reconnecting by digest: state `done`
 plus a parseable `head` means the outcome is known (short replies are
 fully contained in the head); `running` means still executing; absent
-means it never arrived. `bl_rpc.BlRpcClient.settle(pending)` implements
+means it never arrived. `launcher_rpc.BlRpcClient.settle(pending)` implements
 this; there is deliberately no re-send API.
 
 `journal` entries carry `t0` and `t1` from the CONSOLE's clock, so
@@ -87,7 +87,7 @@ the client includes the network and the console's scheduler, which over
 Wi-Fi to a handheld is most of it - measured here, `return 41+1` cost
 0.17 ms on the console inside a 141 ms round trip. Anything
 timing-sensitive has to use the server's number, or it tunes for the
-network. `bl_rpc.BlRpcClient.timed()` returns both, and `rpc.py --time`
+network. `launcher_rpc.BlRpcClient.timed()` returns both, and `rpc.py --time`
 prints them side by side.
 
 `attest` is registered by whichever side serves. A worker-hosted server
@@ -123,7 +123,7 @@ connection is arbitrary Lua execution inside the title by design.
 ## Client
 
 ```python
-from bl_rpc import BlRpcClient, RpcError, RpcTransportError
+from launcher_rpc import BlRpcClient, RpcError, RpcTransportError
 with BlRpcClient("192.168.131.152") as c:
     c.eval("return 41+1")                 # -> 42
     c.load("exp.mod", open("mod.lua").read())

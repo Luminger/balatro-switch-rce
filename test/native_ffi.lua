@@ -1,4 +1,4 @@
--- bl.ffi_call: the full-ABI bridge that replaces this title's missing
+-- launcher.native_call: the full-ABI bridge that replaces this title's missing
 -- lj_vm_ffi_call. These are the in-VM checks (classification, marshalling,
 -- refusals, frame geometry, the metatype surface). The exact-image gadget
 -- bytes and the full chain replay live in test/test_ffi_call.py, and the
@@ -6,8 +6,8 @@
 return function(T, H)
     local check = T.check
     local ffi = require("ffi")
-    local fc = require("bl.ffi_call")
-    local off = require("bl.offsets")["1.0.1f-FULL"].sdk
+    local fc = require("launcher.native_call")
+    local off = require("launcher.offsets")["1.0.1f-FULL"].sdk
 
     -- A stand-in image: construct() only writes memory and reads the capture
     -- gadget's first word, so no real SDK is needed to test the layout.
@@ -184,7 +184,7 @@ return function(T, H)
     -- build (a Lua __tostring kills the process on the first tostring(), a
     -- Lua __call on the first invocation), so the surface must not use them.
     local code = {}
-    for line in io.lines("src/bl/ffi_call.lua") do
+    for line in io.lines("src/launcher/native_call.lua") do
         if not line:find("^%s*%-%-") then code[#code + 1] = line end
     end
     code = table.concat(code, "\n")
@@ -215,15 +215,15 @@ return function(T, H)
     -- ------------------------------------------------- safe metatype guard
     -- The build's ->cont_dispatch has no FFI guard, so a Lua metamethod on a
     -- cdata branches to address 0. M.metatype refuses exactly those shapes.
-    local okmt, cterr = pcall(fc.metatype, ffi, "bl_probe_mt_t", { __call = function() end })
+    local okmt, cterr = pcall(fc.metatype, ffi, "launcher_probe_mt_t", { __call = function() end })
     check("metatype refuses a Lua __call", not okmt and
           tostring(cterr):find("fatal on this LuaJIT build"), tostring(cterr))
     for _, mm in ipairs({"__tostring", "__add", "__eq", "__len", "__pairs", "__concat"}) do
-        local ok2, e2 = pcall(fc.metatype, ffi, "bl_probe_mt_t", { [mm] = function() end })
+        local ok2, e2 = pcall(fc.metatype, ffi, "launcher_probe_mt_t", { [mm] = function() end })
         check("metatype refuses a Lua " .. mm, not ok2 and
               tostring(e2):find("fatal on this LuaJIT build"), tostring(e2))
     end
-    local ok3, e3 = pcall(fc.metatype, ffi, "bl_probe_mt_t", { __index = function() end })
+    local ok3, e3 = pcall(fc.metatype, ffi, "launcher_probe_mt_t", { __index = function() end })
     check("metatype refuses a function __index", not ok3 and
           tostring(e3):find("must be a TABLE"), tostring(e3))
     check("every fatal metamethod carries a reason",
@@ -234,8 +234,8 @@ return function(T, H)
               return true
           end)())
     -- a table __index is the shape that survives, and it is passed through
-    pcall(ffi.cdef, "typedef struct { int v; } bl_probe_mt_t;")
-    local okt, ct2 = pcall(fc.metatype, ffi, "bl_probe_mt_t",
+    pcall(ffi.cdef, "typedef struct { int v; } launcher_probe_mt_t;")
+    local okt, ct2 = pcall(fc.metatype, ffi, "launcher_probe_mt_t",
                            { __index = { konst = 42, m = function(self) return "M" end } })
     check("metatype allows a table __index", okt, tostring(ct2))
     if okt then
@@ -244,19 +244,19 @@ return function(T, H)
               obj.v == 7 and obj.konst == 42 and obj:m() == "M")
     end
 
-    -- bl/socket.lua must default to this module: it is the only bridge left.
+    -- launcher/socket.lua must default to this module: it is the only bridge left.
     do
-        local sock = require("bl.socket").new(ffi, "function: 0x1", info)
-        check("bl/socket.lua defaults to ffi_call.gp_invoke",
+        local sock = require("launcher.socket").new(ffi, "function: 0x1", info)
+        check("launcher/socket.lua defaults to ffi_call.gp_invoke",
               sock.dispatch == fc.gp_invoke)
     end
 
     -- ---------------------------------------------- the love.ffi surface
-    -- bl/call.lua is the project's native base: the full-ABI interface must
+    -- launcher/native.lua is the project's native base: the full-ABI interface must
     -- be the primary surface, with the proven GP bridge kept for the socket
     -- stack, and ffi itself still reachable for cdefs/casts/reads.
     do
-        local call = require("bl.call")
+        local call = require("launcher.native")
         local love_table = {}
         local victim = setmetatable({}, { __tostring = function() return "function: 0x1234abcd" end })
         local backend_args = nil
@@ -280,10 +280,10 @@ return function(T, H)
         check("declared callables are describable",
               tostring(api.describe(fn)):find("native<0x2000>"))
         check("the guarded metatype refuses a fatal shape through love.ffi",
-              not pcall(api.metatype, "bl_probe_mt_t", { __call = function() end }))
+              not pcall(api.metatype, "launcher_probe_mt_t", { __call = function() end }))
     end
 
-    -- ------------------------------- drop-in dispatch for bl/socket.lua
+    -- ------------------------------- drop-in dispatch for launcher/socket.lua
     -- socket.lua calls dispatch(ffi, victim, info, target, args) and reads
     -- .raw/.int32/.int64; gp_invoke must keep that contract exactly, or the
     -- whole network stack silently changes behaviour.
@@ -344,7 +344,7 @@ return function(T, H)
           rok == nil and tostring(rwhy):find("wrong SDK bytes"), tostring(rwhy))
     check("a refused image does not latch ready", fc.ready == nil)
     local code2 = {}
-    for line in io.lines("src/bl/ffi_call.lua") do
+    for line in io.lines("src/launcher/native_call.lua") do
         if not line:find("^%s*%-%-") then code2[#code2 + 1] = line end
     end
     code2 = table.concat(code2, "\n")

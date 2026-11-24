@@ -1,4 +1,4 @@
--- bl.sync: the native primitives behind the shared-memory transport.
+-- launcher.sync: the native primitives behind the shared-memory transport.
 --
 -- The SVCs themselves cannot run offline, so what is checked here is
 -- everything that decides WHETHER they run: the instruction-word scan, the
@@ -7,7 +7,7 @@
 -- which on hardware is a fault rather than an error return.
 return function(T, H)
     local ffi = require("ffi")
-    local sync = require("bl.sync")
+    local sync = require("launcher.sync")
 
     -- A stand-in image: a scratch buffer we can plant gadgets in.
     local SIZE = 0x4000

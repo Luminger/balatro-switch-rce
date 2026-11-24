@@ -25,12 +25,12 @@ quit/relaunch request. The FS exploit host has a bounded, read-only helper
 for that preflight. It does not contact Nintendo servers.
 
 This is distinct from *network rebind* inside a still-running launcher:
-on an IP change or sleep/wake, `bl.app` can stop/reopen its own RPC/FTP
+on an IP change or sleep/wake, `launcher.app` can stop/reopen its own RPC/FTP
 listeners without exiting the title. That path remains.
 
 ## Keep the screen awake: applet state, not frame rendering
 
-The launcher uses `bl/awake.lua` to request an auto-sleep-disabled applet
+The launcher uses `launcher/awake.lua` to request an auto-sleep-disabled applet
 section and read back its state. In the exact Balatro 1.0.1o SDK image,
 `BeginAutoSleepDisabledSection` at `sdk+0x1d6890` uses the
 `ISelfController` vtable at `+0x138`; `IsAutoSleepDisabled` at

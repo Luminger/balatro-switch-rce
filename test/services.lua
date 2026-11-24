@@ -1,4 +1,4 @@
--- bl.services: the service wiring shared by the main thread and workers.
+-- launcher.services: the service wiring shared by the main thread and workers.
 --
 -- These checks exist because the worker code paths cannot be exercised
 -- offline any other way. Every dependency is injected, so the whole module
@@ -9,7 +9,7 @@
 -- harness could not see shipped to hardware because the code under test
 -- was reachable only on the device.
 return function(T, H)
-    local services = require("bl.services")
+    local services = require("launcher.services")
 
     -- A socket adapter stand-in that records every listener and close.
     local function fake_socket(fail_on)

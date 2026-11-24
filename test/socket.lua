@@ -1,7 +1,7 @@
 return function(T,H)
     local check=T.check
     local ffi=require("ffi")
-    local off=require("bl.offsets")["1.0.1f-FULL"].sdk
+    local off=require("launcher.offsets")["1.0.1f-FULL"].sdk
     -- ffi_call's construct reads capture bytes at sdk_base+off.fiber_capture;
     -- allocate a real buffer so the read doesn't segfault in tests.
     local sdk_buf=ffi.new("uint8_t[?]",off.fiber_capture+8)
@@ -20,7 +20,7 @@ return function(T,H)
             -- struct by value (the first hardware startup blocker). The
             -- pointer now lands in the context's x1 slot, not on the pop
             -- stack, because ffi_call installs arguments via ctx_restore.
-            local fc=require("bl.ffi_call")
+            local fc=require("launcher.native_call")
             local frame=fc.construct(ffi,info,fc.gp_plan(#args),target,
                                      select(1,fc.marshal(ffi,fc.gp_plan(#args),
                                             unpack(args,1,#args))))
@@ -54,7 +54,7 @@ return function(T,H)
         return {raw=raw,int32=ffi.cast("int32_t",raw),
                 int64=ffi.cast("int64_t",raw)}
     end
-    local socket=require("bl.socket").new(ffi,function()end,info,fake_sdk)
+    local socket=require("launcher.socket").new(ffi,function()end,info,fake_sdk)
     check("no SDK operation at module load",#calls==0)
     check("nifm and socket initialize with retained pool/IP",socket:initialize()==true
           and socket.pool~=nil and socket.ip=="192.168.131.151")
@@ -82,7 +82,7 @@ return function(T,H)
           socket:refresh_ip()==true and socket.ip=="192.168.131.25")
 
     local not_ready_calls=0
-    local waiting=require("bl.socket").new(ffi,function()end,info,
+    local waiting=require("launcher.socket").new(ffi,function()end,info,
         function(_,_,_,target,args)
             local name
             for key,value in pairs(off) do
