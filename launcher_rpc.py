@@ -123,6 +123,38 @@ class JournalOutcome:
         return int(self.entry.get("code", -1))
 
 
+# --------------------------------------------------------------- payloads
+# A bundled payload is a self-contained Lua file that returns a spec table;
+# see payloads/README.md and src/launcher/payload.lua.
+#
+# The file is wrapped in a function rather than quoted into a string, so
+# nothing has to be escaped and a syntax error inside a payload is reported
+# against the payload's own lines.
+#
+# Payloads run on the MAIN thread. The worker that normally serves RPC has
+# no-op log and fingerprint stubs and a shim love, so a payload evaluated
+# there would answer from a state that merely looks like the launcher.
+PAYLOAD_TARGET = "main"
+
+
+def lua_args(args: list[str]) -> str:
+    """Render CLI arguments as a Lua table literal of strings."""
+    rendered = []
+    for a in args:
+        body = a.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+        rendered.append('"' + body + '"')
+    return "{" + ", ".join(rendered) + "}"
+
+
+def payload_chunk(source: str, args: list[str] | None = None) -> str:
+    """Wrap a payload file into a chunk the launcher can evaluate."""
+    return ("local spec = (function()\n"
+            + source
+            + "\nend)()\n"
+            + "return require('launcher.payload').invoke(spec, "
+            + lua_args(args or []) + ")\n")
+
+
 class BlRpcClient:
     def __init__(self, host: str, port: int = DEFAULT_PORT, timeout: float = 15.0):
         self.host = host
@@ -247,6 +279,12 @@ class BlRpcClient:
         if timeout is not None:
             params["timeout"] = timeout
         return self.call("eval", params)
+
+    def payload(self, source: str, args: list[str] | None = None,
+                timeout: float | None = None) -> Any:
+        """Push and run a bundled payload. Always on the main thread."""
+        return self.eval(payload_chunk(source, args), target=PAYLOAD_TARGET,
+                         timeout=timeout)
 
     def load(self, name: str, source: str) -> dict:
         return self.call("load", {"name": name, "source": source})

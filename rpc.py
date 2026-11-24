@@ -13,6 +13,8 @@ Usage:
   rpc.py <ip> 'return 2+2'
   rpc.py <ip> --file chunk.lua
   rpc.py <ip> --file chunk.lua --as my.module     (load, not eval)
+  rpc.py <ip> --payload payloads/manifest.lua     (push a bundled payload)
+  rpc.py <ip> --payload payloads/manifest.lua lines        (with arguments)
   rpc.py <ip> --method ping | journal | attest
 """
 from __future__ import annotations
@@ -38,15 +40,21 @@ def main() -> int:
                     help="send this file's contents as the chunk")
     ap.add_argument("--as", dest="modname",
                     help="with --file: load as this module instead of evaluating")
+    ap.add_argument("--payload", type=pathlib.Path,
+                    help="push a bundled payload (payloads/*.lua); positional "
+                         "arguments are passed to its run()")
     ap.add_argument("--method", choices=["ping", "journal", "attest"],
                     help="call a built-in method instead of eval")
     ap.add_argument("-t", "--timeout", type=float, default=15.0)
     args = ap.parse_args()
 
+    if args.payload and (args.file or args.modname or args.method):
+        ap.error("--payload cannot be combined with --file, --as or --method")
+
     chunk = None
     if args.file:
         chunk = args.file.read_text()
-    elif args.request and not args.method:
+    elif args.request and not (args.method or args.payload):
         chunk = " ".join(args.request)
 
     try:
@@ -58,6 +66,13 @@ def main() -> int:
                     print(json.dumps(entry, ensure_ascii=False))
             elif args.method == "attest":
                 print(json.dumps(client.attest(), indent=2))
+            elif args.payload:
+                # Positional arguments go to the payload, not to eval.
+                result = client.payload(args.payload.read_text(), list(args.request))
+                if isinstance(result, str):
+                    sys.stdout.write(result.rstrip("\n") + "\n")
+                else:
+                    print(json.dumps(result, ensure_ascii=False))
             elif args.modname:
                 if chunk is None:
                     ap.error("--as requires --file")

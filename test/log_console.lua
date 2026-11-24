@@ -34,7 +34,14 @@ return function(T,H)
     check("no boot count or uptime",not H.files["launcher_boots.txt"]
           and not H.log():find("uptime") and not H.log():find("boot #"))
     check("manifest identifies installed Lua",#log.manifest==3 and log.build_id:match("^%x%x%x%x%x%x%x%x$"))
-    check("file log retains per-file hashes",H.log():find("%[HASH%]")~=nil)
+    -- The per-file hashes are NOT logged at boot: they went in front of
+    -- every operator and into the save's log file on every launch, for a
+    -- fact that is wanted rarely. payloads/manifest.lua reports them on
+    -- demand; log.manifest above stays in memory for the paths that have
+    -- no RPC to push a payload over.
+    check("boot does not dump per-file hashes",H.log():find("%[HASH%]")==nil)
+    check("the aggregate identity is still logged once",
+          H.log():find("%[BOOT%].*image %x%x%x%x%x%x%x%x")~=nil)
     local getDirectoryItems=love.filesystem.getDirectoryItems
     love.filesystem.getDirectoryItems=function(dir)
         if dir=="workers" then error("directory does not exist") end
@@ -48,9 +55,11 @@ return function(T,H)
     check("contained Lua errors are logged",log.try("synthetic",function()error("boom")end)==nil
           and H.log():find("%[ERROR%] synthetic")~=nil)
 
-    -- Layout contract: ONE status bar, then log. The manifest is log
-    -- content, so no widget may sit between the bar and the first event.
-    check("manifest hashes are ordinary log events",(function()
+    -- When the image is unknown there is no RPC to push a payload over, so
+    -- that one path still puts the manifest on screen - as ordinary log
+    -- content, with no widget between the status bar and the first event.
+    check("the manifest can still be dumped on demand",log.dump_manifest("[HASH]")
+          and (function()
         for _,line in ipairs(log.lines) do
             if line:find("[HASH]",1,true) then return true end
         end

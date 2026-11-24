@@ -680,7 +680,7 @@ return function(T,H)
 
         -- ------------------------------------------------ eval targeting
         -- A worker-hosted server runs in its own VM but must still be able
-        -- to run chunks in the main thread's state, where BL lives. An
+        -- to run chunks in the main thread's state, where the launcher table lives. An
         -- unreachable target is an error: silently running a chunk in the
         -- wrong state would read the wrong globals and answer wrongly.
         do
@@ -753,7 +753,7 @@ return function(T,H)
             -- The deferred path: no reply until the forwarder settles,
             -- and the server keeps stepping in the meantime.
             local before=w.ask({jsonrpc="2.0",id=3,method="eval",
-                                params={chunk="return BL.state",target="main"}},20)
+                                params={chunk="return __LAUNCHER.state",target="main"}},20)
             check("a forwarded eval does not reply while main is working",
                   #before==2)
             check("the client stays connected while its reply is parked",

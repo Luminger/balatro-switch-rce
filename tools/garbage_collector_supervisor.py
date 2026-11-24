@@ -39,7 +39,7 @@ def wait_up(max_wait: float = 3600.0) -> str:
     deadline = time.time() + max_wait
     while time.time() < deadline:
         try:
-            return call("return string.format('%s/%s',BL.log.build_id,BL.state)",
+            return call("return string.format('%s/%s',__LAUNCHER.log.build_id,__LAUNCHER.state)",
                         6.0).strip()
         except (OSError, ConnectionError, socket.timeout):
             time.sleep(3.0)

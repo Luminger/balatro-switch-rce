@@ -172,7 +172,7 @@ function M.new(io, listener, options)
     -- never reach across a thread boundary for anything on a timing path.
     --
     -- "main" is the launcher's own state: a SHARED STORE and the
-    -- orchestrator (BL, the console, relaunch), never a fast path. Main
+    -- orchestrator (the launcher table, the console, relaunch), never a fast path. Main
     -- pumps events, runs update, may paint a whole console frame and
     -- blocks outright for the duration of any native call it makes, so a
     -- main-target round trip has variable, unbounded latency. Use it for

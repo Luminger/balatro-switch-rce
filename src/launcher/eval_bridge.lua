@@ -1,7 +1,8 @@
 -- Cross-thread eval: a worker-hosted RPC server asking the MAIN thread's
 -- Lua state to run a chunk.
 --
--- WHAT THIS IS FOR. Main is a shared store and the orchestrator: BL, the
+-- WHAT THIS IS FOR. Main is a shared store and the orchestrator: the launcher
+-- table, the
 -- console and the save-commit stage records. Work does not
 -- belong there - the race tooling runs in workers, and `eval` targets the
 -- state serving the connection by default. This path exists for the

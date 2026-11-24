@@ -1,7 +1,7 @@
 -- launcher.worker: the bootstrap every service worker runs before it can serve.
 --
 -- This is the code that executes in a VM with no love.graphics, no
--- love.timer, no package.path into the save and no BL. None of that can be
+-- love.timer, no package.path into the save and no launcher table. None of that can be
 -- reproduced offline - but all of it is injected, so the logic is checked
 -- here and only the thread spawn itself stays hardware-only.
 return function(T, H)
@@ -67,7 +67,7 @@ return function(T, H)
         local globals = {}
         local loaded = {}
         local info = {sdk_base = 0x1000, off = {}}
-        local BL = worker.install_shims{
+        local launcher = worker.install_shims{
             love = love_tbl, victim = love_tbl.filesystem.getInfo,
             ffi = ffi, info = info, loaded = loaded, build_id = "test-worker",
             setglobal = function(k, v) globals[k] = v end}
@@ -76,9 +76,9 @@ return function(T, H)
         -- victim only has to BE a C function - its body never runs.
         T.check("love.graphics.present is the victim C function",
                 love_tbl.graphics.present == love_tbl.filesystem.getInfo)
-        T.check("BL looks like a serving launcher to the chain",
-                BL.state == "serving" and BL.info == info and BL.ffi == ffi
-                and globals.BL == BL)
+        T.check("the launcher table looks like a serving launcher to the chain",
+                launcher.state == "serving" and launcher.info == info
+                and launcher.ffi == ffi and globals.__LAUNCHER == launcher)
 
         -- A worker must not write the save's log: main owns that file and a
         -- second writer is an unresolved question.

@@ -21,8 +21,8 @@ local function code_hex(addr, n)
     return table.concat(b)
 end
 
-function M.native_backend(BL)
-    local info=BL and BL.info
+function M.native_backend(launcher)
+    local info=launcher and launcher.info
     -- The profile naming the entry point IS the capability check; an equality
     -- test on some unrelated gadget address only looked like one.
     local getter_rva=info and info.off and info.off.auto_sleep_getter
@@ -66,9 +66,9 @@ function M.native_backend(BL)
     }
 end
 
-function M.new(BL,backend)
+function M.new(launcher,backend)
     local reason
-    if not backend then backend,reason=M.native_backend(BL) end
+    if not backend then backend,reason=M.native_backend(launcher) end
     if not backend then return nil,reason end
     local self={held=false,backend=backend}
     function self:query()

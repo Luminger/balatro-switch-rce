@@ -145,6 +145,65 @@ class CallTests(unittest.TestCase):
         self.assertFalse(outcome.resolved)
 
 
+class PayloadTests(unittest.TestCase):
+    """The wrapper must not alter a payload's source or its line numbers."""
+
+    SOURCE = 'return {\n    payload = "x",\n    run = function() return "]]" end,\n}'
+
+    def test_source_is_embedded_verbatim(self):
+        chunk = launcher_rpc.payload_chunk(self.SOURCE)
+        # Wrapped as a function body, never quoted: a payload containing
+        # Lua's own string delimiters cannot break out of the chunk.
+        self.assertIn(self.SOURCE, chunk)
+        self.assertTrue(chunk.startswith("local spec = (function()\n"))
+        self.assertIn("require('launcher.payload').invoke(spec, {})", chunk)
+
+    def test_payload_keeps_its_own_line_numbers(self):
+        # One wrapper line before the source, so a reported line number is
+        # the payload's line plus one and stays trivially correctable.
+        chunk = launcher_rpc.payload_chunk(self.SOURCE)
+        self.assertEqual(chunk.splitlines().index(self.SOURCE.splitlines()[0]), 1)
+
+    def test_arguments_render_as_lua_strings(self):
+        self.assertEqual(launcher_rpc.lua_args([]), "{}")
+        self.assertEqual(launcher_rpc.lua_args(["lines"]), '{"lines"}')
+        self.assertEqual(launcher_rpc.lua_args(["a", "b"]), '{"a", "b"}')
+        # Quotes, backslashes and newlines are escaped, so an argument
+        # cannot terminate the literal and inject Lua.
+        self.assertEqual(launcher_rpc.lua_args(['he said "hi"']),
+                         '{"he said \\"hi\\""}')
+        self.assertEqual(launcher_rpc.lua_args(["back\\slash"]),
+                         '{"back\\\\slash"}')
+        self.assertEqual(launcher_rpc.lua_args(["two\nlines"]), '{"two\\nlines"}')
+
+    def test_bundled_payloads_are_wrappable(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        found = sorted((root / "payloads").glob("*.lua"))
+        self.assertTrue(found, "no bundled payloads found")
+        for path in found:
+            with self.subTest(payload=path.name):
+                chunk = launcher_rpc.payload_chunk(path.read_text(), ["arg"])
+                self.assertIn("invoke(spec, {\"arg\"})", chunk)
+
+    def test_payloads_run_on_the_main_thread(self):
+        # A worker's log and fingerprint modules are stubs, so a payload
+        # evaluated there would report from the wrong state.
+        self.assertEqual(launcher_rpc.PAYLOAD_TARGET, "main")
+        sent = {}
+
+        class Client(launcher_rpc.BlRpcClient):
+            def __init__(self):
+                pass
+
+            def eval(self, chunk, quota=None, target=None, timeout=None):
+                sent.update(chunk=chunk, target=target)
+                return "ok"
+
+        self.assertEqual(Client().payload(self.SOURCE, ["lines"]), "ok")
+        self.assertEqual(sent["target"], "main")
+        self.assertIn('{"lines"}', sent["chunk"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

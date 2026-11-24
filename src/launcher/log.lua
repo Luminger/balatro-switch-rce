@@ -139,6 +139,19 @@ local function build_id()
 end
 M.build = build_id
 
+-- Log the per-file manifest. Called where it earns its lines: when the
+-- image is unknown and an operator has to work out what is actually
+-- installed from the console alone, with no RPC to push a payload over.
+function M.dump_manifest(tag)
+    local ok, fingerprint = pcall(require, "launcher.fingerprint")
+    if not (ok and fingerprint.manifest_lines) then return false end
+    if not (M.manifest and #M.manifest > 0) then return false end
+    for _, line in ipairs(fingerprint.manifest_lines(M.manifest, 3)) do
+        M.log((tag or "[HASH]") .. " " .. line)
+    end
+    return true
+end
+
 function M.banner(version)
     local id, nfiles, nbytes, manifest, stamp = build_id()
     M.build_id, M.manifest = id, manifest or {}
@@ -147,14 +160,14 @@ function M.banner(version)
     -- Credits are a permanent footer in the console, not a log event: an
     -- event scrolls away, and attribution should not.
     append_file(M.timestamp() .. "  " .. M.CREDIT)
-    -- The installed-file manifest is ordinary log content, not a separate
-    -- always-on widget: it scrolls away with everything else, and the
-    -- append-only file keeps it for every launch.
-    if manifest and stamp then
-        for _, line in ipairs(stamp.manifest_lines(manifest, 3)) do
-            M.log("[HASH] " .. line)
-        end
-    end
+    -- The per-file manifest is deliberately NOT logged here. The aggregate
+    -- identity above is what tells two boots apart; the per-file hashes
+    -- matter only when something disagrees, and dumping them every launch
+    -- put dozens of lines in front of every operator and appended them to
+    -- the save's log file every time. They are a payload now:
+    --     rpc.py <ip> --payload payloads/manifest.lua
+    -- M.manifest stays populated in memory, so the unknown-image path and
+    -- the attest method still reach it without recomputing.
     return id
 end
 

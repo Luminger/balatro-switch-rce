@@ -108,7 +108,7 @@ local function rpc_options()
         end,
         on_event=rpc_event,
         eval_env=function(out)
-            local env={BL=M,log=log.log,print=function(...)
+            local env={__LAUNCHER=M,log=log.log,print=function(...)
                 local parts={}
                 for i=1,select("#",...) do
                     parts[#parts+1]=tostring(select(i,...))
@@ -448,6 +448,9 @@ local function bring_up()
         -- transfers and for Switch 2 compat-mode images we haven't profiled.
         log.log("[IMG] native path unavailable: "..tostring(why))
         log.log("[IMG] console UI is active; RPC/FTP require a known binary image")
+        -- No RPC here, so the manifest cannot be pulled with a payload: this
+        -- is the one place the per-file hashes have to go to the screen.
+        log.dump_manifest("[HASH]")
         M.state = "ui-only"
         return false
     end

@@ -14,7 +14,7 @@ end
 
 for _,name in ipairs({"log_console", "resolution", "native_core", "native_ffi",
                       "socket", "services", "worker", "rpc_host", "sync", "lock", "locked_filesystem", "cross_thread", "eval_bridge", "protocol", "app_network", "awake",
-                      "svc_survey"}) do
+                      "svc_survey", "payloads"}) do
     print("== "..name)
     H.install();H.reset_modules()
     require("test."..name)(T,H)

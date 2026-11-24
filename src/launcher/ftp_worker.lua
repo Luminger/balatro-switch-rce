@@ -2,7 +2,7 @@
 --
 -- A thread program, not a module: love.thread runs this file top to
 -- bottom in a fresh Lua state, so it assumes nothing - no package.path
--- into the save, no BL, no love.graphics, no love.timer - and builds what
+-- into the save, no launcher table, no love.graphics, no love.timer - and builds what
 -- it needs through launcher.worker.
 --
 -- WHY FTP IS HERE. Transferring a file is a long sequence of socket and

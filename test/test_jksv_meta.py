@@ -10,7 +10,10 @@ import jksv_meta
 
 class MetadataTests(unittest.TestCase):
     def test_fixed_revision_and_privacy(self):
-        data = jksv_meta.encode(timestamp=123456789)
+        balatro = game_registry.get("balatro")
+        data = jksv_meta.encode(timestamp=123456789, app_id=balatro.app_id,
+                                save_size=balatro.save_size,
+                                journal_size=balatro.journal_size)
         self.assertEqual(len(data), 86)
         self.assertEqual(data[:5], b"JKSV\x01")
         self.assertEqual(data[13:29], bytes(16))
@@ -24,11 +27,22 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(parsed["commit_id"], 0)
 
     def test_rejects_corruption(self):
-        valid = jksv_meta.encode(timestamp=123)
+        balatro = game_registry.get("balatro")
+        valid = jksv_meta.encode(timestamp=123, app_id=balatro.app_id,
+                                 save_size=balatro.save_size,
+                                 journal_size=balatro.journal_size)
         with self.assertRaises(ValueError):
             jksv_meta.decode(valid[:-1])
         with self.assertRaises(ValueError):
             jksv_meta.decode(b"BAD!" + valid[4:])
+
+    def test_identity_cannot_be_defaulted(self):
+        # A default app id would silently stamp one title's metadata onto
+        # another title's archive, which JKSV would happily restore.
+        with self.assertRaises(TypeError):
+            jksv_meta.encode(timestamp=1)
+        with self.assertRaises(TypeError):
+            jksv_meta.encode(timestamp=1, app_id=0x0100CD801CE5E000)
 
     def test_every_registered_game_round_trips(self):
         for name, game in sorted(game_registry.GAMES.items()):

@@ -10,10 +10,9 @@ create a new save and is not appropriate for importing into a different user.
 JKSV WIPEs the target save before restoring, which is intentional here: the
 launcher shadows main.lua and does not need the game's profile/settings files.
 
-The module-level APP_ID/SAVE_SIZE/JOURNAL_SIZE constants retain Balatro's
-values for backward compatibility with callers and tests that imported them
-before multi-game support; pass the app_id/save_size/journal_size keywords
-to target a different game.
+The application id and the two save sizes are REQUIRED: they identify which
+title's save this metadata describes, and a default would silently produce
+Balatro's values for another game. games.py is where they come from.
 """
 from __future__ import annotations
 
@@ -23,13 +22,9 @@ import time
 FORMAT = "<4sBQ16sQBBHQQIqqQB"
 SIZE = struct.calcsize(FORMAT)
 assert SIZE == 86
-APP_ID = 0x0100CD801CE5E000
-SAVE_SIZE = 16 * 1024 * 1024
-JOURNAL_SIZE = 16 * 1024 * 1024
 
-
-def encode(*, timestamp: int | None = None, app_id: int = APP_ID,
-           save_size: int = SAVE_SIZE, journal_size: int = JOURNAL_SIZE) -> bytes:
+def encode(*, app_id: int, save_size: int, journal_size: int,
+           timestamp: int | None = None) -> bytes:
     """Build privacy-safe metadata without reading any backup or user config."""
     if timestamp is None:
         timestamp = int(time.time())

@@ -2,7 +2,7 @@
 --
 -- This is a THREAD PROGRAM, not a module: love.thread.newThread runs this
 -- file top to bottom in a fresh Lua state. It must therefore assume
--- nothing - no package.path into the save, no BL, no love.graphics, no
+-- nothing - no package.path into the save, no launcher table, no love.graphics, no
 -- love.timer - and build what it needs through launcher.worker.
 --
 -- WHY RPC LIVES HERE. The main thread blocks: for the duration of any

@@ -2,7 +2,7 @@
 -- do anything useful, in one tested place.
 --
 -- A worker VM is not a small main state. It has no love.graphics, no
--- love.timer, no package.path pointing at the save, no BL, and no resolved
+-- love.timer, no package.path pointing at the save, no launcher table, and no resolved
 -- image. Each worker experiment rebuilt all of that inline, by hand, which
 -- is how the worker paths stayed untestable and drifted apart.
 --
@@ -72,9 +72,12 @@ function M.install_shims(env)
     -- GCfunc pointer before dispatch, so its body never runs.
     love_tbl.graphics = love_tbl.graphics or {}
     love_tbl.graphics.present = victim
-    local BL = {state = "serving", ffi = env.ffi, info = info,
-                log = {build_id = env.build_id or "worker"}}
-    env.setglobal("BL", BL)
+    -- Same name as the main thread exposes, so a chunk never has to ask
+    -- which state it landed in. The table is smaller here: no console, no
+    -- real log, no package.path into the save.
+    local launcher = {state = "serving", ffi = env.ffi, info = info,
+                      log = {build_id = env.build_id or "worker"}}
+    env.setglobal("__LAUNCHER", launcher)
     local loaded = env.loaded or package.loaded
     -- Nothing in a worker may append to the save's log: the main thread
     -- owns that file, and a second writer is an open question (see the
@@ -83,7 +86,7 @@ function M.install_shims(env)
                         try = function(_, f, ...) return f(...) end,
                         stage = function() end}
     loaded["launcher.fingerprint"] = {compute = function() return env.build_id or "worker" end}
-    return BL
+    return launcher
 end
 
 -- Measure the generic timer's frequency.
