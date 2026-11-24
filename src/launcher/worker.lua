@@ -111,7 +111,33 @@ function M.install_shims(env)
     -- Same name as the main thread exposes, so a chunk never has to ask
     -- which state it landed in. The table is smaller here: no console, no
     -- real log, no package.path into the save.
-    local launcher = {state = "serving", ffi = env.ffi, info = info,
+    -- The native-call surface, under the same name main publishes. A
+    -- worker has always been able to make native calls - its socket I/O is
+    -- nothing else - but the surface was not published here, so anything
+    -- staged into a worker had to rebuild it and guess the victim. A
+    -- service session, frames and threads all work from this thread; the
+    -- only difference from main is which function lends its GCfunc.
+    local native_call = require("launcher.native_call")
+    local call = {
+        ---@param ret string
+        ---@param args string[]
+        ---@param address integer
+        ---@return fun(...): any fn
+        ---@return launcher.native_call.plan plan the compiled signature
+        declare = function(ret, args, address)
+            return native_call.declare(env.ffi, victim, info, ret, args, address)
+        end,
+        ---@param target integer
+        ---@param args integer[]
+        ---@return table? result
+        ---@return string? reason
+        invoke = function(target, args)
+            return native_call.gp_invoke(env.ffi, victim, info, target, args)
+        end,
+        victim = victim,
+        raw = env.ffi,
+    }
+    local launcher = {state = "serving", ffi = env.ffi, info = info, call = call,
                       log = {build_id = env.build_id or "worker"}}
     env.setglobal("__LAUNCHER", launcher)
     local loaded = env.loaded or package.loaded
