@@ -46,6 +46,9 @@ local GET_FREE_SPACE, GET_TOTAL_SPACE = 11, 12
 -- fsp-srv reports a save held by a live mount as TargetLocked.
 local TARGET_LOCKED = 0xe02
 
+---@param info launcher.resolve.image? resolved image; a missing image is answered, not asserted
+---@return boolean ok
+---@return string? reason
 function M.available(info)
     for _, key in ipairs(M.OFFSET_KEYS) do
         if not (info and info.off and info.off[key]) then
@@ -62,6 +65,11 @@ end
 -- so "the SDK wrote exactly where it said it would" is verified rather than
 -- assumed. A mismatch between the counted and listed totals, a zero UID or
 -- a duplicate are all treated as "do not trust this list".
+---@param ffi table
+---@param call table native-call surface with declare()
+---@param info launcher.resolve.image
+---@return table[]? users {uid = <32 hex chars>, raw = <16 bytes>}
+---@return string? reason
 function M.list(ffi, call, info)
     assert(ffi and call and info and info.sdk_base, "accounts.list needs ffi, call and info")
     local ok, why = M.available(info)
@@ -125,6 +133,10 @@ end
 
 -- The nickname for one UID, over acc:u0. Opens an IProfile, reads its base
 -- record, closes it.
+---@param session table service session
+---@param uid_raw string 16 bytes
+---@return string? nickname
+---@return string? reason
 function M.nickname(session, uid_raw)
     assert(session and type(uid_raw) == "string" and #uid_raw == UID_BYTES,
            "accounts.nickname needs a session and a 16-byte UID")
@@ -169,6 +181,9 @@ end
 
 -- An fsp-srv session, initialised for this process. Kept separate because
 -- one session serves every user's save query.
+---@param session table service session
+---@return integer? root fsp-srv session handle, owned by the caller
+---@return string? reason
 function M.filesystem_service(session)
     local root, why = session.connect("fsp-srv")
     if not root then return nil, why end
@@ -185,6 +200,9 @@ function M.filesystem_service(session)
 end
 
 -- The SaveDataAttribute naming one user's save of one application.
+---@param app_id integer
+---@param uid_raw string 16 bytes
+---@return string attribute 0x40 bytes
 function M.save_attribute(app_id, uid_raw)
     local attribute = bytes.u64(app_id) .. uid_raw .. bytes.u64(0)
         .. string.char(1, 0, 0, 0) .. string.rep("\0", 0x1c)
@@ -314,6 +332,8 @@ function M.survey(ffi, call, info, session, contents)
 end
 
 -- One line per user, for an operator reading it over RPC.
+---@param records table[] survey records, as M.survey returns them
+---@return string report one line per user
 function M.describe(records)
     local out = {}
     for _, record in ipairs(records) do

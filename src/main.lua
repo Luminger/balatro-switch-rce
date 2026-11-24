@@ -13,6 +13,9 @@
 -- started its FTP listener, modules can instead be replaced in-place.
 -- Everything here is pcall'd.
 
+-- Takes no arguments: love.run below calls it with the parsed argv, which
+-- nothing here needs.
+---@return nil
 function love.load()
     -- conf.lua normally booted the launcher already; reuse it if so.
     local ok, mod = pcall(require, "launcher.app")
@@ -32,6 +35,7 @@ end
 -- frame, which this port's error handler has always relied on between
 -- its 10 fps presents. Events and love.update (the RPC/FTP state
 -- machines) keep running at the full loop rate.
+---@return fun(): integer? step one iteration; an exit code ends the loop
 function love.run()
     if love.load then
         local ok, args = pcall(love.arg.parseGameArguments, arg)
@@ -39,6 +43,7 @@ function love.run()
     end
     if love.timer then love.timer.step() end
     local dt = 0
+    ---@return integer? exitcode nil to keep looping, a code to quit
     return function()
         if love.event then
             love.event.pump()
@@ -48,6 +53,8 @@ function love.run()
                         return a or 0
                     end
                 end
+                -- the generic for already stopped on a nil event name
+                ---@cast name string
                 pcall(love.handlers[name], a, b, c, d, e, f)
             end
         end
@@ -65,19 +72,28 @@ function love.run()
     end
 end
 
+---@param dt number seconds since the previous step
+---@return nil
 function love.update(dt)
     -- The launcher's hook does the work; nothing of ours belongs here.
 end
 
+-- Returns nothing, so love.run presents the frame. Only the hooks draw
+-- wrapper returns false, for a frame it gated away.
+---@return nil
 function love.draw()
     -- The console paints over this frame; no Balatro renderer is involved.
     love.graphics.clear(0, 0, 0, 1)
 end
 
+---@param key string
+---@return nil
 function love.keypressed(key)
     if key == "escape" then love.event.quit() end
 end
 
+---@param msg string the error message LÖVE caught
+---@return nil never returns while a window and events remain
 function love.errhand(msg)
     -- No G here, so no F_NO_ERROR_HAND: we can show the error ourselves.
     -- (The launcher replaces this with its own once hooks are installed.)
@@ -91,6 +107,7 @@ function love.errhand(msg)
         for e in love.event.poll() do
             if e == "quit" then return end
         end
+        ---@return nil
         pcall(function()
             love.graphics.origin()
             love.graphics.clear(0, 0, 0, 1)

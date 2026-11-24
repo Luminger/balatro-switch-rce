@@ -206,6 +206,28 @@ local ARCO_SDK = {
     fp_capture = 0x56aee8,
 }
 
+-- One recovered image. `sdk`, `expect` and `signatures` are this image's own
+-- and are never read for another: resolve.lua copies the selected profile's
+-- tables into the resolved image the native modules are held to.
+--
+-- A field a profile omits is a feature that image does not have. `signatures`
+-- is present only where a port ships an encoding the shared library does not
+-- accept, and `versions` is empty where there is no version file to read.
+---@class launcher.offsets.profile
+---@field id string             profile id, e.g. "balatro-1.0.1o"
+---@field game string           game key, e.g. "balatro"; cross-checked against games.py
+---@field display string        human-readable name for the log banner
+---@field versions string[]     version strings that load this image; a hint, never a key
+---@field identity string       save identity directory the title sets
+---@field app_id integer        application id a save belongs to (the base id, not an update's)
+---@field present integer       RVA of love.graphics.present in the main module
+---@field mod0 integer          RVA of the main module's MOD0 header
+---@field got_memcpy integer    RVA of the main module's memcpy GOT slot
+---@field sdk table             the image's nnSdk offsets, by key
+---@field expect table?         expected code bytes at present and memcpy, by key
+---@field signatures table?     per-image accepted encodings REPLACING the shared list
+
+---@type launcher.offsets.profile[]
 M.profiles = {
     {
         id = "balatro-1.0.1o",
@@ -457,6 +479,9 @@ M.profiles = {
 -- compiled differently states what it really contains without widening the
 -- gate every other image is held to: a guess about one title cannot weaken
 -- the check on another.
+---@param key string gadget key, e.g. "svc_send_sync"
+---@param profile launcher.offsets.profile|launcher.resolve.image|nil carries `signatures`
+---@return string[]? accepted encodings, nil when nothing declares the key
 function M.signature(key, profile)
     local override = profile and profile.signatures and profile.signatures[key]
     if override then return override end
@@ -464,6 +489,10 @@ function M.signature(key, profile)
 end
 
 -- True if `hex` is one of the accepted encodings for `key`.
+---@param key string gadget key
+---@param hex string hex of the code bytes read from the image
+---@param profile launcher.offsets.profile|launcher.resolve.image|nil carries `signatures`
+---@return boolean accepted
 function M.accepts(key, hex, profile)
     for _, candidate in ipairs(M.signature(key, profile) or {}) do
         if candidate == hex then return true end
@@ -526,6 +555,8 @@ function M.verify_all(ffi, info, keys)
     return true
 end
 
+---@param id string profile id, e.g. "balatro-1.0.1o"
+---@return launcher.offsets.profile? profile nil when no profile declares that id
 function M.by_id(id)
     for _, profile in ipairs(M.profiles) do
         if profile.id == id then return profile end
@@ -536,6 +567,8 @@ end
 -- Version strings are hints, so several may map to one image and an unknown
 -- string maps to none. Callers must not treat a hit here as proof of the
 -- running image; only the signature gates in resolve.lua establish that.
+---@param version string? romfs version string
+---@return launcher.offsets.profile? profile nil when no profile names that string
 function M.for_version(version)
     if type(version) ~= "string" then return nil end
     for _, profile in ipairs(M.profiles) do

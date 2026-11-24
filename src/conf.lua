@@ -17,6 +17,8 @@
 _RELEASE_MODE = true
 _DEMO = false
 
+---@param t table the LÖVE config table, filled in place
+---@return nil
 function love.conf(t)
     t.console = not _RELEASE_MODE
     t.title = 'LOVE 2D Switch RCE'
@@ -29,6 +31,7 @@ end
 -- Nothing below may raise: an error in conf.lua happens before love.errhand
 -- exists, so it is an unrecoverable (and with F_NO_ERROR_HAND, silent) boot
 -- failure.
+---@return nil
 pcall(function()
     local ok, app = pcall(require, "launcher.app")
     if not ok then

@@ -20,6 +20,14 @@ M.CTL_CHANNEL = "launcher_ftp_ctl"
 M.STATUS_CHANNEL = "launcher_ftp_status"
 M.WORKER_PROGRAM = "launcher/ftp_worker.lua"
 
+---@param deps table love.thread as deps.thread, ffi, the native call pair
+---                  (call and call_api), resolved image info, the worker,
+---                  sync, shared_memory and lock modules, a clock, and the
+---                  service's ports, ip, build_id and lock timeout
+---@return table? host worker host as launcher.worker_host.start built it,
+---                    with main's end of the filesystem lock attached
+---@return string? reason why the worker could not be started
+---@return string[]? lines status lines the worker emitted before failing
 function M.start_worker(deps)
     local ffi, info = deps.ffi, deps.info
     local worker, sync = deps.worker, deps.sync
@@ -54,6 +62,9 @@ function M.start_worker(deps)
         program = M.WORKER_PROGRAM,
         ctl = M.CTL_CHANNEL,
         status = M.STATUS_CHANNEL,
+        -- These pairs are what the worker reads back off the control
+        -- channel before "go": they become launcher.ftp_worker.config,
+        -- which launcher/ftp_worker.lua declares.
         config = {
             {"sdk_base", info.sdk_base},
             {"off", "return {" .. table.concat(offsets, ",") .. "}"},

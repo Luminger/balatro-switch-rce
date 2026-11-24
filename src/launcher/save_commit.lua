@@ -29,12 +29,21 @@ M.OFFSET_KEYS = { "save_find", "save_commit" }
 -- Find the launcher's own "save" mount accessor. Returns accessor or
 -- nil+why; never raises (callers treat an unavailable committer as
 -- non-fatal). byte_gate(key) is injectable for tests.
+---@param ffi table
+---@param info launcher.resolve.image? resolved image: sdk_base plus off
+---@param byte_gate? fun(key: string): boolean, string? one offset key's gate
+---@param is_valid? fun(address: any): boolean
+---@return integer? accessor FileSystemAccessor address
+---@return string? reason
 function M.find_save_accessor(ffi, info, byte_gate, is_valid)
     local sdk = type(info) == "table" and info.sdk_base or nil
     local off = type(info) == "table" and info.off or nil
     if type(ffi) ~= "table" or type(sdk) ~= "number" or sdk <= 0 then
         return nil, "no sdk image"
     end
+    -- Past the guard, info is the resolved image the two readers below are
+    -- handed; the sdk_base check above is what proves it.
+    ---@cast info launcher.resolve.image
     for _, key in ipairs(M.OFFSET_KEYS) do
         if not (off and off[key]) then
             return nil, ("this image declares no %s offset"):format(key)
@@ -43,6 +52,8 @@ function M.find_save_accessor(ffi, info, byte_gate, is_valid)
     -- The Switch's user space is 39 bits wide; host-side tests allocate
     -- their fake images at ordinary heap addresses, so the bound check
     -- is injectable like the byte gate.
+    ---@param a any candidate address
+    ---@return boolean
     is_valid = is_valid or function(a)
         return type(a) == "number" and a > 0x10000 and a < 2 ^ 39 and a % 8 == 0
     end

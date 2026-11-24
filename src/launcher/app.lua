@@ -11,6 +11,21 @@ local rpc_host= require("launcher.rpc_host")
 local ftp_host= require("launcher.ftp_host")
 local worker_host=require("launcher.worker_host")
 
+-- The launcher table itself. It is published as the global __LAUNCHER, so
+-- these field names are a contract with every payload, worker shim and
+-- research chunk that reaches the launcher through it; the rest of the
+-- table is this module's own bookkeeping.
+---@class launcher.app
+---@field state string first-frame/identifying/connecting/serving/network-error/ui-only
+---@field info launcher.resolve.image? resolved image; nil while unidentified or unknown
+---@field call love.ffi? the native-call surface, once native.install ran
+---@field ffi table? the LuaJIT ffi module, once it loaded
+-- The section is a launcher.awake.section; that class declares the data it
+-- carries but not its enable/disable/on_resume methods, so the field stays
+-- a table until it does.
+---@field awake table? applet auto-sleep section, when one was bound
+---@field console launcher.console
+---@field log launcher.log
 local M = {state="first-frame", log=log, console=console, hooks=hooks}
 local REPL_PORT, FTP_PORT, PASV_PORT = 9026, 5000, 5001
 local IP_CHECK_SECONDS = 2
@@ -26,16 +41,20 @@ local LABEL = {["first-frame"]="BOOTING", identifying="SCANNING",
                ["ui-only"]="UI ONLY"}
 
 -- The clock is rendered separately, right-aligned by the console.
+---@return string stamp "YYYY-MM-DD HH:MM:SS ZZZ", or dashes if os.date refused
 function M.clock()
     -- Date and timezone beside the time: the process environment reports
     -- UTC (the console's user timezone is not exported to the C locale),
     -- so the label is the honest process-local zone, not a guess.
     local ok, now = pcall(os.date, "%Y-%m-%d %H:%M:%S %Z")
+    -- A format without "*t" always answers with a string; pcall erases that.
+    ---@cast now string
     return ok and now or "----.--.-- --:--:-- ---"
 end
 
 -- Serving: each service is shown as the address a client actually types,
 -- so the IP appears in front of every port rather than once, far away.
+---@return string text the status bar's left-hand side
 local function status()
     local ip = M.net and M.net.ip or nil
     if M.state=="serving" and ip then
@@ -73,13 +92,20 @@ end
 local LOUD = {connect=true, disconnect=true, transfer=true,
               error=true, reject=true, timeout=true}
 
+---@param tag string service prefix the lines are logged under, e.g. "FTP"
+---@return fun(kind: string, detail: any) sink an on_event sink for launcher.services
 local function events(tag)
+    ---@param kind string event name; only the ones in LOUD reach the log
+    ---@param detail any stringified onto the line when present
+    ---@return nil
     return function(kind, detail)
         if not LOUD[kind] then return end
         log.log(("[%s] %s %s"):format(tag,kind,tostring(detail or "")))
     end
 end
 
+---@param message string why startup could not finish
+---@return boolean ok always false; it is the caller's return value
 local function startup_error(message)
     if M.recovering then
         M.net_pending=true
@@ -99,15 +125,23 @@ end
 -- only parts that will not cross a thread boundary are the ones that close
 -- over the main-thread M (eval_env and attest), and those become channel
 -- round-trips when RPC moves into its own thread.
+---@return table opts options for launcher.rpc, as services.rpc takes them
 local function rpc_options()
     local rpc_event=events("RPC")
     return {
+        ---@param entry table the request record: seq and method
+        ---@param event string stage name, appended to "rpc-"
+        ---@return nil
         on_stage=function(entry, event)
             log.stage("rpc-" .. event,
                 ("seq=%d method=%s"):format(entry.seq, tostring(entry.method)))
         end,
         on_event=rpc_event,
+        ---@param out string[] collects whatever the evaluated chunk prints
+        ---@return table env chunk environment, falling through to _G
         eval_env=function(out)
+            ---@param ... any values the chunk printed, tab-joined into one line
+            ---@return nil
             local env={__LAUNCHER=M,log=log.log,print=function(...)
                 local parts={}
                 for i=1,select("#",...) do
@@ -119,6 +153,7 @@ local function rpc_options()
             return env
         end,
         dispatch={
+            ---@return table reply state, build identity, requests handled, sdk base
             attest=function()
                 return {result={state=M.state,
                     build=require("launcher.fingerprint").compute(),
@@ -139,6 +174,11 @@ end
 -- would have to be re-pushed over hardware - so a worker that will not
 -- start degrades loudly to an in-process server instead of leaving the
 -- console unreachable.
+---@param ffi table the LuaJIT ffi module
+---@param info launcher.resolve.image resolved image the worker is pinned to
+---@param socket table socket adapter, as services.adapter built it
+---@param _unused any? nothing is passed here; the call site hands over three
+---@return table? host rpc_host worker handle; nil means serve from this thread
 local function start_rpc(ffi, info, socket, _unused)
     if not (love.thread and love.thread.newThread) then
         log.log("[RPC] love.thread unavailable; serving from the main thread")
@@ -158,6 +198,9 @@ local function start_rpc(ffi, info, socket, _unused)
             .. "serving from the main thread")
         return nil
     end
+    ---@return table? host
+    ---@return string? reason
+    ---@return string[]? lines
     local ok, host_or_why, lines = pcall(function()
         return rpc_host.start_worker({
             thread = love.thread,
@@ -168,6 +211,9 @@ local function start_rpc(ffi, info, socket, _unused)
             ffi = ffi,
             info = info,
             call_api = M.call,
+            ---@param target integer absolute address to call
+            ---@param args table? up to eight general-purpose arguments
+            ---@return any result
             call = function(target, args)
                 return require("launcher.native_call").gp_invoke(
                     ffi, love.graphics.present, info, target, args or {})
@@ -181,6 +227,7 @@ local function start_rpc(ffi, info, socket, _unused)
             -- is worth one line; the step-by-step transcript is only
             -- interesting when it stops partway, and that is exactly when
             -- it gets printed.
+            ---@return nil
             on_status = function() end,
         })
     end)
@@ -209,6 +256,11 @@ end
 -- twelve would cost an operator the boot banner and the module hashes.
 -- When it does NOT come up, every one of those lines is the diagnosis,
 -- so they are printed then.
+---@param tag string service prefix, "RPC" or "FTP"
+---@param why any the reason the host returned, stringified
+---@param lines any the collected startup transcript, when the caller has one;
+---                 anything that is not a table is ignored
+---@return nil
 local function report_worker_failure(tag, why, lines)
     log.log(("[%s] worker did not start: %s"):format(tag, tostring(why)))
     if type(lines) == "table" then
@@ -226,6 +278,10 @@ end
 -- immediately puts its own log and stage writes behind the same lock. If
 -- either half fails, FTP stays in this thread, where there is only one
 -- writer and the question does not arise.
+---@param ffi table the LuaJIT ffi module
+---@param info launcher.resolve.image resolved image the worker is pinned to
+---@param socket table socket adapter, as services.adapter built it
+---@return table? host ftp_host worker handle; nil means serve from this thread
 local function start_ftp(ffi, info, socket)
     if not (love.thread and love.thread.newThread) then return nil end
     if not require("launcher.native_call").ready then
@@ -233,6 +289,9 @@ local function start_ftp(ffi, info, socket)
             .. "serving from the main thread")
         return nil
     end
+    ---@return table? host
+    ---@return string? reason
+    ---@return string[]? lines
     local ok, host_or_why, lines = pcall(function()
         return ftp_host.start_worker({
             thread = love.thread,
@@ -242,6 +301,9 @@ local function start_ftp(ffi, info, socket)
             lock = require("launcher.lock"),
             ffi = ffi, info = info,
             call_api = M.call,
+            ---@param target integer absolute address to call
+            ---@param args table? up to eight general-purpose arguments
+            ---@return any result
             call = function(target, args)
                 return require("launcher.native_call").gp_invoke(
                     ffi, love.graphics.present, info, target, args or {})
@@ -251,6 +313,8 @@ local function start_ftp(ffi, info, socket)
             port = FTP_PORT, passive_port = PASV_PORT,
             ip = socket.ip,
             build_id = require("launcher.fingerprint").compute(),
+            -- Collected rather than logged; printed only if it fails.
+            ---@return nil
             on_status = function() end,
         })
     end)
@@ -280,7 +344,11 @@ end
 -- Two jobs, both bounded: answer whatever main-target evals the worker has
 -- forwarded, and drain its status channel so worker lines reach the
 -- console log. Neither may run unbounded - this is the thread that draws.
+---@param host table the ftp_host worker handle
+---@return nil
 local function service_ftp_worker(host)
+    ---@param line string one status line the worker pushed
+    ---@return nil
     ftp_host.drain_status(host, function(line)
         -- The worker reports events; only ones worth reading reach the log,
         -- in the same shape whether FTP is worker- or main-thread hosted.
@@ -303,7 +371,11 @@ local function service_ftp_worker(host)
     end
 end
 
+---@param host table the rpc_host worker handle
+---@return nil
 local function service_rpc_worker(host)
+    ---@param line string one status line the worker pushed
+    ---@return nil
     rpc_host.drain_status(host, function(line)
         -- RPC's own per-request events stay off the console for the same
         -- reason FTP's do: they are the busiest thing the launcher does
@@ -317,6 +389,11 @@ local function service_rpc_worker(host)
     end
     require("launcher.eval_bridge").serve(
         {requests = host.requests, replies = host.replies},
+        ---@param chunk string source the worker forwarded for main-thread eval
+        ---@param quota number? the bridge's own budget; this runner needs none
+        ---@return boolean ok
+        ---@return any value the chunk's first result, or an error record
+        ---@return string? output whatever the chunk printed
         function(chunk, quota)
             local fn, err = loadstring(chunk, "@main-eval")
             if not fn then return false, {code = 100, message = tostring(err)} end
@@ -333,6 +410,9 @@ local function service_rpc_worker(host)
         end, 4)
 end
 
+---@param ffi table the LuaJIT ffi module
+---@param info launcher.resolve.image resolved image the socket layer calls through
+---@return boolean serving false when the services are not up, pending included
 local function start_network(ffi, info)
     M.net_pending=false
     local socket = M.net or services.adapter({
@@ -366,6 +446,7 @@ local function start_network(ffi, info)
     socket.phase=nil
     local deps={io=socket:transport(), fs=love.filesystem,
                 rpc=require("launcher.rpc"), ftp=require("launcher.ftp_server")}
+    ---@return nil
     local built, err=pcall(function()
         -- RPC prefers its own thread; see start_rpc for why, and for why
         -- the in-process path is still here. The worker binds the RPC port
@@ -423,6 +504,7 @@ local function start_network(ffi, info)
 end
 
 
+---@return boolean serving false for ui-only, a pending network, or an error
 local function bring_up()
     local ok_ffi,ffi=pcall(require,"ffi")
     if not ok_ffi then log.log("[ERROR] LuaJIT ffi unavailable");return false end
@@ -433,6 +515,7 @@ local function bring_up()
     -- version without needing keys or an NSP decryptor.
     local probe_src = love.filesystem.read("probe.lua")
     if probe_src then
+        ---@return nil
         local probe_ok, probe_err = pcall(function()
             local fn = assert(loadstring(probe_src, "@probe.lua"))
             fn(ffi, log)
@@ -466,6 +549,8 @@ local function bring_up()
         if okc then
             local state, commit, why = "unresolved", nil, nil
             local accessor_box = {}
+            ---@return boolean? committed nil when there is nothing to commit through
+            ---@return string? reason why the stage was not committed
             log.set_committer(function()
                 if state == "unresolved" then
                     local accessor
@@ -498,6 +583,8 @@ local function bring_up()
     -- LÖVE's window screensaver flag is not Horizon's auto-sleep setting.
     -- Use the exact-image applet SelfController API, with Result + readback;
     -- a failure leaves the launcher running, not the title aborted.
+    ---@return launcher.awake.section? section
+    ---@return string? reason
     local bound,awake_or_why,awake_why=pcall(function() return require("launcher.awake").new(M) end)
     if bound and awake_or_why then
         M.awake=awake_or_why
@@ -510,6 +597,8 @@ local function bring_up()
     return start_network(ffi,info)
 end
 
+---@param why any the failure that stopped the services, stringified
+---@return nil
 local function halt_network(why)
     log.log("[ERROR] network stopped: "..tostring(why))
     if M.rpc_worker then rpc_host.stop(M.rpc_worker,"server stopped") end
@@ -523,6 +612,8 @@ local function halt_network(why)
     M.state="network-error"
 end
 
+---@param reason string what prompted the rebind, logged verbatim
+---@return nil
 local function reconnect(reason)
     if M.state~="serving" then return end
     log.log("[NET] rebinding after "..reason)
@@ -558,6 +649,8 @@ local function reconnect(reason)
     log.phase("app:connecting")
 end
 
+---@param visible boolean whether the title is now focused/shown
+---@return nil
 local function visibility_event(visible)
     if not visible then
         M.was_hidden=true
@@ -574,6 +667,7 @@ local function visibility_event(visible)
     end
 end
 
+---@return nil
 local function shutdown()
     if M.awake then
         local ok,why=M.awake:disable()
@@ -581,6 +675,10 @@ local function shutdown()
     end
 end
 
+---@param label string what is being attempted, for the error line
+---@param fn function
+---@param ... any arguments for fn
+---@return boolean ok true only when fn returned true and did not raise
 local function attempt(label,fn,...)
     local ok,result=pcall(fn,...)
     if not ok then
@@ -590,6 +688,8 @@ local function attempt(label,fn,...)
     return result == true
 end
 
+---@param dt number seconds since the previous frame; unused, the work is clock-driven
+---@return nil
 function M.tick(dt)
     hooks.verify()
     local monotonic=love.timer.getTime()
@@ -642,6 +742,8 @@ function M.tick(dt)
         -- Waiting for the previous workers to release their ports.
         for i=#M.retiring,1,-1 do
             local entry=M.retiring[i]
+            ---@param line string a status line the retiring worker left behind
+            ---@return nil
             if worker_host.stopped(entry.host,function(line)
                    log.log(("[%s] %s"):format(entry.tag,line)) end) then
                 table.remove(M.retiring,i)
@@ -698,12 +800,14 @@ function M.tick(dt)
     end
 end
 
+---@return launcher.app launcher the table published as __LAUNCHER
 function M.boot()
     if rawget(_G,"__LAUNCHER") then return rawget(_G,"__LAUNCHER") end
     rawset(_G,"__LAUNCHER",M)
     console.clock = M.clock
     hooks.install({update=M.tick,status=status,focus=visibility_event,
                    visible=visibility_event,quit=shutdown,
+                   ---@return nil
                    frame_drawn=function() M.frame_ready=true end})
     return M
 end

@@ -166,6 +166,7 @@ function M.list_own()
     local entries, truncated = {}, false
     ---@param dir string
     ---@param depth integer
+    ---@return nil
     local function walk(dir, depth)
         if depth > MAX_DEPTH or truncated then return end
         local ok, items = pcall(fs.getDirectoryItems, dir)

@@ -159,10 +159,10 @@ end
 ---@field message string? error text, when it did not run
 ---@field data table? error detail, when it did not run
 
----@class launcher.eval_bridge.error
----@field code number
----@field message string
----@field data table?
+-- The JSON-RPC error object. It belongs to the protocol module, which is
+-- what delivers it to a client, so this is a reference rather than a second
+-- declaration of the same three fields.
+---@alias launcher.eval_bridge.error launcher.rpc.error
 
 -- The JSON-RPC shape launcher.rpc delivers: exactly one of the two fields
 -- is set.

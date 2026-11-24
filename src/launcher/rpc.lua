@@ -31,12 +31,55 @@ local DEFAULT_QUOTA = 2e9
 local DEFAULT_MAX_REQUEST = 512 * 1024
 local DEFAULT_MAX_REPLY = 1024 * 1024
 
+-- One request in the server's ring, exactly as the `journal` method serves
+-- it back (docs/rpc-protocol.md). An entry is recorded BEFORE the request
+-- runs: journal_begin fills seq, state and t0, and the reply fields stay
+-- absent while state is "running".
+---@class launcher.rpc.journal_entry
+---@field seq number per-server request number, 1-based and monotonic
+---@field method string the method name, "?" until the payload parses
+---@field digest string FNV-1a of the payload; the key a lost request settles by
+---@field size number? payload bytes, absent for a frame rejected before it was read
+---@field state string "running" while executing, "done" once answered
+---@field t0 number clock() when the request began, on the console's clock
+---@field t1 number? clock() when it finished, absent while running
+---@field code number? JSON-RPC error code, 0 when it succeeded; absent while running
+---@field head string|table|nil first 160 bytes of the reply, json.null when none was written
+---@field staged boolean? set when the request was large enough to report stage events
+
+-- A reply the handler could not produce in this VM: what service_pending
+-- needs in order to answer once the poll settles.
+---@class launcher.rpc.parked
+---@field poll launcher.eval_bridge.poll nil while outstanding, the result once it settles
+---@field entry launcher.rpc.journal_entry the journal entry to close when it does
+---@field id any the request id to echo
+---@field notification boolean set when nothing may be written back
+
+-- One connection: its framing buffers and where the state machine stands.
+-- The opener is consumed out of buf before any frame is read.
+---@class launcher.rpc.session
+---@field fd number connection descriptor
+---@field peer string? "address:port" as the transport reported it, nil when unreadable
+---@field buf string bytes received but not yet a whole frame
+---@field outbox string framed bytes queued for the peer
+---@field sent number bytes of outbox already written
+---@field opener_seen boolean the JSONRPC/1 opener has been consumed
+---@field state string "reading" or "writing"
+---@field done_reading boolean close once outbox has drained
+---@field last_progress number clock() of the last byte moved, for the idle timeout
+---@field closed boolean the descriptor is closed; step reaps it
+---@field pending launcher.rpc.parked? the deferred reply this connection awaits
+
+---@param n integer frame length, below 2^32
+---@return string bytes the length, 4 bytes little-endian
 local function le32(n)
     return string.char(n % 256, math.floor(n / 256) % 256,
                        math.floor(n / 65536) % 256,
                        math.floor(n / 16777216) % 256)
 end
 
+---@param s string at least four bytes; only the first four are read
+---@return number length the little-endian frame length
 local function rd32(s)
     local a, b, c, d = s:byte(1, 4)
     return a + b * 256 + c * 65536 + d * 16777216
@@ -44,6 +87,9 @@ end
 
 -- Arithmetic-only 8-bit xor (Lua 5.1 has no bitops in the language and
 -- the module must also load in worker states without the bit library).
+---@param a integer 0..255
+---@param b integer 0..255
+---@return integer r a xor b
 local function xor8(a, b)
     local r, p = 0, 1
     for _ = 1, 8 do
@@ -54,6 +100,8 @@ local function xor8(a, b)
     return r
 end
 
+---@param s string hashed over its first 4 KiB, matching launcher_rpc.fnv32a
+---@return string digest eight lowercase hex digits
 local function fnv32a(s)
     local h = 2166136261
     local n = math.min(#s, 4096)
@@ -64,6 +112,50 @@ local function fnv32a(s)
     return ("%04x%04x"):format(math.floor(h / 65536), h % 65536)
 end
 
+-- A JSON-RPC error object: spec codes for protocol faults, 100..106 for
+-- application ones (docs/rpc-protocol.md).
+---@class launcher.rpc.error
+---@field code number
+---@field message string
+---@field data any per-code detail, nil when the code carries none
+
+-- What a method handler answers with: exactly one of result and error, or
+-- pending when the answer has to come from another Lua state.
+---@class launcher.rpc.outcome
+---@field result any the method's value, when it succeeded
+---@field error launcher.rpc.error? set when it failed
+---@field output string|table|nil what the chunk printed, json.null when nothing
+---@field pending launcher.eval_bridge.poll? set when the reply is deferred
+
+-- What respond() wraps in an envelope: the id to answer plus one of
+-- result and error.
+---@class launcher.rpc.reply
+---@field id any request id, json.null when there is none to echo
+---@field result any set when the call succeeded
+---@field error launcher.rpc.error? set when it failed
+
+-- Everything environment-specific about one server. launcher.services.rpc
+-- hands this table over WHOLE, so a key this module does not know is
+-- carried along rather than rejected.
+---@class launcher.rpc.options
+---@field max_request number? request frame cap in bytes, default 512 KiB
+---@field max_reply number? reply frame cap in bytes, default 1 MiB
+---@field chunk number? bytes per recv, default 4096
+---@field idle_timeout number? seconds without bytes before a connection expires
+---@field clock? fun(): number seconds; love.timer by default
+---@field on_event? fun(kind: string, detail: string) connect/call/reply/reject trace
+---@field on_stage? fun(entry: launcher.rpc.journal_entry, event: string) durable stage hook
+---@field max_clients number? connections served at once, default 4
+---@field dispatch table<string, fun(params: table?): launcher.rpc.outcome>? methods beyond the builtins, such as attest
+---@field eval_env? fun(out: string[]): table environment eval chunks run in
+---@field eval_quota number? instruction quota for eval, 0 for unlimited
+---@field eval_target string? "main" or "worker": which state this server runs in
+---@field eval_forward launcher.eval_bridge.forward? how it reaches main, when it can
+
+---@param io launcher.socket.transport nonblocking accept/recv/send/close
+---@param listener number bound, listening RPC descriptor
+---@param options? launcher.rpc.options
+---@return table server step, close_client and the counters ping reports
 function M.new(io, listener, options)
     assert(type(io) == "table")
     options = options or {}
@@ -72,6 +164,7 @@ function M.new(io, listener, options)
                   max_reply=options.max_reply or DEFAULT_MAX_REPLY,
                   chunk=options.chunk or 4096,
                   idle_timeout=options.idle_timeout or 20,
+                  ---@return number seconds
                   clock=options.clock or function() return love.timer.getTime() end,
                   on_event=options.on_event,
                   on_stage=options.on_stage,
@@ -87,10 +180,14 @@ function M.new(io, listener, options)
                   clients={}, client=nil, handled=0,
                   journal={}, journal_seq=0, started_at=nil}
 
+    ---@param kind string event class: connect, call, reply, defer, reject, ...
+    ---@param detail string one line of context for the trace
+    ---@return nil
     local function emit(kind, detail)
         if self.on_event then pcall(self.on_event, kind, detail) end
     end
 
+    ---@return nil
     local function sync_client_mirror()
         self.client = self.clients[1]
     end
@@ -99,12 +196,17 @@ function M.new(io, listener, options)
     -- Durable stage hook: requests large enough to be payload loads
     -- (>4 KiB) report their begin/end so the embedding app can commit a
     -- stage record to the save before/after the risky evaluation.
+    ---@param entry launcher.rpc.journal_entry
+    ---@param event string "begin" or "end"
+    ---@return nil
     local function stage_notify(entry, event)
         if self.on_stage and entry.staged then
             pcall(self.on_stage, entry, event)
         end
     end
 
+    ---@param entry launcher.rpc.journal_entry method, size and digest of a received payload
+    ---@return launcher.rpc.journal_entry entry the same table, with seq, state and t0 set
     local function journal_begin(entry)
         self.journal_seq = self.journal_seq + 1
         entry.seq = self.journal_seq
@@ -119,6 +221,10 @@ function M.new(io, listener, options)
         return entry
     end
 
+    ---@param entry launcher.rpc.journal_entry
+    ---@param code number JSON-RPC error code, 0 when the request succeeded
+    ---@param head string? the encoded reply, nil when none was written
+    ---@return nil
     local function journal_end(entry, code, head)
         entry.state = "done"
         entry.code = code
@@ -128,10 +234,19 @@ function M.new(io, listener, options)
     end
 
     -- ------------------------------------------------------- JSON-RPC layer
+    ---@param code number spec code for a protocol fault, 100..106 for an application one
+    ---@param message string
+    ---@param data? any per-code detail, see docs/rpc-protocol.md
+    ---@return launcher.rpc.error
     local function rpc_error(code, message, data)
         return {code = code, message = message, data = data}
     end
 
+    -- Frame one reply into the connection's outbox and close its entry.
+    ---@param st launcher.rpc.session
+    ---@param entry launcher.rpc.journal_entry
+    ---@param obj launcher.rpc.reply
+    ---@return nil
     local function respond(st, entry, obj)
         local id = obj.id
         if id == nil then id = json.null end
@@ -152,8 +267,12 @@ function M.new(io, listener, options)
         st.outbox = st.outbox .. le32(#encoded) .. encoded
     end
 
+    ---@param out string[] collects what the chunk prints, one entry per call
+    ---@return table env the globals an eval chunk sees
     local function make_env(out)
         if self.eval_env then return self.eval_env(out) end
+        ---@param ... any values tostring'd and tab-joined into one line
+        ---@return nil
         local env = {print = function(...)
             local parts = {}
             for i = 1, select("#", ...) do
@@ -181,6 +300,9 @@ function M.new(io, listener, options)
     -- An unreachable target is an error, never a silent substitution: a
     -- chunk that runs in the wrong state would read the wrong globals and
     -- quietly produce the wrong answer.
+    ---@param params table decoded eval params; params.target selects the state
+    ---@return string? route "local" to run it here, "forward" to send it to main
+    ---@return launcher.rpc.error? reason set only when route is nil
     local function route_eval(params)
         local target = params.target
         if target == nil then target = "host" end
@@ -195,6 +317,8 @@ function M.new(io, listener, options)
             .. "this server (running in %q)"):format(target, self.eval_target))
     end
 
+    ---@param params table? chunk, and optionally quota, target and timeout
+    ---@return launcher.rpc.outcome
     local function method_eval(params)
         params = params or {}
         if type(params.chunk) ~= "string" or #params.chunk == 0 then
@@ -239,6 +363,7 @@ function M.new(io, listener, options)
         end
         local co = coroutine.create(chunk)
         if quota ~= 0 then
+            ---@return nil
             debug.sethook(co, function() error("eval quota exceeded", 0) end,
                           "", quota)
         end
@@ -248,6 +373,7 @@ function M.new(io, listener, options)
             local message = tostring(ret)
             local code = message:find("quota exceeded", 1, true) and 102 or 101
             local tb = ""
+            ---@return nil
             pcall(function() tb = debug.traceback(co, message) end)
             return {error = rpc_error(code, message,
                 {traceback = tb, output = #out > 0 and table.concat(out, "\n")
@@ -267,6 +393,8 @@ function M.new(io, listener, options)
                                               or json.null}
     end
 
+    ---@param params table? name and source of the module to compile and register
+    ---@return launcher.rpc.outcome
     local function method_load(params)
         params = params or {}
         local name, source = params.name, params.source
@@ -295,6 +423,8 @@ function M.new(io, listener, options)
         return {result = {loaded = name, digest = fnv32a(source)}}
     end
 
+    ---@param params table? after_seq, the last entry the client already has
+    ---@return launcher.rpc.outcome
     local function method_journal(params)
         params = params or {}
         local after = params.after_seq or 0
@@ -308,6 +438,7 @@ function M.new(io, listener, options)
         return {result = out}
     end
 
+    ---@return launcher.rpc.outcome
     local function method_ping()
         return {result = {protocol = "JSONRPC/1", host = self.eval_target,
                           forwards = self.eval_forward ~= nil,
@@ -319,9 +450,14 @@ function M.new(io, listener, options)
     local BUILTINS = {ping = method_ping, eval = method_eval,
                       load = method_load, journal = method_journal}
 
+    ---@param st launcher.rpc.session
+    ---@param payload string one complete frame, without its length prefix
+    ---@return nil
     local function handle_jsonrpc(st, payload)
         local entry = journal_begin({method = "?", size = #payload,
                                      digest = fnv32a(payload)})
+        ---@param obj launcher.rpc.reply
+        ---@return nil
         local function reply(obj)
             respond(st, entry, obj)
         end
@@ -393,6 +529,8 @@ function M.new(io, listener, options)
     end
 
     -- Poll a parked reply. Returns true when it is still outstanding.
+    ---@param st launcher.rpc.session
+    ---@return boolean outstanding true while the parked reply has not settled
     local function service_pending(st)
         local p = st.pending
         if not p then return false end
@@ -414,6 +552,8 @@ function M.new(io, listener, options)
 
     -- Consume complete frames from the read buffer. Returns a fatal label
     -- for a connection-killing condition, nil when starved.
+    ---@param st launcher.rpc.session
+    ---@return string? fatal label of the fault, nil when starved or drained
     local function parse_frames(st)
         while #st.buf >= 4 do
             -- One outstanding request per connection: a parked reply must
@@ -428,6 +568,9 @@ function M.new(io, listener, options)
         end
     end
 
+    ---@param st launcher.rpc.session
+    ---@param reason? string recorded with the disconnect event
+    ---@return nil
     function self:close_client(st, reason)
         self.io.close(st.fd)
         st.closed = true
@@ -436,6 +579,8 @@ function M.new(io, listener, options)
     end
 
     -- ------------------------------------------------------ per-client step
+    ---@param st launcher.rpc.session
+    ---@return string why what this client did, for step's result and the trace
     local function service(st)
         if st.pending then
             -- The server is working on this client's request, so it is not
@@ -542,6 +687,7 @@ function M.new(io, listener, options)
         return "idle"
     end
 
+    ---@return string result the most notable thing that happened this step
     function self:step()
         if not self.started_at then self.started_at = self.clock() end
         local result = "idle"

@@ -3,20 +3,29 @@
 -- This file is deleted after execution by app.lua; it never runs twice.
 local ffi, log = ...
 
+---@param addr number address to read from; the caller owns it being mapped
+---@param n integer bytes to read
+---@return string hex lowercase, two characters per byte
 local function hex(addr, n)
     local p = ffi.cast("const uint8_t*", ffi.cast("uintptr_t", addr))
     local t = {}
     for i = 0, n-1 do t[i+1] = ("%02x"):format(tonumber(p[i])) end
     return table.concat(t)
 end
+---@param addr number address to read from
+---@return number? word nil when the read did not yield a number
 local function rd32(addr)
     return tonumber(ffi.cast("const uint32_t*", ffi.cast("uintptr_t", addr))[0])
 end
+---@param addr number address to read from
+---@return number? word nil when the read did not yield a number
 local function rd64(addr)
     return tonumber(ffi.cast("const uint64_t*", ffi.cast("uintptr_t", addr))[0])
 end
 
 local out = {}
+---@param s string one diagnostic line, also echoed to the launcher log
+---@return nil
 local function w(s) out[#out+1] = s; log.log("[PROBE] " .. s) end
 
 local ver = love.filesystem.read("version.jkr")
@@ -28,6 +37,7 @@ do
     local info = util.funcinfo(love.graphics.present)
     if not (info and info.addr) then w("FATAL: no present anchor"); goto done end
     local anchor = tonumber(info.addr)
+    if not anchor then w("FATAL: present anchor has no readable address"); goto done end
     w(("present_anchor = 0x%x"):format(anchor))
     w("present_head_32 = " .. hex(anchor, 32))
 
@@ -124,6 +134,7 @@ do
     end
 
     -- Compute sha256-style fingerprint of main and SDK first 4KB
+    ---@return string hex 8-digit FNV-1a over main's first 4 KB
     w("main_first_4k_fnv = " .. (function()
         local h = 2166136261
         for i = 0, 4095 do
@@ -134,6 +145,7 @@ do
         end
         return bit.tohex(h)
     end)())
+    ---@return string hex 8-digit FNV-1a over the SDK's first 4 KB
     w("sdk_first_4k_fnv = " .. (function()
         local h = 2166136261
         for i = 0, 4095 do

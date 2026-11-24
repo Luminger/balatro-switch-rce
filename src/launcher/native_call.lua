@@ -95,8 +95,16 @@ local offsets = require("launcher.offsets")
 local M = {}
 
 -- SDK context block, as the save/restore pair itself lays it out.
-M.CTX = { X = function(n) return 8 * n end, SP = 0xf8, LR = 0x100,
-          D = function(n) return 0x110 + 8 * n end, SIZE = 0x210 }
+M.CTX = {
+    ---@param n integer general-purpose register number, 0..30
+    ---@return integer offset byte offset of x_n in the block
+    X = function(n) return 8 * n end,
+    SP = 0xf8, LR = 0x100,
+    ---@param n integer floating-point register number, 0..7
+    ---@return integer offset byte offset of d_n in the block
+    D = function(n) return 0x110 + 8 * n end,
+    SIZE = 0x210,
+}
 
 -- Control-block and fake-frame geometry. These were the GP bridge's layout
 -- constants; that module is gone and this is now the only native-call
@@ -132,18 +140,31 @@ M.layout = {
 
 local U32 = 4294967296
 
+---@param ffi table
+---@param v any number or 64-bit cdata
+---@return number? high the top 32 bits, nil if v does not convert
 local function u64_hi(ffi, v)
     return tonumber(ffi.cast("uint32_t", ffi.cast("uint64_t", v) / U32))
 end
 
+---@param ffi table
+---@param v any number or 64-bit cdata
+---@return number? low the bottom 32 bits, nil if v does not convert
 local function u64_lo(ffi, v)
     return tonumber(ffi.cast("uint32_t", ffi.cast("uint64_t", v)))
 end
 
+---@param ffi table
+---@param a any number or 64-bit cdata
+---@param b any number or 64-bit cdata
+---@return boolean equal compared halfwise, because cdata == cdata is broken
 local function u64_eq(ffi, a, b)
     return u64_hi(ffi, a) == u64_hi(ffi, b) and u64_lo(ffi, a) == u64_lo(ffi, b)
 end
 
+---@param ffi table
+---@param v any number or 64-bit cdata
+---@return boolean zero
 local function u64_is_zero(ffi, v)
     return u64_hi(ffi, v) == 0 and u64_lo(ffi, v) == 0
 end
@@ -159,6 +180,8 @@ M.u64_eq, M.u64_is_zero = u64_eq, u64_is_zero
 M.SENTINEL_HI, M.SENTINEL_LO = 0xbadc0ffe, 0xe0ddf00d
 
 local sentinel_cached = nil
+---@param ffi table
+---@return any sentinel the 64-bit sentinel, cached after the first build
 local function sentinel(ffi)
     -- A fixed 64-bit constant, but building it costs a cast and two
     -- arithmetic ops on cdata every time it is asked for, and it is asked
@@ -179,9 +202,28 @@ M.CHAIN = { "ctx_restore", "ctx_save", "fp_capture", "fiber_switch",
             "fiber_pop_gp", "thunk_ptr", "fiber_capture", "launder" }
 
 -- ---------------------------------------------------------------- type model
+-- One classified declared type: which register bank the value travels in,
+-- how wide it is, and the spelling it was declared with. The KIND templates
+-- below carry only the first three fields; classify() adds the spelling and
+-- M.compile adds the register assignment.
+---@class launcher.native_call.type
+---@field class "gp"|"fp"|"void" register bank; void is a return type only
+---@field size integer? width in bytes, absent for void
+---@field signed boolean? integer signedness, absent for fp and void
+---@field bool boolean? the "bool" spelling, marshalled to 0 or 1
+---@field ptr boolean? a pointer spelling: one GP word whatever the referent
+---@field ctype string? normalised spelling, absent on the KIND templates
+---@field reg integer? bank-relative register index, assigned by M.compile
+---@field path "int"|"fp"? capture variant, set on a plan's return type only
+
 -- Explicit, not inferred: an argument whose class we cannot name is refused
 -- rather than guessed into the wrong register bank.
+---@param size integer width in bytes
+---@param signed boolean
+---@return launcher.native_call.type
 local GP = function(size, signed) return { class = "gp", size = size, signed = signed } end
+---@param size integer width in bytes: 4 for float, 8 for double
+---@return launcher.native_call.type
 local FP = function(size) return { class = "fp", size = size } end
 
 local KIND = {
@@ -217,6 +259,9 @@ local REFUSED = {
 
 -- A declared type is either a name in KIND, or a pointer spelling (trailing
 -- '*'), which is always one GP register regardless of referent.
+---@param spec any the declared spelling; anything but a string is refused
+---@param what string what to call it in an error message
+---@return launcher.native_call.type
 local function classify(spec, what)
     if type(spec) ~= "string" then
         error(("%s: type must be a string, got %s"):format(what, type(spec)), 0)
@@ -236,8 +281,24 @@ local function classify(spec, what)
     return out
 end
 
+-- What a caller declares, before classification: ctype spellings only.
+---@class launcher.native_call.signature
+---@field ret string? return ctype spelling; "void" when omitted
+---@field args string[]? argument ctype spellings, in declaration order
+
+-- A compiled signature. Classification and register assignment are resolved
+-- once here, not per call.
+---@class launcher.native_call.plan
+---@field ret launcher.native_call.type with .path naming the capture variant
+---@field args launcher.native_call.type[] each with its .reg assigned
+---@field ngp integer integer/pointer arguments, at most 8
+---@field nfp integer float/double arguments, at most 8
+---@field n integer total arguments, which marshal() enforces exactly
+
 -- compile{ret=..., args={...}} -> a frozen plan, with register assignment
 -- resolved once at declare time rather than per call.
+---@param sig launcher.native_call.signature
+---@return launcher.native_call.plan
 function M.compile(sig)
     assert(type(sig) == "table", "signature must be a table")
     local ret = classify(sig.ret or "void", "return type")
@@ -282,6 +343,9 @@ end
 -- read back the raw bits.
 local boxes = {}
 
+---@param ffi table
+---@param ctype string a boxable ctype spelling
+---@return table box { arr = ctype[1], u8 = uint8_t* view of it }, cached
 local function box_for(ffi, ctype)
     local b = boxes[ctype]
     if not b then
@@ -293,6 +357,11 @@ local function box_for(ffi, ctype)
     return b
 end
 
+---@param ffi table
+---@param a launcher.native_call.type a gp-class argument type
+---@param v any the Lua value to pass
+---@param what string what to call this argument in an error message
+---@return any word the 64-bit value for the argument's x register
 local function gp_word(ffi, a, v, what)
     if a.ptr then
         if v == nil then return ffi.cast("uint64_t", 0) end
@@ -313,6 +382,7 @@ local function gp_word(ffi, a, v, what)
         return ffi.cast("uint64_t", (v and v ~= 0) and 1 or 0)
     end
     local b = box_for(ffi, a.ctype)
+    ---@return nil
     local ok, err = pcall(function() b.arr[0] = v end)
     if not ok then error(("%s: %s"):format(what, tostring(err)), 0) end
     -- AAPCS64: narrow integers are passed extended; extend to 64 bits so the
@@ -322,8 +392,14 @@ local function gp_word(ffi, a, v, what)
     return ffi.cast("uint64_t", u)
 end
 
+---@param ffi table
+---@param a launcher.native_call.type an fp-class argument type
+---@param v any the Lua value to pass
+---@param what string what to call this argument in an error message
+---@return any word the 64-bit value for the argument's d register
 local function fp_word(ffi, a, v, what)
     local b = box_for(ffi, a.ctype)
+    ---@return nil
     local ok, err = pcall(function() b.arr[0] = v end)
     if not ok then error(("%s: %s"):format(what, tostring(err)), 0) end
     if a.size == 4 then
@@ -333,6 +409,11 @@ local function fp_word(ffi, a, v, what)
     return ffi.cast("uint64_t*", b.arr)[0]
 end
 
+---@param ffi table
+---@param plan launcher.native_call.plan
+---@param ... any exactly plan.n arguments
+---@return table gp register index -> 64-bit word, for x0..x7
+---@return table fp register index -> 64-bit word, for d0..d7
 function M.marshal(ffi, plan, ...)
     local n = select("#", ...)
     if n ~= plan.n then
@@ -349,6 +430,10 @@ function M.marshal(ffi, plan, ...)
     return gp, fp
 end
 
+---@param ffi table
+---@param ret launcher.native_call.type the plan's return type
+---@param raw any the 64-bit word the capture gadget stored
+---@return any value nil for void, boolean for bool, else number or cdata
 function M.decode(ffi, ret, raw)
     local r = ret
     if r.class == "void" then return nil end
@@ -380,6 +465,10 @@ local arena = nil
 -- casts). Both are keyed so a different image cannot pick up a stale value.
 local cap_cache = {}
 
+-- The one arena every call reuses: control block, chain stack, context
+-- block, and the cached 64-bit views of all three.
+---@param ffi table
+---@return table arena ctrl, stack, ctx and their cached addresses and views
 local function reserve(ffi)
     if not arena then
         arena = {
@@ -387,6 +476,8 @@ local function reserve(ffi)
             stack = ffi.new("uint8_t[?]", M.layout.STACK_SIZE),
             ctx   = ffi.new("uint8_t[?]", M.CTX.SIZE + 0x20),
         }
+        ---@param buf any a cdata buffer
+        ---@return number address the first 16-byte-aligned address inside buf
         local function align(buf)
             local raw = tonumber(ffi.cast("uintptr_t", buf))
             return raw + (0x10 - raw % 0x10) % 0x10
@@ -414,15 +505,28 @@ local function reserve(ffi)
     return arena
 end
 
+-- Drop the arena, the readiness flag and the cached sentinel together: a
+-- new image must rebuild all three.
+---@return nil
 function M.reset() arena = nil; M.ready = nil; sentinel_cached = nil end
 
 -- Allocate the arena without calling anything. Offline tests use this so the
 -- ctx template buffer exists before construct() copies from it.
+---@param ffi table
+---@return table arena
 function M.prime(ffi) return reserve(ffi) end
 
+---@param ffi table
+---@param addr number absolute address
+---@return any pointer uint64_t* at addr
 local function p64(ffi, addr) return ffi.cast("uint64_t*", ffi.cast("uintptr_t", addr)) end
 
 -- ---------------------------------------------------------------- preflight
+---@param ffi table
+---@param base number image base
+---@param rva number offset from base
+---@param expected string lowercase hex of the expected bytes
+---@return boolean matched
 local function check_bytes(ffi, base, rva, expected)
     local p = ffi.cast("const uint8_t*", ffi.cast("uintptr_t", base + rva))
     local got = {}
@@ -433,6 +537,10 @@ end
 -- Every byte the chain will execute is checked before any transfer of
 -- control, including the pieces this module inherited from the removed GP
 -- bridge. An unfamiliar image fails closed here rather than mid-chain.
+---@param ffi table
+---@param info table resolved image: sdk_base and off
+---@return boolean? ok nil when a gadget is missing or its bytes are wrong
+---@return string? reason
 function M.preflight(ffi, info)
     if not (info and info.sdk_base and info.off) then return nil, "unresolved SDK" end
     for _, key in ipairs(M.CHAIN) do
@@ -455,6 +563,10 @@ end
 -- Validate the image once and allocate the arena. This replaces the old
 -- mandatory snapshot: it keeps the byte checks that must happen before any
 -- transfer of control, without needing a native call to get there.
+---@param ffi table
+---@param info table resolved image: sdk_base and off
+---@return boolean? ok nil when preflight refused the image
+---@return string? reason
 function M.ensure_ready(ffi, info)
     if M.ready then return true end
     local ok, why = M.preflight(ffi, info)
@@ -465,8 +577,28 @@ function M.ensure_ready(ffi, info)
 end
 
 -- ---------------------------------------------------------------- construct
+-- The frames one call runs on, and the addresses a caller or a test needs to
+-- check them. All of it lives in the arena, so the next call overwrites it.
+---@class launcher.native_call.frames
+---@field ctrl launcher.jank_ffi.ctrl the control block the thunk walks
+---@field ctx number aligned address of the context block
+---@field stack any uint8_t[] owning the chain's stack
+---@field fake_frame number F, the fake fiber frame
+---@field fake_sp number P, SP after the first fiber switch
+---@field target_sp number S0, the SP the target is entered on
+---@field unwind_sp number Q, the second pop_gp's staging area
+---@field capture number absolute address of the capture gadget
+---@field path "int"|"fp" which capture variant this frame set up
+
 -- Builds every frame the chain consumes. Pure memory writes: no transfer of
 -- control happens here, which is what makes the whole layout offline-testable.
+---@param ffi table
+---@param info table resolved image: sdk_base and off
+---@param plan launcher.native_call.plan
+---@param target any absolute address of the callee: a number, or pointer cdata
+---@param gp table? marshalled x0..x7 words by register index
+---@param fp table? marshalled d0..d7 words by register index
+---@return launcher.native_call.frames frames
 function M.construct(ffi, info, plan, target, gp, fp)
     gp, fp = gp or {}, fp or {}
     local sdk, off, L = info.sdk_base, info.off, M.layout
@@ -495,8 +627,17 @@ function M.construct(ffi, info, plan, target, gp, fp)
     -- would be a guess. Everything written below is 8-byte aligned by
     -- construction.
     local stack_w, ctx_w, ctrl_w = held.stack_w, held.ctx_w, held.ctrl_w
+    ---@param addr number an address inside the chain stack
+    ---@param v any the 64-bit word to store
+    ---@return nil
     local function puts(addr, v) stack_w[(addr - raw) / 8] = v end
+    ---@param addr number an address inside the context block
+    ---@param v any the 64-bit word to store
+    ---@return nil
     local function putc(addr, v) ctx_w[(addr - ctx) / 8] = v end
+    ---@param addr number an address inside the control block
+    ---@param v any the 64-bit word to store
+    ---@return nil
     local function putb(addr, v) ctrl_w[(addr - ctrl.addr) / 8] = v end
 
     -- Zero the context, then write only the argument and control fields. See
@@ -586,6 +727,20 @@ function M.construct(ffi, info, plan, target, gp, fp)
 end
 
 -- ------------------------------------------------------------------- invoke
+-- One completed call: the decoded return plus the raw word it came from, so
+-- a caller that wants the other view of x0 does not have to call again.
+---@class launcher.native_call.result
+---@field value any the decoded return, nil for a void call
+---@field raw any the 64-bit word the capture gadget stored
+
+---@param ffi table
+---@param victim any the C victim object jank_ffi borrows a lua_State from
+---@param info table resolved image: sdk_base and off
+---@param plan launcher.native_call.plan
+---@param target any absolute address of the callee
+---@param ... any exactly plan.n arguments
+---@return launcher.native_call.result? result nil when the chain did not complete
+---@return string? reason
 function M.invoke(ffi, victim, info, plan, target, ...)
     if not M.ready then
         local ok, why = M.ensure_ready(ffi, info)
@@ -674,6 +829,10 @@ M.FATAL_METAMETHODS = {
 }
 
 -- metatype(ffi, "ctype", { __index = <table>, __gc = <C-free only> })
+---@param ffi table
+---@param ctype string the cdecl to attach the metatable to
+---@param mt table metamethods; every tailcalling shape is refused
+---@return any ctype the metatype constructor ffi.metatype returned
 function M.metatype(ffi, ctype, mt)
     assert(type(mt) == "table", "metatype table expected")
     for k, v in pairs(mt) do
@@ -696,11 +855,21 @@ function M.metatype(ffi, ctype, mt)
 end
 
 -- declare(ffi, victim, info, "double", {"double","double"}, addr) -> function
+---@param ffi table
+---@param victim any the C victim object jank_ffi borrows a lua_State from
+---@param info table resolved image: sdk_base and off
+---@param ret string return ctype, or "void"
+---@param args string[] argument ctypes, in order
+---@param address any absolute address of the callee: a number, or pointer cdata
+---@return fun(...): any fn a plain Lua closure, NOT callable cdata
+---@return launcher.native_call.plan plan the compiled signature
 function M.declare(ffi, victim, info, ret, args, address)
     local plan = M.compile({ ret = ret, args = args })
     local addr = ffi.cast("uint64_t", ffi.cast("uintptr_t", address))
     assert(not u64_is_zero(ffi, addr), "null native callee")
     local target = tonumber(ffi.cast("uintptr_t", address))
+    ---@param ... any exactly plan.n arguments
+    ---@return any value the decoded return; a failed call raises instead
     local fn = function(...)
         local res, err = M.invoke(ffi, victim, info, plan, target, ...)
         if not res then error("native call failed: " .. tostring(err), 2) end
@@ -711,6 +880,9 @@ function M.declare(ffi, victim, info, ret, args, address)
 end
 
 -- What a declared callable points at, for logs and diagnostics.
+---@param fn function a callable M.declare returned
+---@return string? description nil when fn was not declared here
+---@return table? detail addr, plan, ret and args
 function M.describe(fn)
     local d = described[fn]
     if not d then return nil end
@@ -736,6 +908,19 @@ M._described = described
 -- full byte preflight on EVERY call, costing 0.300 ms and 0.060 KB of
 -- garbage per call on console against 0.178 ms and 0.028 KB here (3000-call
 -- interleaved runs, same target). The socket stack polls every frame.
+--
+-- M.gp_invoke is that dispatch, and this alias is its shape. The other two
+-- modules that take one as an argument - launcher/socket.lua and
+-- launcher/native.lua - should reference this name rather than respell it.
+---@alias launcher.native_call.dispatch fun(ffi: table, victim: any, info: table, target: number, args: table): launcher.native_call.dispatch_result?, string?
+
+-- The raw x0 a dispatch returns, plus the two narrower views of it, so a
+-- caller does not have to cast (which costs about 1.4 us here) to read it.
+---@class launcher.native_call.dispatch_result
+---@field raw any the 64-bit word the capture gadget stored
+---@field int32 any raw as int32_t cdata
+---@field int64 any raw as int64_t cdata
+
 local gp_plans = {}
 
 -- Exposed so tests can exercise the real marshaller against the plan this
@@ -744,6 +929,9 @@ local gp_plans = {}
 -- every call with "expects 3 argument(s), got 8" -- and the unit test missed
 -- it because it stubbed M.invoke, the very function that checks arity. Real
 -- nn::socket calls on hardware caught it immediately.
+---@param n integer how many pointer-sized arguments the plan carries
+---@return launcher.native_call.plan? plan nil when more than 8 were asked for
+---@return string? reason
 function M.gp_plan(n)
     local plan = gp_plans[n]
     if not plan then
@@ -757,6 +945,14 @@ function M.gp_plan(n)
     return plan
 end
 
+-- The launcher.native_call.dispatch above, spelled out.
+---@param ffi table
+---@param victim any the C victim object jank_ffi borrows a lua_State from
+---@param info table resolved image: sdk_base and off
+---@param target number absolute address of the callee
+---@param args table? up to eight integer/pointer arguments
+---@return launcher.native_call.dispatch_result? result nil when the call failed
+---@return string? reason
 function M.gp_invoke(ffi, victim, info, target, args)
     args = args or {}
     local n = #args

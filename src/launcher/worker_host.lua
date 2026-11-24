@@ -11,6 +11,40 @@ local M = {}
 
 M.READY_TIMEOUT = 8
 
+-- Everything this module reaches outside itself. `thread` is optional
+-- because a build without love.thread is precisely the case that has to
+-- be reported rather than crashed on.
+---@class launcher.worker_host.deps
+---@field thread love.thread? nil in a build without love.thread
+---@field clock fun(): number monotonic seconds
+---@field wait? fun(seconds: number) sleep between READY polls
+---@field on_status? fun(line: string): any each status line as it arrives
+---@field ready_timeout? number seconds to wait for READY; M.READY_TIMEOUT by default
+
+-- Main's handle on a started worker.
+--
+-- The shape is open because the service host that spawned it attaches its
+-- own state - ports, eval rings, the filesystem lock - to this same
+-- table. launcher.rpc_host and launcher.ftp_host own those fields.
+---@class launcher.worker_host.host
+---@field thread love.Thread
+---@field ctl love.Channel
+---@field status love.Channel
+---@field program string the thread program this worker runs
+---@field lines string[] status lines seen so far
+---@field ready boolean the worker reported READY
+---@field stopped boolean the worker confirmed STOPPED, or went FATAL
+---@field stopping string? why a stop was requested, once one has been
+---@field [string] any attached by the spawning service host
+
+-- What to start. The config pairs cross the control channel in order,
+-- because this port's Thread:start() forwards no varargs into the chunk.
+---@class launcher.worker_host.spec
+---@field program string the thread program's path in the save
+---@field ctl string control channel name
+---@field status string status channel name
+---@field config table[] {key, value} pairs; nil values are skipped
+
 -- Start a worker.
 --
 -- spec.program   the thread program's path in the save
@@ -20,6 +54,11 @@ M.READY_TIMEOUT = 8
 --
 -- Returns a host table, or nil plus the reason. Every failure is
 -- RETURNED, never raised: the caller's fallback depends on it.
+---@param deps launcher.worker_host.deps
+---@param spec launcher.worker_host.spec
+---@return launcher.worker_host.host? host
+---@return string? reason
+---@return string[]? lines status lines seen before the failure
 function M.start(deps, spec)
     local thread_api = deps.thread
     if not (thread_api and thread_api.newThread and thread_api.getChannel) then
@@ -43,6 +82,7 @@ function M.start(deps, spec)
     if not (ok_thread and thread) then
         return nil, "newThread: " .. tostring(thread)
     end
+    ---@return nil
     local ok_start, start_why = pcall(function() thread:start() end)
     if not ok_start then return nil, "thread start: " .. tostring(start_why) end
 
@@ -81,6 +121,10 @@ end
 --
 -- on_line sees each line; a returned marker lets a caller react to
 -- specific ones without this module knowing what they mean.
+---@param host launcher.worker_host.host? nothing to drain when nil
+---@param on_line? fun(line: string): any
+---@param budget? integer lines to take this call; 16 by default
+---@return integer drained
 function M.drain_status(host, on_line, budget)
     if not (host and host.status) then return 0 end
     local drained = 0
@@ -103,8 +147,12 @@ end
 -- This only REQUESTS the stop. A worker mid-step does not see the
 -- request until its loop comes round, so anything that needs the port
 -- afterwards must wait for await_stop rather than assume.
+---@param host launcher.worker_host.host?
+---@param reason string? recorded as host.stopping; "stopped" by default
+---@return nil
 function M.stop(host, reason)
     if not host then return end
+    ---@return nil
     if host.ctl then pcall(function() host.ctl:push("stop") end) end
     host.stopping = reason or "stopped"
 end
@@ -119,6 +167,9 @@ end
 -- Non-blocking - it drains whatever has arrived and reports. The caller
 -- polls it from its own tick rather than sleeping on it, because that
 -- caller is the thread that draws.
+---@param host launcher.worker_host.host? nil counts as gone
+---@param on_line? fun(line: string): any
+---@return boolean stopped
 function M.stopped(host, on_line)
     if not host then return true end
     M.drain_status(host, on_line)

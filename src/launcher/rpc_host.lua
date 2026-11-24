@@ -28,6 +28,14 @@ M.RING_CAPACITY = 128 * 1024
 -- Returns a host table, or nil plus the reason it could not start - the
 -- caller falls back on nil, so every failure here must be returned rather
 -- than raised.
+---@param deps table love.thread as deps.thread, ffi, the native call pair
+---                  (call and call_api), resolved image info, the worker,
+---                  sync, shared_memory and cross_thread modules, a clock,
+---                  and the service's port, ip, build_id and timeouts
+---@return table? host worker host as launcher.worker_host.start built it,
+---                    with this service's ring ends and timing attached
+---@return string? reason why the worker could not be started
+---@return string[]? lines status lines the worker emitted before failing
 function M.start_worker(deps)
     local thread_api = deps.thread
     if not (thread_api and thread_api.newThread and thread_api.getChannel) then
@@ -50,11 +58,15 @@ function M.start_worker(deps)
 
     local capacity = deps.ring_capacity or M.RING_CAPACITY
     local ring_deps = {barrier = sync.barrier, wake = sync.wake, wait = sync.wait}
+    ---@param label string shared-memory label, for diagnostics
+    ---@return table region formatted ring region, with address and size
     local function ring(label)
         local region = deps.shared_memory.create(ffi, deps.cross_thread.OVERHEAD + capacity, label)
         deps.cross_thread.format(ffi, region, capacity)
         return region
     end
+    ---@return table request the request ring's region
+    ---@return table reply the reply ring's region
     local ok_rings, request, reply = pcall(function()
         return ring("rpc-eval-request"), ring("rpc-eval-reply")
     end)
@@ -77,6 +89,8 @@ function M.start_worker(deps)
         program = M.WORKER_PROGRAM,
         ctl = M.CTL_CHANNEL,
         status = M.STATUS_CHANNEL,
+        -- These pairs are what the worker reads back off the control
+        -- channel before "go"; launcher/rpc_worker.lua consumes them.
         config = {
             {"sdk_base", info.sdk_base},
             {"off", "return {" .. table.concat(offsets, ",") .. "}"},
