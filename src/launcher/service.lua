@@ -33,6 +33,16 @@ local M = {}
 
 M.OFFSET_KEYS = { "svc_get_service", "svc_send_sync", "svc_close_handle" }
 
+-- HIPC message types. A plain request is 4; control messages - the ones
+-- that act on the session itself rather than on the service behind it, such
+-- as converting it to a domain - are 5.
+M.TYPE_REQUEST, M.TYPE_CONTROL = 4, 5
+
+-- Domain header kinds.
+M.DOMAIN_SEND, M.DOMAIN_CLOSE = 1, 2
+-- CmifDomainInHeader and CmifDomainOutHeader are both four words.
+local DOMAIN_HEADER = 16
+
 local PAGE = 4096
 local MAX_INPUT = 0xC0            -- inline CMIF payload the request page holds
 local MAX_SEND = 0x800
@@ -88,15 +98,24 @@ end
 
 -- Ordinary request: inline input, optional map-alias send/receive buffers,
 -- optional copied handles and PID.
+---@param command integer
+---@param input string? inline payload after the CMIF header
+---@param opts table? see M.encode
+---@return string packet 4 KiB page
 local function encode(command, input, opts)
     opts = opts or {}
+    input = input or ""
     local copies = opts.copies or {}
     local send, receive = opts.send or {}, opts.receive or {}
     assert(#copies <= 15 and #send <= 15 and #receive <= 15, "too many descriptors")
     local special = (opts.pid == true) or #copies > 0
     local buf = blank_packet()
-    u32(buf, 1, 4 + #send * 2 ^ 20 + #receive * 2 ^ 24)
-    u32(buf, 5, math.ceil((32 + #input) / 4) + (special and 2 ^ 31 or 0))
+    local message_type = opts.message_type or M.TYPE_REQUEST
+    -- A domain request carries its own header ahead of the CMIF message,
+    -- so the data word count grows by it.
+    local domain = opts.object and DOMAIN_HEADER or 0
+    u32(buf, 1, message_type + #send * 2 ^ 20 + #receive * 2 ^ 24)
+    u32(buf, 5, math.ceil((32 + domain + #input) / 4) + (special and 2 ^ 31 or 0))
     local at = 9
     if special then
         u32(buf, at, (opts.pid and 1 or 0) + #copies * 2); at = at + 4
@@ -106,10 +125,34 @@ local function encode(command, input, opts)
     for _, spec in ipairs(send) do map_alias(buf, at, spec); at = at + 12 end
     for _, spec in ipairs(receive) do map_alias(buf, at, spec); at = at + 12 end
     at = math.floor((at - 1 + 15) / 16) * 16 + 1
-    assert(at + 16 + #input - 1 <= 256, "CMIF input exceeds packet capacity")
+    assert(at + domain + 16 + #input - 1 <= 256, "CMIF input exceeds packet capacity")
+    if opts.object then
+        -- The header declares the message's TRUE data size, which is not
+        -- its padded length: a server given the padded figure rejects the
+        -- request.
+        local data_size = 16 + (opts.data_size or #input)
+        write_bytes(buf, at, string.char(M.DOMAIN_SEND, opts.in_objects or 0,
+                                         data_size % 256,
+                                         math.floor(data_size / 256) % 256))
+        u32(buf, at + 4, opts.object)
+        at = at + DOMAIN_HEADER
+    end
     write_bytes(buf, at, "SFCI")
     u32(buf, at + 8, command)
     write_bytes(buf, at + 16, input)
+    return finish(buf)
+end
+
+-- Closing one domain object: a request whose domain header says so and
+-- which carries no CMIF message at all.
+---@param object integer
+---@return string packet
+local function encode_close_object(object)
+    local buf = blank_packet()
+    u32(buf, 1, M.TYPE_REQUEST)
+    u32(buf, 5, 2)
+    write_bytes(buf, 17, string.char(M.DOMAIN_CLOSE, 0, 0, 0))
+    u32(buf, 21, object)
     return finish(buf)
 end
 
@@ -146,10 +189,21 @@ local function encode_pointer(command, input, buffers)
     return finish(buf)
 end
 
-local function decode(bytes)
-    assert(type(bytes) == "string" and #bytes == 256, "invalid reply size")
+-- Parse a reply.
+--
+-- A domain reply carries a four-word header before the CMIF message and
+-- its out-object ids AFTER the payload, so locating them needs the payload
+-- size the caller expected. Rather than guess, a domain reply with objects
+-- and no declared size is refused.
+---@param raw string 256 bytes
+---@param domain boolean? parse a domain reply
+---@param payload_size integer? expected payload bytes, for locating object ids
+---@return table? reply {result, copies, moves, objects, data}
+---@return string? reason
+local function decode(raw, domain, payload_size)
+    assert(type(raw) == "string" and #raw == 256, "invalid reply size")
     local function rd32(at)
-        local a, b, c, d = bytes:byte(at, at + 3)
+        local a, b, c, d = raw:byte(at, at + 3)
         return a + b * 256 + c * 65536 + d * 16777216
     end
     local first, second = rd32(1), rd32(5)
@@ -169,13 +223,36 @@ local function decode(bytes)
     at = at + (math.floor(first / 2 ^ 20) % 16 + math.floor(first / 2 ^ 24) % 16
                + math.floor(first / 2 ^ 28) % 16) * 12
     at = math.floor((at - 1 + 15) / 16) * 16 + 1
-    assert(at + 15 <= #bytes and bytes:sub(at, at + 3) == "SFCO",
-           "missing SFCO reply")
+
+    local objects, object_count = {}, 0
+    if domain then
+        object_count = rd32(at)
+        if object_count > 64 then return nil, "implausible out-object count" end
+        at = at + DOMAIN_HEADER
+    end
+
+    if at + 15 > #raw or raw:sub(at, at + 3) ~= "SFCO" then
+        return nil, "missing SFCO reply"
+    end
+    local data_at = at + 16
+    if object_count > 0 then
+        if not payload_size then
+            return nil, "a domain reply with objects needs the expected payload size"
+        end
+        local ids_at = data_at + payload_size
+        if ids_at + object_count * 4 - 1 > #raw then
+            return nil, "domain object ids fall outside the reply"
+        end
+        for index = 1, object_count do
+            objects[index] = rd32(ids_at + (index - 1) * 4)
+        end
+    end
     return {result = rd32(at + 8), copies = copies, moves = moves,
-            data = bytes:sub(at + 16)}
+            objects = objects, data = raw:sub(data_at)}
 end
 
 M.encode, M.encode_pointer, M.decode = encode, encode_pointer, decode
+M.encode_close_object = encode_close_object
 
 -- ---------------------------------------------------------------- helpers
 -- Byte and hex primitives live in launcher.bytes; they are re-exported here
@@ -278,7 +355,13 @@ function M.open(ffi, call, info, recv_capacity)
         return handle
     end
 
-    local function deliver(handle, packet)
+    ---@param handle integer
+    ---@param packet string
+    ---@param domain boolean?
+    ---@param payload_size integer?
+    ---@return table? reply
+    ---@return string? reason
+    local function deliver(handle, packet, domain, payload_size)
         local page = ffi.cast("uint8_t*", ffi.cast("uintptr_t", self.pages.msg))
         ffi.fill(page, PAGE, 0)
         ffi.copy(page, packet, #packet)
@@ -290,8 +373,10 @@ function M.open(ffi, call, info, recv_capacity)
         if code ~= 0 then
             return nil, "transport refused: " .. M.describe_result(code)
         end
-        local ok_decode, reply = pcall(decode, ffi.string(page, 256))
+        local ok_decode, reply, decode_why =
+            pcall(decode, ffi.string(page, 256), domain, payload_size)
         if not ok_decode then return nil, "malformed reply: " .. tostring(reply) end
+        if not reply then return nil, "malformed reply: " .. tostring(decode_why) end
         return reply
     end
 
@@ -382,6 +467,57 @@ function M.open(ffi, call, info, recv_capacity)
         ffi.copy(page, path, #path)
         return self.raw(handle, encode_pointer(command, input or "",
             {{address = self.pages.send, size = #path + 1}}))
+    end
+
+    -- A control message acts on the session itself rather than on the
+    -- service behind it.
+    ---@param handle integer
+    ---@param command integer
+    ---@param input string?
+    ---@param expect_size integer? expected payload bytes
+    ---@return table? reply
+    ---@return string? reason
+    function self.control(handle, command, input, expect_size)
+        assert(self.owns(handle), "handle not owned")
+        local reply, why = deliver(handle,
+            encode(command, input or "", {message_type = M.TYPE_CONTROL}),
+            false, expect_size)
+        if not reply then return nil, why end
+        adopt(reply)
+        return reply
+    end
+
+    -- A request addressed to one object of a domain session.
+    ---@param handle integer the domain session
+    ---@param object integer object id
+    ---@param command integer
+    ---@param input string?
+    ---@param opts table? {data_size, expect_size}
+    ---@return table? reply
+    ---@return string? reason
+    function self.call_object(handle, object, command, input, opts)
+        assert(self.owns(handle), "handle not owned")
+        opts = opts or {}
+        local reply, why = deliver(handle,
+            encode(command, input or "", {object = object,
+                                          data_size = opts.data_size}),
+            true, opts.expect_size or 0)
+        if not reply then return nil, why end
+        adopt(reply)
+        return reply
+    end
+
+    -- Close one object of a domain. The server sends no reply body, so only
+    -- the transport's own success is meaningful.
+    ---@param handle integer the domain session
+    ---@param object integer
+    ---@return boolean? ok
+    ---@return string? reason
+    function self.close_object(handle, object)
+        assert(self.owns(handle), "handle not owned")
+        local reply, why = deliver(handle, encode_close_object(object), false)
+        if not reply then return nil, why end
+        return true
     end
 
     function self.close(handle)
