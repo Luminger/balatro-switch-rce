@@ -59,7 +59,7 @@ end
 -- refuses the whole resolve rather than being tried blind: an unsignatured
 -- profile would match ANY image and then compute bases from wrong offsets.
 ---@param ffi table
----@param anchor any address of the running `present`, from jit.util.funcinfo
+---@param anchor integer address of the running `present`, from jit.util.funcinfo
 ---@return table? profile one of offsets.profiles
 ---@return string? reason
 local function select_profile(ffi, anchor)
@@ -147,6 +147,10 @@ function M.resolve(ffi)
     local info = util.funcinfo(love.graphics.present)
     if not (info and info.addr) then return nil, "no present anchor" end
     local anchor = tonumber(info.addr)
+    -- The anchor is both the address the signature is read from and the
+    -- value every module base is derived from, so it is checked before
+    -- either use.
+    if not anchor then return nil, "present anchor has no readable address" end
 
     local b, why = select_profile(ffi, anchor)
     if not b then return nil, why end

@@ -240,10 +240,16 @@ function M.serve(deps, run, budget)
                 encoded = json.encode({id = value.id, status = M.ERROR,
                     code = 104, message = "reply is not encodable: " .. tostring(err)})
             end
+            -- stage() asserts on a string, so a second encode failure
+            -- would raise inside the main thread's tick. Dropping this one
+            -- reply loses an answer; raising here loses the server. This
+            -- module has no logger of its own by design - it runs on the
+            -- main thread inside a tick - so the drop is silent and the
+            -- caller's request simply times out.
             -- Staged, not sent: the whole batch is published by the commit
             -- below, so answering several requests in one tick costs one
             -- ordering operation rather than one each.
-            replies:stage(encoded)
+            if encoded then replies:stage(encoded) end
         end
     end
     if served > 0 then

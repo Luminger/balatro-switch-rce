@@ -86,6 +86,30 @@ return function(T,H)
           mftp:handle("DELE /save/account/0123abcd/new.txt")
               :find("250 deleted",1,true)
           and H.files["uidA:/new.txt"]==nil)
+    -- A grafted mount need not implement everything. The write commands
+    -- always answered 502 for a method a backend lacks; retrieval and
+    -- storage used to call straight through and raise inside handle.
+    local statonly={
+        ---@param p string
+        ---@return table? info
+        getInfo=function(p)
+            if p=="" then return {type="directory",size=0} end
+            if p=="locked.txt" then return {type="file",size=4} end
+            return nil
+        end,
+        ---@param p string
+        ---@return string[]
+        getDirectoryItems=function(p) return {"locked.txt"} end,
+    }
+    local sftp=require("launcher.ftp").new(fs,{ip="192.168.131.151",port=5001,
+        mounts={{prefix="save/readonly",fs=statonly}}})
+    check("RETR from a mount that cannot read answers 502, not a raise",
+          sftp:handle("RETR /save/readonly/locked.txt")=="502 not implemented")
+    check("STOR to a mount that cannot write refuses before the transfer",
+          sftp:handle("STOR /save/readonly/new.txt")=="502 not implemented")
+    check("and a stat-only mount still lists",
+          select(2,sftp:handle("LIST /save/readonly")).data:find("locked.txt")~=nil)
+
     check("mount tree cannot be created over or removed",
           mftp:handle("MKD /save/account")=="550 already exists"
           and mftp:handle("RMD /save/account")==

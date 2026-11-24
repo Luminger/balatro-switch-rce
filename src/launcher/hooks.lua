@@ -213,8 +213,19 @@ function M.install(handlers)
             M.original[k] = v
             local ok, wrapped = pcall(wrap, v)
             rawset(t, k, ok and wrapped or v)
-            M.ours[k] = ok and wrapped or nil
-            M.installed[k] = true
+            if ok then
+                M.ours[k] = wrapped
+                M.installed[k] = true
+            else
+                -- The raw callback is installed so the title still runs,
+                -- but this hook is NOT ours. Leaving it claimed made the
+                -- failure permanent: verify() skips any key it does not
+                -- own, so the hook was never recovered for the life of
+                -- the process.
+                M.ours[k], M.installed[k] = nil, false
+                log.log(("[bl] wrapping love.%s failed: %s")
+                    :format(tostring(k), tostring(wrapped)))
+            end
             return
         end
         if prev then return prev(t, k, v) end
@@ -258,7 +269,11 @@ function M.verify()
     local love_t = rawget(_G, "love")
     for k, wrap in pairs(M.wrappers) do
         local cur = rawget(love_t, k)
-        if type(cur) == "function" and M.ours[k] ~= nil and cur ~= M.ours[k] then
+        -- Re-wrap both when something replaced our wrapper and when we
+        -- never managed to install one: a wrap that failed earlier leaves
+        -- the raw callback in place, and an unowned key is exactly the
+        -- case that needs retrying rather than skipping.
+        if type(cur) == "function" and cur ~= M.ours[k] then
             M.original[k] = cur
             local ok, wrapped = pcall(wrap, cur)
             if ok then

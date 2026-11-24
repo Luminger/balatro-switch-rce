@@ -80,6 +80,10 @@ function M.ctrl(ffi, size)
     size = size or 0x200
     local buf = ffi.new("uint8_t[?]", size + 0x40)
     local raw = tonumber(ffi.cast("uintptr_t", buf))
+    -- native_call builds its arena from this on every reserve, so an
+    -- address that will not convert must stop here rather than reach the
+    -- alignment arithmetic below.
+    assert(raw, "control block has no readable address")
     local addr = raw + (0x10 - raw % 0x10) % 0x10          -- 16-byte aligned
     return { buf = buf, addr = addr, size = size,
              ---@param off integer byte offset from the aligned base

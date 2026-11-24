@@ -290,6 +290,10 @@ function M.new(fs, options)
             if not p then return "550 invalid path" end
             local backend, sub, is_root = resolve(p)
             if is_root then return "550 not a file" end
+            -- A grafted mount need not be readable. The write commands
+            -- already answer 502 for the methods they need; retrieval
+            -- used to call straight through and raise inside handle.
+            if not backend.read then return "502 not implemented" end
             local data = backend.read(sub)
             if not data then return "550 not found" end
             return "150 opening data connection", { op = "send", path = p, data = data }
@@ -300,6 +304,10 @@ function M.new(fs, options)
             if mount_children(p) then return "550 invalid path" end
             local backend, sub, is_root = resolve(p)
             if is_root then return "550 cannot replace a mount root" end
+            -- Refused before the data connection is armed: a client should
+            -- not transfer a file only to be told the mount cannot store
+            -- it, and the plan's complete() would have raised instead.
+            if not backend.write then return "502 not implemented" end
             return "150 opening data connection", { op = "receive", path = p,
                 max_bytes = MAX_UPLOAD,
                 ---@param data any the uploaded bytes

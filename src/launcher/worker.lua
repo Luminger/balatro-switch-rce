@@ -174,8 +174,12 @@ function M.measure_hz(ffi, call, sdk_base, now, seconds)
     local elapsed = now() - t0
     local c1 = call(sdk_base + M.TICK.offset, {})
     if not c1 then return nil, "tick dispatch failed" end
-    local delta = tonumber(c1.raw) - tonumber(c0.raw)
-    if not (delta and delta > 0 and elapsed > 0) then
+    local t1, t0_ticks = tonumber(c1.raw), tonumber(c0.raw)
+    -- The guard below reads as if it handles an unreadable tick, but the
+    -- subtraction happened first, so it never got the chance.
+    if not (t1 and t0_ticks) then return nil, "tick is unreadable" end
+    local delta = t1 - t0_ticks
+    if not (delta > 0 and elapsed > 0) then
         return nil, "timer did not advance"
     end
     return delta / elapsed
@@ -210,6 +214,9 @@ function M.timing(ffi, call, sdk_base, hz)
     local first = call(sdk_base + M.TICK.offset, {})
     if not first then return nil, "tick dispatch failed" end
     local second = call(sdk_base + M.TICK.offset, {})
+    -- The first dispatch is checked and the second was not, so a failed
+    -- second tick indexed nil instead of reporting.
+    if not second then return nil, "tick dispatch failed" end
     local a, b = tonumber(first.raw), tonumber(second.raw)
     if not (a and b and a > 0 and b > a) then
         return nil, ("tick not monotonic: %s %s"):format(tostring(a), tostring(b))
@@ -221,7 +228,9 @@ function M.timing(ffi, call, sdk_base, hz)
         now = function()
             local t = call(sdk_base + M.TICK.offset, {})
             if not t then return 0 end
-            return (tonumber(t.raw) - base) / hz
+            local ticks = tonumber(t.raw)
+            if not ticks then return 0 end
+            return (ticks - base) / hz
         end,
         -- A real sleep, so an idle worker costs no CPU. love.timer.sleep
         -- does not exist here.

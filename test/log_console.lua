@@ -324,5 +324,38 @@ return function(T,H)
         console.draw(status) -- drain
     end
 
-
+    -- A wrapper whose construction fails must not claim the hook. Marking
+    -- it installed made the failure permanent: verify() only ever re-wrapped
+    -- keys it already owned, so that callback stayed raw for the life of
+    -- the process.
+    do
+        H.install();H.reset_modules()
+        local hooks=require("launcher.hooks")
+        ---@return string
+        local function blank_status() return "" end
+        hooks.install({status=blank_status})
+        ---@return nil
+        local real=function() end
+        local wrappers=hooks.wrappers
+        local failing=0
+        -- Replace one wrapper with one that refuses the first time only.
+        local original=wrappers.keypressed
+        ---@param fn function?
+        ---@return function wrapped
+        wrappers.keypressed=function(fn)
+            failing=failing+1
+            if failing==1 then error("wrap refused") end
+            return original(fn)
+        end
+        love.keypressed=real
+        check("a failed wrap installs the raw callback",
+              rawget(love,"keypressed")==real)
+        check("and does not claim the hook",
+              hooks.ours.keypressed==nil and hooks.installed.keypressed==false)
+        hooks.verify()
+        check("verify recovers a hook that failed to wrap earlier",
+              failing==2 and hooks.ours.keypressed~=nil
+              and rawget(love,"keypressed")==hooks.ours.keypressed)
+        wrappers.keypressed=original
+    end
 end

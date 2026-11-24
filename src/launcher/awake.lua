@@ -94,13 +94,28 @@ function M.new(launcher,backend)
     if not backend then backend,reason=M.native_backend(launcher) end
     if not backend then return nil,reason end
     local self={held=false,backend=backend}
+    -- A backend may answer with its own failure form - nil plus a reason -
+    -- and that reason is the only thing that says WHY. Formatting the
+    -- missing Result as 0x0 replaced it with a fabricated success code,
+    -- which is the one thing a caller must not be told.
+    ---@param what string the call being reported
+    ---@param rc integer? the Result the backend returned, if any
+    ---@param detail any the backend's own reason, if it gave one
+    ---@return string reason
+    local function refusal(what,rc,detail)
+        if rc==nil then
+            return ("%s: %s"):format(what,detail and tostring(detail)
+                or "backend reported no Result")
+        end
+        return ("%s Result %#x"):format(what,rc)
+    end
     -- Ask the applet what the bit currently is, whoever set it.
     ---@return boolean? disabled
     ---@return string? reason
     function self:query()
         local ok,rc,value=pcall(self.backend.get,self.backend)
         if not ok then return nil,tostring(rc) end
-        if rc~=0 then return nil,('IsAutoSleepDisabled Result %#x'):format(rc or 0) end
+        if rc~=0 then return nil,refusal('IsAutoSleepDisabled',rc,value) end
         return value==true
     end
     ---@return boolean? ok
@@ -112,9 +127,9 @@ function M.new(launcher,backend)
         local prior,why=self:query()
         if prior==nil then return nil,why end
         if prior then return true end
-        local ok,rc=pcall(self.backend.set,self.backend,true)
+        local ok,rc,detail=pcall(self.backend.set,self.backend,true)
         if not ok then return nil,tostring(rc) end
-        if rc~=0 then return nil,('SetAutoSleepDisabled(true) Result %#x'):format(rc or 0) end
+        if rc~=0 then return nil,refusal('SetAutoSleepDisabled(true)',rc,detail) end
         self.held=true
         local state,why=self:query()
         if state~=true then
@@ -127,9 +142,9 @@ function M.new(launcher,backend)
     ---@return string? reason
     function self:disable()
         if not self.held then return true end
-        local ok,rc=pcall(self.backend.set,self.backend,false)
+        local ok,rc,detail=pcall(self.backend.set,self.backend,false)
         if not ok then return nil,tostring(rc) end
-        if rc~=0 then return nil,('SetAutoSleepDisabled(false) Result %#x'):format(rc or 0) end
+        if rc~=0 then return nil,refusal('SetAutoSleepDisabled(false)',rc,detail) end
         self.held=false
         return true
     end
