@@ -58,16 +58,28 @@ local MAX_HANDLE = 0xffff8000
 M.ADDRESS_LIMIT = 2 ^ 39
 
 -- ------------------------------------------------------------- CMIF wire
+---@param buf integer[] packet bytes, 1-based
+---@param at integer 1-based offset
+---@param v integer
+---@return nil
 local function u32(buf, at, v)
     for i = 0, 3 do buf[at + i] = v % 256; v = math.floor(v / 256) end
 end
 
+---@param buf integer[]
+---@param at integer 1-based offset
+---@param bytes string
+---@return nil
 local function write_bytes(buf, at, bytes)
     for i = 1, #bytes do buf[at + i - 1] = bytes:byte(i) end
 end
 
 -- A map-alias descriptor: the service maps our buffer into its own address
 -- space. Mode is part of the ABI, not decoration.
+---@param buf integer[]
+---@param at integer 1-based offset
+---@param spec table {address, size, mode?}
+---@return nil
 local function map_alias(buf, at, spec)
     local address, size = spec.address, spec.size
     assert(type(address) == "number" and address >= 0
@@ -84,12 +96,15 @@ local function map_alias(buf, at, spec)
                      + (math.floor(address / 2 ^ 32) % 16) * 2 ^ 28)
 end
 
+---@return integer[] buf 256 zero bytes
 local function blank_packet()
     local buf = {}
     for i = 1, 256 do buf[i] = 0 end
     return buf
 end
 
+---@param buf integer[]
+---@return string packet
 local function finish(buf)
     local out = {}
     for i = 1, 256 do out[i] = string.char(buf[i]) end
@@ -160,6 +175,10 @@ end
 -- filesystem path arguments use this form: GetFreeSpaceSize takes its "/"
 -- as a pointer buffer, and a map-alias descriptor in its place is simply a
 -- malformed request.
+---@param command integer
+---@param input string
+---@param buffers table[] one or two {address, size}
+---@return string packet
 local function encode_pointer(command, input, buffers)
     assert(type(buffers) == "table" and #buffers >= 1 and #buffers <= 2,
            "one or two pointer buffers")
@@ -261,12 +280,17 @@ M.hex, M.unhex = bytes.hex, bytes.unhex
 M.u64, M.rd64 = bytes.u64, bytes.rd64
 
 -- Result codes split the way the console reports them.
+---@param r integer
+---@return string
 function M.describe_result(r)
     return ("0x%x (module %d, description %d)")
         :format(r, r % 0x200, math.floor(r / 512) % 0x2000)
 end
 
 -- --------------------------------------------------------------- sessions
+---@param info table? resolved image
+---@return boolean available
+---@return string? reason
 function M.available(info)
     for _, key in ipairs(M.OFFSET_KEYS) do
         if not (info and info.off and info.off[key]) then
@@ -282,6 +306,12 @@ end
 -- recv_capacity sizes the one receive buffer. It is an argument because a
 -- directory listing wants more than a space query, and a buffer that is
 -- too small turns one request into hundreds.
+---@param ffi table
+---@param call table native-call surface with declare()
+---@param info table resolved image
+---@param recv_capacity integer? receive window, a whole number of pages
+---@return table? session
+---@return string? reason
 function M.open(ffi, call, info, recv_capacity)
     assert(ffi and call and info and info.sdk_base, "service.open needs ffi, call and info")
     local ok, why = M.available(info)
@@ -317,14 +347,20 @@ function M.open(ffi, call, info, recv_capacity)
                                     info.sdk_base + info.off.svc_close_handle),
     }
 
+    ---@param address integer
+    ---@return any pointer void* at that address
     local function ptr(address)
         return ffi.cast("void *", ffi.cast("uintptr_t", address))
     end
 
+    ---@return integer bytes the largest receive this session can take
     function self.capacity() return self.recv_capacity - 2 * GUARD end
 
+    ---@param handle integer
+    ---@return boolean
     function self.owns(handle) return self.handles[handle] == true end
 
+    ---@return integer[] handles sorted
     function self.tracked()
         local out = {}
         for h in pairs(self.handles) do out[#out + 1] = h end
@@ -334,6 +370,9 @@ function M.open(ffi, call, info, recv_capacity)
 
     -- Acquire a session by service name. The handle is tracked from the
     -- moment the kernel hands it over, so it can always be closed again.
+    ---@param name string service name, 1..8 bytes
+    ---@return integer? handle
+    ---@return string? reason
     function self.connect(name)
         assert(type(name) == "string" and #name > 0 and #name <= 8,
                "service names are 1..8 bytes")
@@ -380,6 +419,8 @@ function M.open(ffi, call, info, recv_capacity)
         return reply
     end
 
+    ---@param reply table a decoded reply
+    ---@return nil
     local function adopt(reply)
         for _, h in ipairs(reply.moves) do self.handles[h] = true end
         for _, h in ipairs(reply.copies) do self.handles[h] = true end
@@ -387,6 +428,10 @@ function M.open(ffi, call, info, recv_capacity)
 
     -- Send a pre-built packet on an owned handle. The caller owns every
     -- descriptor; nothing here inspects the request.
+    ---@param handle integer owned session handle
+    ---@param packet string a prepared 4 KiB page
+    ---@return table? reply
+    ---@return string? reason
     function self.raw(handle, packet)
         assert(self.owns(handle), "handle not owned")
         assert(type(packet) == "string" and #packet > 0 and #packet <= PAGE,
@@ -400,6 +445,12 @@ function M.open(ffi, call, info, recv_capacity)
 
     -- opts: send (string), send_mode, recv_size, recv_mode, pid, copies,
     --       close (close the handle after the call)
+    ---@param handle integer owned session handle
+    ---@param command integer
+    ---@param input string? inline payload
+    ---@param opts table? {send, send_mode, recv_size, recv_mode, pid, copies, close}
+    ---@return table? reply
+    ---@return string? reason
     function self.call(handle, command, input, opts)
         assert(self.owns(handle), "handle not owned")
         assert(type(command) == "number" and command >= 0 and command % 1 == 0,
@@ -460,6 +511,12 @@ function M.open(ffi, call, info, recv_capacity)
     end
 
     -- A call whose argument is a pointer buffer, e.g. a filesystem path.
+    ---@param handle integer
+    ---@param command integer
+    ---@param path string an absolute path, sent as a pointer buffer
+    ---@param input string? inline payload ahead of the path
+    ---@return table? reply
+    ---@return string? reason
     function self.call_path(handle, command, path, input)
         assert(type(path) == "string" and #path > 0, "path required")
         local page = ffi.cast("uint8_t*", ffi.cast("uintptr_t", self.pages.send))
@@ -520,6 +577,9 @@ function M.open(ffi, call, info, recv_capacity)
         return true
     end
 
+    ---@param handle integer
+    ---@return boolean? ok
+    ---@return string? reason
     function self.close(handle)
         assert(self.handles[handle], "handle not tracked")
         local r = self.close_handle(handle)
@@ -532,6 +592,7 @@ function M.open(ffi, call, info, recv_capacity)
         return true
     end
 
+    ---@return table released {closed = integer[], failed = integer[]}
     function self.close_all()
         local closed, failed = {}, {}
         for h in pairs(self.handles) do

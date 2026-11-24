@@ -34,6 +34,7 @@ local stubs = {
     ipc_send_bad = {0x21, 0x168c4c, "210400d4c0035fd6"},
 }
 
+---@return string[] names every surveyed SVC name
 function M.names()
     local out = {}
     for name in pairs(stubs) do out[#out + 1] = name end
@@ -41,19 +42,25 @@ function M.names()
     return out
 end
 
+---@param name string one SVC name from M.names()
+---@return table? outcome
+---@return string? reason
 function M.run(name)
     local spec = stubs[name]
     if not spec then return "REFUSED: not a non-destructive allowlisted SVC" end
-    local BL = rawget(_G, "__LAUNCHER")
-    if not (BL and BL.info and BL.info.version == "1.0.1o-FULL"
-            and BL.info.sdk_base and love and love.ffi
+    local launcher = rawget(_G, "__LAUNCHER")
+    if not (launcher and launcher.info and launcher.info.version == "1.0.1o-FULL"
+            and launcher.info.sdk_base and love and love.ffi
             and type(love.ffi.declare) == "function") then
         return "REFUSED: exact Balatro 1.0.1o native-call profile unavailable"
     end
     local f = love.ffi.raw
-    local addr = BL.info.sdk_base + spec[2]
+    local addr = launcher.info.sdk_base + spec[2]
     local bytes = f.string(f.cast("const char *", addr), #spec[3] / 2)
-    local actual = bytes:gsub(".", function(c) return ("%02x"):format(c:byte()) end)
+    ---@param c string one byte
+    ---@return string hex
+    local function tohex(c) return ("%02x"):format(c:byte()) end
+    local actual = bytes:gsub(".", tohex)
     if actual ~= spec[3] then return ("REFUSED: SVC 0x%02x stub bytes differ"):format(spec[1]) end
     local decl = love.ffi.declare
     local rc, extra

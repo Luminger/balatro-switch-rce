@@ -30,7 +30,7 @@ M.SLEEP = {offset = 1274112, bytes = "b0cf1214"}        -- nn::os::SleepThread
 
 -- Read a set of modules out of the save and register them.
 --
--- A worker cannot require() bl.* - its package.path does not include the
+-- A worker cannot require() launcher.* - its package.path does not include the
 -- save - so sources are read and loaded explicitly. read(name) returns the
 -- source or nil.
 ---@param read fun(file: string): string? reads one module's source

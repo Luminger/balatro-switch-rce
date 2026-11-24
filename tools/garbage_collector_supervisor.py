@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-rearming GC instrumentation supervisor for the Balatro launcher.
+"""Auto-rearming GC instrumentation supervisor for the launcher.
 
 Each cycle:
   1. Wait for the launcher to come up (operator keeps relaunching).

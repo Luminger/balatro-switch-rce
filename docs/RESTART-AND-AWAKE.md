@@ -1,4 +1,4 @@
-# Balatro launcher: wait for health; do not force a title exit
+# Launcher: wait for health; do not force a title exit
 
 ## No remote restart/relaunch mechanism
 

@@ -1,4 +1,4 @@
-# Balatro launcher: Wi-Fi AP roaming
+# Launcher: Wi-Fi AP roaming
 
 ## Why it previously stayed unreachable
 

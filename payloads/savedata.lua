@@ -15,6 +15,10 @@
 return {
     payload = "savedata",
     summary = "flags and sizes for this title's own save",
+    ---@param ctx launcher.payload.context
+    ---@param args string[]
+    ---@return string? report
+    ---@return string? reason
     run = function(ctx, args)
         local savedata = require("launcher.savedata")
         local verdict, why = savedata.own()

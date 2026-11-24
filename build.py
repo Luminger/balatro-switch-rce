@@ -28,7 +28,7 @@ needed. JKSV WIPES the existing save on restore; game progress is
 intentionally not retained by this launcher.
 
 Usage:
-  build.py -o work/BL-new.zip
+  build.py -o work/love2d-balatro.zip
   build.py --game gravity-circuit -o work/GC-new.zip
 """
 from __future__ import annotations

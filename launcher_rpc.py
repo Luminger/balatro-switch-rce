@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JSON-RPC 2.0 client for the Balatro launcher RPC.
+"""JSON-RPC 2.0 client for the launcher's RPC server.
 
 Wire: the connection opens with "JSONRPC/1\n", then 4-byte LE length
 + one JSON-RPC 2.0 message per frame, persistent connection.
@@ -266,9 +266,9 @@ class BlRpcClient:
 
         target selects WHICH Lua state runs it. The default is the state
         serving the connection, which for a worker-hosted server is the
-        worker's own VM. Pass "main" to inspect the launcher's state - BL
-        and the console - at the cost of waiting for a thread that may be
-        painting a frame, blocked in a native call, or
+        worker's own VM. Pass "main" to inspect the launcher's state - the
+        launcher table and the console - at the cost of waiting for a
+        thread that may be painting a frame, blocked in a native call, or
         wedged entirely.
         """
         params: dict[str, Any] = {"chunk": chunk}

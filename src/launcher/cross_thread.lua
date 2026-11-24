@@ -54,7 +54,10 @@
 -- with a lock would reintroduce exactly the cost this exists to avoid.
 local M = {}
 
-M.MAGIC = 0x424c5854 -- "BLXT"
+-- "LXTR". Written and checked by the two ends of one ring, both of which
+-- come from the same build, and never persisted - so this names the
+-- transport rather than carrying any compatibility promise.
+M.MAGIC = 0x4c585452
 M.VERSION = 1
 
 -- Header words live on separate 64-byte lines: the producer writes head

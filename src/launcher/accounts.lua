@@ -83,10 +83,13 @@ function M.list(ffi, call, info)
     local counted = call.declare("uint32_t", {"void *"},
         info.sdk_base + info.off.account_user_count)(count_out)
     if counted == nil then return nil, "user count uncertain (not replayed)" end
-    if tonumber(counted) ~= 0 then
-        return nil, "user count refused: " .. service.describe_result(tonumber(counted))
+    local count_result = tonumber(counted)
+    if count_result == nil then return nil, "user count returned no Result" end
+    if count_result ~= 0 then
+        return nil, "user count refused: " .. service.describe_result(count_result)
     end
     local count = tonumber(count_out[0])
+    if count == nil then return nil, "user count is unreadable" end
     if count < 0 or count > M.MAX_USERS then
         return nil, ("implausible user count %d"):format(count)
     end
@@ -103,8 +106,10 @@ function M.list(ffi, call, info)
         info.sdk_base + info.off.account_list_users)(
             listed_out, backing + UID_BYTES, M.MAX_USERS)
     if listed == nil then return nil, "user list uncertain (not replayed)" end
-    if tonumber(listed) ~= 0 then
-        return nil, "user list refused: " .. service.describe_result(tonumber(listed))
+    local list_result = tonumber(listed)
+    if list_result == nil then return nil, "user list returned no Result" end
+    if list_result ~= 0 then
+        return nil, "user list refused: " .. service.describe_result(list_result)
     end
     for i = 0, UID_BYTES - 1 do
         if backing[i] ~= CANARY or backing[UID_BYTES + span + i] ~= CANARY then
@@ -113,6 +118,7 @@ function M.list(ffi, call, info)
     end
 
     local got = tonumber(listed_out[0])
+    if got == nil then return nil, "user list reported no count" end
     if got ~= count then
         return nil, ("user count disagrees with the list: %d then %d"):format(count, got)
     end

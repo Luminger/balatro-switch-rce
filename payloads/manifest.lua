@@ -15,6 +15,10 @@
 return {
     payload = "manifest",
     summary = "per-file hashes behind the build identity",
+    ---@param ctx launcher.payload.context
+    ---@param args string[]
+    ---@return string? report
+    ---@return string? reason
     run = function(ctx, args)
         local fingerprint = require("launcher.fingerprint")
         local id, count, bytes, manifest = fingerprint.compute()

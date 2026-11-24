@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Heartbeat for the instrumented Balatro launcher instance.
+"""Heartbeat for an instrumented launcher instance.
 
 Polls __LAUNCHER_STATS() over RPC every interval seconds and appends each sample
 to the log with a local timestamp. When the title dies, records the final
