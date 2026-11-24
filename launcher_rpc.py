@@ -289,6 +289,27 @@ class BlRpcClient:
     def load(self, name: str, source: str) -> dict:
         return self.call("load", {"name": name, "source": source})
 
+    def stage_module(self, name: str, source: str, target: str = "main",
+                     timeout: int = 60) -> str:
+        """Install a module into one of the launcher's Lua states.
+
+        Either VM can run SDK code: a worker's socket I/O is native calls,
+        and a service session works from a worker thread. `load` stages into
+        the worker but leaves package.loaded alone, so it quietly does
+        nothing for a module already required; this replaces both tables.
+        They are real globals, so an eval chunk can write into them even
+        though it cannot create a global of its own.
+
+        package.loaded is cleared first: require() answers from it, so
+        staging over an already-required module would otherwise do nothing
+        and the console would keep running the version it first loaded.
+        """
+        chunk = (f'package.loaded["{name}"] = nil\n'
+                 f'package.preload["{name}"] = function(...)\n'
+                 f'{source}\nend\n'
+                 f'return "{name}"')
+        return self.eval(chunk, target=target, timeout=timeout)
+
     def journal(self, after_seq: int = 0) -> list[dict]:
         return self.call("journal", {"after_seq": after_seq})
 
