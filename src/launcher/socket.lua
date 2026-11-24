@@ -62,7 +62,12 @@ function M.new(ffi, victim, info, dispatch)
     function self:i32(name, args)
         local r, why = self:raw(name, args)
         if not r then return nil, why end
-        return tonumber(r.int32)
+        local value = tonumber(r.int32)
+        -- A cdata that will not convert must not leave as a bare nil:
+        -- every caller reads nil as failure and prints the reason beside
+        -- it, so a missing reason surfaces as the string "nil".
+        if value == nil then return nil, "unconvertible int32 result" end
+        return value
     end
 
     ---@param name string SDK offset key
@@ -103,6 +108,9 @@ function M.new(ffi, victim, info, dispatch)
         local ip_result, ip_why = self:i32("nifm_ip", {ip_out})
         if ip_result == nil then return nil, "nifm IP dispatch: " .. tostring(ip_why) end
         local ip_n = tonumber(ip_out[0])
+        -- nil is not zero, so an unconvertible word would skip the
+        -- pending branch below and be reported as the address 0.0.0.0.
+        if ip_n == nil then return nil, "nifm returned an unreadable address" end
         if ip_n == 0 then
             self.ip=nil
             return nil, ("pending: IP not yet available (Result %#x)")
@@ -136,6 +144,7 @@ function M.new(ffi, victim, info, dispatch)
         -- The 4-argument overload avoids guessing Config's private layout.
         self.pool = ffi.new("uint8_t[?]", POOL_SIZE + 0x4000)
         local raw = tonumber(ffi.cast("uintptr_t", self.pool))
+        if raw == nil then return nil, "socket pool has no readable address" end
         local aligned = raw + (0x4000 - raw % 0x4000) % 0x4000
         local si, si_why = self:i32("sock_init", {aligned, POOL_SIZE,
                                                  ALLOC_POOL, CONCURRENCY})
@@ -251,10 +260,16 @@ function M.new(ffi, victim, info, dispatch)
             end
             local nb, nbwhy = self:nonblocking(fd)
             if not nb then self:close(fd); return nil, nbwhy end
+            -- The peer is a label, not a result: an address that will not
+            -- convert leaves the connection usable and the label unknown,
+            -- rather than raising inside the accept path.
             local peer = "peer unknown"
-            if tonumber(n[0]) >= 8 and sa[0].family == types.AF_INET then
-                peer = ("%s:%d"):format(types.ipv4(tonumber(sa[0].addr)),
-                    tonumber(sa[0].port_hi) * 256 + tonumber(sa[0].port_lo))
+            local length = tonumber(n[0])
+            local addr = tonumber(sa[0].addr)
+            local hi, lo = tonumber(sa[0].port_hi), tonumber(sa[0].port_lo)
+            if length and addr and hi and lo and length >= 8
+               and sa[0].family == types.AF_INET then
+                peer = ("%s:%d"):format(types.ipv4(addr), hi * 256 + lo)
             end
             return fd, peer
         end

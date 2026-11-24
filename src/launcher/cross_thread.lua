@@ -126,11 +126,17 @@ local function open(ffi, region)
     if magic ~= M.MAGIC then
         return nil, ("not a ring: magic 0x%08x"):format(tonumber(magic))
     end
+    -- These words come from memory another thread owns, so a read that
+    -- will not convert is treated as a header that does not describe a
+    -- ring. Without that, the capacity check below compares nil and
+    -- raises, turning a rejection into an error inside the transport.
     local version = tonumber(u32ptr(ffi, region, OFF_VERSION)[0])
     if version ~= M.VERSION then
-        return nil, ("ring version %d, expected %d"):format(version, M.VERSION)
+        return nil, ("ring version %s, expected %d")
+            :format(tostring(version), M.VERSION)
     end
     local capacity = tonumber(u32ptr(ffi, region, OFF_CAPACITY)[0])
+    if capacity == nil then return nil, "ring capacity is unreadable" end
     if capacity < M.MIN_CAPACITY or OFF_DATA + capacity > region.size then
         return nil, "ring capacity does not fit the region"
     end

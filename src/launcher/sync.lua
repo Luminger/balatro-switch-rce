@@ -163,11 +163,30 @@ function M.bind(ffi, call, info, opts)
         if not found then return nil, why end
         offset = found
     end
-    local ok, why = gate(ffi, base + offset, offsets.signature("barrier", info)[1])
+    -- A profile may REPLACE the shared signature list for its own image,
+    -- so a key it does not declare yields no list at all. Indexing that
+    -- directly would raise inside a module whose whole contract is that a
+    -- mismatch refuses rather than calls.
+    ---@param key string
+    ---@return string? encoding
+    local function expected(key)
+        local accepted = offsets.signature(key, info)
+        return accepted and accepted[1]
+    end
+
+    local barrier_bytes = expected("barrier")
+    if not barrier_bytes then
+        return nil, "this image declares no barrier signature"
+    end
+    local ok, why = gate(ffi, base + offset, barrier_bytes)
     if not ok then return nil, "barrier gadget: " .. tostring(why) end
 
     for name, stub in pairs(stubs) do
-        ok, why = gate(ffi, base + stub.offset, offsets.signature(stub.key, info)[1])
+        local stub_bytes = expected(stub.key)
+        if not stub_bytes then
+            return nil, ("this image declares no %s signature"):format(stub.key)
+        end
+        ok, why = gate(ffi, base + stub.offset, stub_bytes)
         if not ok then return nil, name .. " stub: " .. tostring(why) end
     end
 

@@ -97,4 +97,20 @@ return function(T,H)
           and tostring(reason):find("pending:") and not_ready_calls==1)
     waiting:initialize()
     check("nifm request submits once while waiting for IP",not_ready_calls==1)
+
+    -- A dispatcher that hands back a result without the field the wrapper
+    -- reads leaves nothing to convert. Callers all read nil as failure and
+    -- print the reason beside it, so a bare nil surfaces to an operator as
+    -- the string "nil" - the wrapper has to say what went wrong.
+    ---@return nil
+    local function no_victim() end
+    local shapeless=require("launcher.socket").new(ffi,no_victim,info,
+        ---@return table result deliberately missing the int32 field
+        function() return {raw=ffi.cast("uint64_t",0)} end)
+    local value,why=shapeless:i32("socket")
+    check("an unconvertible int32 result carries a reason, not a bare nil",
+          value==nil and tostring(why):find("unconvertible",1,true)~=nil)
+    local started2,reason2=shapeless:initialize()
+    check("and that reason reaches the caller instead of \"nil\"",
+          started2==nil and tostring(reason2):find("nil",1,true)==nil)
 end
