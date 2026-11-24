@@ -25,7 +25,7 @@ return function(T, H)
         return chunk()
     end
 
-    local files = {"manifest", "savedata"}
+    local files = {"manifest", "savedata", "accounts"}
     for _, name in ipairs(files) do
         local path = "payloads/" .. name .. ".lua"
         local spec, err = load_payload(path)
@@ -112,5 +112,15 @@ return function(T, H)
           type(unknown) == "string"
           and unknown:find("not recognised", 1, true) ~= nil
           and unknown:find("exploit=", 1, true) ~= nil)
+    local acc = load_payload("payloads/accounts.lua")
+    local no_image, no_image_why = payload.invoke(acc, {})
+    check("accounts refuses an unrecognised image rather than guessing",
+          no_image == nil and tostring(no_image_why):find("not recognised", 1, true) ~= nil)
+    -- An image with no service offsets must name the missing one.
+    serving({profile = "balatro-1.0.1f", game = "balatro", identity = ".lovegame",
+             sdk_base = 0x1000, off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk})
+    local no_svc, no_svc_why = payload.invoke(acc, {})
+    check("accounts names the offset an image is missing",
+          no_svc == nil and tostring(no_svc_why):find("svc_get_service", 1, true) ~= nil)
     rawset(_G, "__LAUNCHER", nil)
 end

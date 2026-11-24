@@ -70,6 +70,20 @@ M.signatures = {
     save_commit = { "fd7bbda9f65701a9f44f02a9fd030091" },
     -- GetSelfController head
     auto_sleep_getter = { "f0290090115a45f9" },
+
+    -- sm GetServiceHandle wrapper: the whole prologue and both exit paths,
+    -- because a mis-selected neighbour here would hand out a live handle
+    svc_get_service = { "fd7bbea9f44f01a9fd030091f30300aa020100b4280040395f0400f181050054ed031faaeb031faaea031faa05000014ed031faaeb031faaea031faae8031f2ae9031faaec031faaee031faaef031faae803082a6b010daa74d03bd5490109aa690109aa08010caa280108aac9010faa080109aa290280d24900c0f2892200a948500090009d45b9cd6f0094a0000034680200b9f44f41a9fd7bc2a8c0035fd6280280d22800c0f20800f0f2880200f908048052880a00b988824129680200b9f44f41a9fd7bc2a8c0035fd6290440395f0c00f129dd78d3030100542a0840395f0c00f14abd70d301010054ed031faaeb031faad4ffff17ed031faaeb031faaea031faad0ffff172b0c40395f1400f16c9d68d3e30000542b1040395f1400f16b7d60d3c1000054ed031faac7ffff17ed031faaeb031faac4ffff172d1440395f1c00f1ae5d58d3030100542d1840395f1c00f1ad3d50d3a0f7ff542f1c4039ef1d48d3bbffff17ed031faab8ffff17" },
+    -- svcSendSyncRequestWithUserBuffer wrapper
+    svc_send_sync = { "fd7bbfa9fd030091e80302aa027c409269d03bd53f0101eba0000054e00301aae10308aa6874009403000014e00302aa637400940854001229c09e521f01096b68418b524800a0720001801afd7bc1a8c0035fd6" },
+    -- `svc #0x16; ret` - svcCloseHandle
+    svc_close_handle = { "c10200d4c0035fd6" },
+    -- nn::account::GetUserCount
+    account_user_count = { "fd7bbea9f30b00f9fd030091f30300aa7c2c1194080040f9a1730091081140f900013fd680000034f30b40f9fd7bc2a8c0035fd6a81f40b9680200b9f30b40f9fd7bc2a8c0035fd6" },
+    -- nn::account::ListAllUsers. The SDK builds the output C descriptor
+    -- itself, which is why listing goes through this wrapper rather than
+    -- hand-rolled account IPC
+    account_list_users = { "ff0303d1fd7b09a9f55300f9f44f0ba9fd430291f503022af40301aaf30300aa542c1194e803009109018052a14300d1a8273fa9080040f9081940f900013fd6c0000034f44f4ba9f55340f9fd7b49a9ff030391c0035fd6e82740a9080109aabf7f3fa9880400b4e82741a9080109aac80200b4e82742a9080109aaa80200b4e82743a9080109aa880200b4e82744a9080109aa680200b4e82745a9080109aa480200b4e82746a9080109aa280200b4e82747a9080109aa1f0100f1e80080520805881a0c000014280080520a000014480080520800001468008052060000148800805204000014a800805202000014c8008052bf060071cb0400541f01156bea03152a09b1951abf06007161000054eb031faa15000014eb031faa4c797f928d420091ee030091af4300d11f2003d57f0109eb70050091d1410091d2318f9a1f0209eb6b09009130328f9a514a40a9ce810091b1493fa9114240a97f010cebb14182a861feff544a0100366aed7cd3ec0300917f0109eb8c010a8ba94300d18a020a8b8931899a2b2540a94b2500a9e0031f2a680200b9f44f4ba9f55340f9fd7b49a9ff030391c0035fd6" },
 }
 
 -- ===================== per-image profiles =====================
@@ -170,6 +184,9 @@ M.profiles = {
         -- The save identity the title itself sets; see games.py, which build.py
         -- cross-checks against this so the two cannot drift apart.
         identity = ".lovegame",
+        -- The application id a save belongs to; build.py cross-checks it
+        -- against games.py, like the identity above.
+        app_id = 0x0100CD801CE5E000,
         display = "Balatro 1.0.1o",
         versions = { "1.0.1o-FULL" },
 
@@ -233,6 +250,16 @@ M.profiles = {
 
             -- nn::oe GetSelfController, for the applet auto-sleep section.
             auto_sleep_getter = 0x5eefb0,
+
+            -- Service IPC: acquire a session, send a request on it, close
+            -- it. Everything in launcher/service.lua rides these three.
+            svc_get_service = 0x14cc90,
+            svc_send_sync = 0x14ba90,
+            svc_close_handle = 0x168be4,
+
+            -- nn::account, for the per-user save survey.
+            account_user_count = 0x1a3330,
+            account_list_users = 0x1a33c0,
         },
         expect = {
             present_head = "fd7bbea9f44f01a9fd03009128110090",
@@ -246,6 +273,7 @@ M.profiles = {
         -- The save identity the title itself sets; see games.py, which build.py
         -- cross-checks against this so the two cannot drift apart.
         identity = ".lovegame",
+        app_id = 0x0100CD801CE5E000,
         display = "Balatro 1.0.1f",
         -- 0.9.2i-FULL reports a different version string and loads this image.
         versions = { "1.0.1f-FULL", "0.9.2i-FULL" },
@@ -315,6 +343,7 @@ M.profiles = {
         display = "Gravity Circuit 1.0.0",
         versions = {},                      -- no romfs version file to read
         identity = ".Gravity Circuit",
+        app_id = 0x01008D9019128000,
         present = 0x239360,
         mod0 = 0x8,
         got_memcpy = 0x51a6e8,
@@ -340,6 +369,7 @@ M.profiles = {
         display = "Gravity Circuit 1.2.1",
         versions = {},
         identity = ".Gravity Circuit",
+        app_id = 0x01008D9019128000,
         present = 0x289c40,
         mod0 = 0x8,
         got_memcpy = 0x54d9e0,
@@ -364,6 +394,9 @@ M.profiles = {
         display = "Arco",
         versions = {},
         identity = ".arco",
+        -- The v1.2.0 update is a separate id (0x0100E6601ACB6800), but a
+        -- save belongs to the base application, which is this one.
+        app_id = 0x0100E6601ACB6000,
         present = 0x2cb800,
         mod0 = 0x8,
         got_memcpy = 0x550c18,

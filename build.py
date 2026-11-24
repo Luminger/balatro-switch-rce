@@ -110,7 +110,7 @@ def fingerprint(files: dict[str, Path]) -> tuple[str, int, int, list[tuple[str, 
 
 
 def check_identity(game: game_registry.Game) -> None:
-    """Require the launcher's profiles to agree with games.py on the identity.
+    """Require the launcher's profiles to agree with games.py on the title.
 
     One payload now serves every supported title, and the launcher uses the
     save identity as independent evidence that the code signature selected
@@ -135,7 +135,8 @@ package.path = "{src_dir}/?.lua;" .. package.path
 local registry = require("launcher.offsets")
 for _, profile in ipairs(registry.profiles) do
     if profile.game == "{game.id}" then
-        io.write(profile.id, "\\t", tostring(profile.identity), "\\n")
+        io.write(profile.id, "\\t", tostring(profile.identity), "\\t",
+                 string.format("%016x", profile.app_id or 0), "\\n")
     end
 end
 """
@@ -143,14 +144,20 @@ end
     if out.returncode != 0:
         raise SystemExit(f"identity cross-check failed to run: {out.stderr.strip()}")
     rows = [line.split("\t") for line in out.stdout.splitlines() if line.strip()]
-    for profile_id, identity in rows:
+    for profile_id, identity, app_id in rows:
         if identity != game.identity:
             raise SystemExit(
                 f"profile {profile_id} declares identity {identity!r} but games.py "
                 f"says {game.identity!r}; the launcher's cross-game check relies "
                 "on these agreeing")
+        if app_id != f"{game.app_id:016x}":
+            raise SystemExit(
+                f"profile {profile_id} declares app id {app_id} but games.py says "
+                f"{game.app_id:016x}; the per-account save survey names saves by "
+                "this id, so a wrong one would ask about another title")
     if rows:
-        print(f"  identity cross-checked against {len(rows)} profile(s): {game.identity}")
+        print(f"  identity and app id cross-checked against {len(rows)} "
+              f"profile(s): {game.identity}")
     else:
         print(f"  note: no launcher profile declares game {game.id!r} yet")
 
