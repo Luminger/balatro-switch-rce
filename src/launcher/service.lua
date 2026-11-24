@@ -376,6 +376,27 @@ function M.open(ffi, call, info, recv_capacity)
     ---@return boolean
     function self.owns(handle) return self.handles[handle] == true end
 
+    -- Take ownership of a handle this session did not itself receive.
+    --
+    -- A request executed outside the interpreter - a native frame, say -
+    -- still returns its moved handles in the reply page, and nothing has
+    -- tracked them. Handing them here puts them under the same discipline
+    -- as every other handle, so close_all releases them and a leak becomes
+    -- a reported failure rather than a kernel object held until the title
+    -- dies.
+    ---@param handle integer a handle from a reply this session did not parse
+    ---@return boolean? ok
+    ---@return string? reason
+    function self.adopt(handle)
+        if type(handle) ~= "number" or handle % 1 ~= 0 or handle <= 0
+           or handle >= 0xffff8000 then
+            return nil, "not a plausible handle"
+        end
+        if self.handles[handle] then return nil, "already owned" end
+        self.handles[handle] = true
+        return true
+    end
+
     ---@return integer[] handles sorted
     function self.tracked()
         local out = {}

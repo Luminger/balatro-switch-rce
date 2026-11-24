@@ -208,4 +208,26 @@ return function(T, H)
           and select(1, pcall(service.encode_pointer, 1, "", {{address = 2 ^ 40, size = 4}})) == false)
     check("and a valid one is accepted",
           select(1, pcall(service.encode, 1, "", {send = {{address = 0x80000, size = 4}}})) == true)
+    -- A handle that arrived outside a tracked call - from a request a
+    -- native frame executed, say - still has to be closed, so it can be
+    -- handed to the session that will close it.
+    do
+        local owned = assert(service.open(ffi, call, info, 0x1000))
+        check("a handle from elsewhere can be adopted",
+              owned.adopt(0x1234) == true and owned.owns(0x1234))
+        local again, again_why = owned.adopt(0x1234)
+        check("adopting twice is refused rather than double-counted",
+              again == nil and tostring(again_why):find("already owned", 1, true))
+        local bad, bad_why = owned.adopt(0)
+        check("a zero handle is not a plausible handle", bad == nil
+              and tostring(bad_why):find("plausible", 1, true))
+        check("a reserved handle is refused", owned.adopt(0xffff8000) == nil)
+        check("a non-integer handle is refused", owned.adopt(1.5) == nil)
+        local found = false
+        for _, h in ipairs(owned.tracked()) do
+            if h == 0x1234 then found = true end
+        end
+        check("an adopted handle is tracked like any other", found)
+    end
+
 end
