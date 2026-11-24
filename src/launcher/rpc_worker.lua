@@ -14,8 +14,8 @@
 --
 -- Channels are used ONLY for spawn-time configuration and status, neither
 -- of which is on a timing path. Everything else rides shared memory.
-local ctl = love.thread.getChannel("bl_rpc_ctl")
-local status = love.thread.getChannel("bl_rpc_status")
+local ctl = love.thread.getChannel("launcher_rpc_ctl")
+local status = love.thread.getChannel("launcher_rpc_status")
 
 local function say(message) status:push(tostring(message)) end
 local function fatal(message) say("FATAL " .. tostring(message)) end

@@ -1,0 +1,15 @@
+---@meta
+-- Host-only contract for the parts of this runtime that are LuaJIT's, not
+-- stock Lua 5.1's. Never shipped.
+--
+-- The launcher must be able to ask whether the collector is running before
+-- it borrows a VM object for a native call, and `collectgarbage("isrunning")`
+-- is a LuaJIT extension that the stock 5.1 signature does not list. The
+-- global is declared here rather than wrapped in the source, because the
+-- source has to keep calling the GLOBAL: the test harness and an operator
+-- over RPC both replace it at runtime, and a module-level copy would hide
+-- that substitution.
+---@param opt? string
+---@param arg? number
+---@return any
+function collectgarbage(opt, arg) end

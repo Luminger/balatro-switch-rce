@@ -18,8 +18,8 @@ local worker_host = require("launcher.worker_host")
 
 local M = {}
 
-M.CTL_CHANNEL = "bl_rpc_ctl"
-M.STATUS_CHANNEL = "bl_rpc_status"
+M.CTL_CHANNEL = "launcher_rpc_ctl"
+M.STATUS_CHANNEL = "launcher_rpc_status"
 M.WORKER_PROGRAM = "launcher/rpc_worker.lua"
 M.RING_CAPACITY = 128 * 1024
 

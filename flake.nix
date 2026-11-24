@@ -1,5 +1,5 @@
 {
-  description = "balatro-switch-rce: build environment for the Balatro savedata launcher";
+  description = "love2d-switch-rce: build environment for the LÖVE savedata launcher";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -27,6 +27,11 @@
             # Lua syntax checks, offline test harness and the fingerprint.lua
             # fingerprint cross-check.
             pkgs.luajit
+            # Type check over the shipped launcher sources
+            # (tools/check_typed_lua.sh). The annotations are comments to
+            # the console's LuaJIT 5.1; nothing here is shipped.
+            pkgs.lua-language-server
+            pkgs.jq
           ];
         };
       });

@@ -85,6 +85,7 @@ function love.errhand(msg)
     pcall(love.filesystem.append, "launcher_log.txt", "[main] " .. text .. "\n")
     if not (love.graphics and love.event) then return end
     local font = love.graphics.newFont(14)
+    if not font then return end          -- no font, no error screen to draw
     while true do
         pcall(love.event.pump)
         for e in love.event.poll() do

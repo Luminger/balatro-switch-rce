@@ -154,8 +154,14 @@ function M.new(fs, options)
         if cmd == "PASV" then
             local a,b,c,d
             if type(ip) == "string" then a,b,c,d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$") end
-            if not a or type(port) ~= "number" or port < 1 or port > 65535 or
-               math.max(tonumber(a),tonumber(b),tonumber(c),tonumber(d)) > 255 then
+            local o1, o2 = tonumber(a or ""), tonumber(b or "")
+            local o3, o4 = tonumber(c or ""), tonumber(d or "")
+            -- The pattern above matches four runs of digits, so a match
+            -- means all four convert; state it rather than assume it,
+            -- because an unconvertible octet here would reach math.max.
+            if not (o1 and o2 and o3 and o4) or type(port) ~= "number"
+               or port < 1 or port > 65535
+               or math.max(o1, o2, o3, o4) > 255 then
                 return "425 passive listener unavailable"
             end
             return ("227 Entering Passive Mode (%s,%s,%s,%s,%d,%d)"):format(

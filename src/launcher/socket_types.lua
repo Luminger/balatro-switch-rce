@@ -8,8 +8,8 @@ typedef struct {
     unsigned char len, family, port_hi, port_lo;
     unsigned int addr;
     unsigned char zero[8];
-} bl_sockaddr;
-typedef struct { int fd; short events; short revents; } bl_pollfd;
+} launcher_sockaddr;
+typedef struct { int fd; short events; short revents; } launcher_pollfd;
 ]]
 
 local M = {
@@ -26,7 +26,8 @@ function M.sockaddr_in(port, addr)
     addr = addr or 0
     assert(type(addr) == "number" and addr % 1 == 0 and addr >= 0 and addr <= 0xffffffff,
            "invalid IPv4 address")
-    local sa = ffi.new("bl_sockaddr")
+    local sa = ffi.new("launcher_sockaddr")
+    ---@cast sa launcher.sockaddr
     sa.len, sa.family = 16, M.AF_INET
     sa.port_hi, sa.port_lo = math.floor(port / 256), port % 256
     sa.addr = addr

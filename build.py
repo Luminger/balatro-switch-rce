@@ -109,6 +109,28 @@ def fingerprint(files: dict[str, Path]) -> tuple[str, int, int, list[tuple[str, 
     return f"{h:08x}", len(manifest), total, manifest
 
 
+def annotation_gate() -> None:
+    """Refuse a build that adds an untyped function declaration.
+
+    The launcher sources are migrating to LuaLS contracts, and the explicit
+    debt in tools/lua_untyped_baseline.json is what remains. This gate does
+    not require the migration to be finished; it requires it not to go
+    backwards, which is the only property a build can enforce cheaply. The
+    type check itself is tools/check_typed_lua.sh, which needs the language
+    server and is run on demand rather than per build.
+    """
+    script = HERE / "tools" / "lua_annotation_inventory.py"
+    if not script.is_file():
+        return
+    out = subprocess.run([sys.executable, str(script), "--enforce-new"],
+                         cwd=HERE, capture_output=True, text=True)
+    if out.returncode != 0:
+        print(out.stdout.strip())
+        raise SystemExit("new untyped Lua declarations; annotate them or "
+                         "update the baseline deliberately")
+    print("  no new untyped Lua declarations")
+
+
 def check_identity(game: game_registry.Game) -> None:
     """Require the launcher's profiles to agree with games.py on the title.
 
@@ -243,6 +265,7 @@ def main() -> int:
 
     print("== validate")
     syntax_check(sorted(set(files.values())))
+    annotation_gate()
     check_identity(game)
     if game.fingerprint:
         crosscheck(game, files, bid)

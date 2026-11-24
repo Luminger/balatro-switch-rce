@@ -9,6 +9,11 @@
 local log = require("launcher.log")
 -- WRAP_INDENT aligns continuation rows past the "HH:MM:SS.mmm  " stamp
 -- written by launcher.log, so a wrapped event reads as one block.
+-- Module state the whole renderer measures through, so the font and its
+-- size carry a contract instead of being inferred from nil.
+---@class launcher.console
+---@field font love.Font?
+---@field font_size number
 local M = { visible = true, font = nil, font_size = 0, grid = nil,
             WRAP_INDENT = 14 }
 
@@ -27,6 +32,18 @@ M.clock = nil
 -- per frame and zero allocation after its first appearance; per-frame
 -- allocation is what drove GC steps into the native-call borrow window.
 local MONO_PATHS = { "launcher/assets/mono.ttf", "resources/fonts/m6x11plus.ttf" }
+-- The cached console face and its metrics. Every width in this module is
+-- derived from `cellw`, which is measured from `font`, so both carry a
+-- contract rather than being inferred from a nil initialiser.
+---@class launcher.console.mono
+---@field font love.Font?
+---@field size number?
+---@field cellw number
+---@field cache table<string, love.Text>
+---@field cached integer
+---@field max integer
+---@field face string
+---@field budget integer
 local mono = { font=nil, size=nil, cellw=0, cache={}, cached=0, max=768,
                face="none", budget=0 }
 
@@ -61,6 +78,9 @@ local function font(height)
         source = "love-default"
     end
     if not face then return nil end
+    -- face and source are set together by every branch above.
+    ---@cast face love.Font
+    ---@cast source string
     -- Cell width is the widest printable glyph. On the bundled face every
     -- glyph is identical, so this IS the font's advance; on a proportional
     -- fallback it degrades to a correct, if airy, fixed grid.
@@ -140,6 +160,7 @@ local function baked(line)
     if mono.cached >= mono.max then mono.cache, mono.cached = {}, 0 end
     local obj = log.try("newText", love.graphics.newText, mono.font)
     if not obj then return nil end
+    ---@cast obj love.Text
     local cell = mono.cellw
     local i, col = 1, 0
     while i <= #line do
@@ -149,7 +170,9 @@ local function baked(line)
         -- Text:add reject the whole line, so it is drawn as a placeholder
         -- and still occupies its cell.
         if n == 1 and line:byte(i) >= 0x80 then ch = "?" end
-        local pad = (cell - mono.font:getWidth(ch)) * 0.5
+        local font = mono.font
+        if not font then return nil end
+        local pad = (cell - font:getWidth(ch)) * 0.5
         local ok = log.try("Text:add", obj.add, obj, ch,
                            math.floor(col * cell + pad), 0)
         if not ok then return nil end

@@ -1,0 +1,23 @@
+{
+  "runtime.version": "LuaJIT",
+  "workspace.ignoreDir": [
+    ".git",
+    "runs",
+    "payloads/f0283"
+  ],
+  "diagnostics.groupFileStatus": {
+    "type-check": "Any",
+    "luadoc": "Any"
+  },
+  "diagnostics.severity": {
+    "assign-type-mismatch": "Error",
+    "param-type-mismatch": "Error",
+    "return-type-mismatch": "Error",
+    "undefined-field": "Error",
+    "inject-field": "Error",
+    "undefined-doc-name": "Error"
+  },
+  "workspace.library": [
+    "types"
+  ]
+}

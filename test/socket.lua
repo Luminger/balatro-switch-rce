@@ -34,14 +34,14 @@ return function(T,H)
         if name=="nifm_ip" then ffi.cast("uint32_t*",args[1])[0]=ipraw
         elseif name=="socket" then n=3
         elseif name=="accept" then
-            local peer=ffi.cast("bl_sockaddr*",args[2])
+            local peer=ffi.cast("launcher_sockaddr*",args[2])
             peer[0].len,peer[0].family=16,2
             peer[0].addr=0x1483a8c0
             peer[0].port_hi,peer[0].port_lo=0x30,0x39
             ffi.cast("uint32_t*",args[3])[0]=16
             n=4
         elseif name=="poll" then
-            local fds=ffi.cast("bl_pollfd*",args[1])
+            local fds=ffi.cast("launcher_pollfd*",args[1])
             fds[0].revents=fds[0].events;n=1
         elseif name=="recv" then
             received=received+1

@@ -41,6 +41,9 @@ function M.new(ffi, victim, info, dispatch)
         local r, why = self:raw(name, args)
         if not r then return nil, why end
         local value = tonumber(r.int64)
+        -- A cdata that will not convert at all must not reach math.abs,
+        -- which would raise inside the socket layer rather than report.
+        if value == nil then return nil, "unconvertible byte count" end
         -- Socket byte counts must be within an exactly representable range;
         -- the general caller retains raw cdata even when this wrapper cannot.
         if math.abs(value) > 9007199254740991 then return nil, "inexact byte count" end
@@ -136,7 +139,7 @@ function M.new(ffi, victim, info, dispatch)
         if reuse < 0 then return fail(socket_error("SO_REUSEADDR", reuse)) end
         -- A struct value is an AAPCS64 aggregate, NOT a GP pointer. Pass an
         -- array so the dispatch receives its address in x1.
-        local sa = ffi.new("bl_sockaddr[1]")
+        local sa = ffi.new("launcher_sockaddr[1]")
         sa[0] = types.sockaddr_in(port, 0)
         local b, bwhy = self:i32("bind", {fd, sa, ffi.sizeof(sa[0])})
         if b == nil then return fail(bwhy) end
@@ -149,9 +152,9 @@ function M.new(ffi, victim, info, dispatch)
 
     -- Per-frame IO structures are retained, not reallocated. Polling three
     -- sockets per frame otherwise created cdata garbage at frame rate.
-    self.pollfd = ffi.new("bl_pollfd[1]")
+    self.pollfd = ffi.new("launcher_pollfd[1]")
     self.iobuf = ffi.new("uint8_t[?]", MAX_IO)
-    self.addrbuf = ffi.new("bl_sockaddr[1]")
+    self.addrbuf = ffi.new("launcher_sockaddr[1]")
     self.addrlen = ffi.new("uint32_t[1]", 16)
 
     function self:ready(fd, events)
@@ -163,6 +166,7 @@ function M.new(ffi, victim, info, dispatch)
         if count < 0 then return nil, socket_error("poll", count) end
         if count == 0 then return false end
         local revents = tonumber(fds[0].revents)
+        if revents == nil then return nil, "poll returned unreadable revents" end
         return bit.band(revents, bit.bor(events, types.POLLHUP, types.POLLERR)) ~= 0
     end
 
@@ -176,7 +180,7 @@ function M.new(ffi, victim, info, dispatch)
             if ready == nil then return nil, why end
             if not ready then return nil, "would_block" end
             local sa, n = self.addrbuf, self.addrlen
-            n[0] = ffi.sizeof("bl_sockaddr")
+            n[0] = ffi.sizeof("launcher_sockaddr")
             local fd, err = self:i32("accept", {listener, sa, n})
             if fd == nil then return nil, err end
             if fd < 0 then

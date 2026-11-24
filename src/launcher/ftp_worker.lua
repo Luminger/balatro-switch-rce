@@ -21,8 +21,8 @@
 -- MOUNTS ARE NOT SET UP HERE. The launcher ships the mount ROUTER; a
 -- save-mount backend belongs to the research side and is injected at
 -- runtime when it is wanted. Nothing auto-loads.
-local ctl = love.thread.getChannel("bl_ftp_ctl")
-local status = love.thread.getChannel("bl_ftp_status")
+local ctl = love.thread.getChannel("launcher_ftp_ctl")
+local status = love.thread.getChannel("launcher_ftp_status")
 
 local function say(message) status:push(tostring(message)) end
 local function fatal(message) say("FATAL " .. tostring(message)) end

@@ -18,6 +18,33 @@
 -- exploited save, and an exploited save is reported as such whether or not
 -- it would boot. Sizes are split the same way, so the two can be told
 -- apart by weight as well as by presence.
+-- One entry of a save listing, relative to the listing root.
+---@class launcher.savedata.entry
+---@field path string
+---@field size integer?
+---@field directory boolean?
+
+-- What a save holds. The two flags are independent and neither speaks to
+-- completeness.
+---@class launcher.savedata.verdict
+---@field rooted_inside boolean   listing was already inside the identity dir
+---@field exploit boolean         carries launcher files
+---@field game_save boolean       carries files that are not ours
+---@field ran boolean             the launcher has written its log here
+---@field bytes integer
+---@field files integer
+---@field directories integer
+---@field exploit_bytes integer
+---@field game_bytes integer
+---@field entry_points string[]
+---@field launcher_files integer
+---@field game_files string[]
+---@field runtime_files string[]
+---@field truncated boolean?
+---@field build_id string?
+---@field tracked_files integer?
+---@field tracked_bytes integer?
+
 local M = {}
 
 -- The shadows that make the title load us instead of the game, and the
@@ -32,6 +59,9 @@ M.RUNTIME_FILES = { "launcher_log.txt", "launcher_phase.txt",
 
 local MAX_DEPTH, MAX_ENTRIES = 6, 4096
 
+---@param list string[]
+---@param name string
+---@return boolean
 local function contains(list, name)
     for _, candidate in ipairs(list) do
         if candidate == name then return true end
@@ -45,6 +75,9 @@ end
 --
 --   identity : the save identity directory name for the title, when the
 --              listing may be rooted outside it (nil when already inside).
+---@param entries launcher.savedata.entry[]
+---@param identity string? identity directory name, when the listing may be rooted above it
+---@return launcher.savedata.verdict
 function M.classify(entries, identity)
     local out = {
         rooted_inside = true,
@@ -116,6 +149,9 @@ end
 -- unfiltered walk would report the game's own modules as save contents.
 -- getRealDirectory is what separates them, and is required rather than
 -- worked around: without it the answer would be wrong, not approximate.
+---@return launcher.savedata.entry[]? entries nil when savedata cannot be told from romfs
+---@return string? reason
+---@return boolean? truncated
 function M.list_own()
     local fs = love and love.filesystem
     if not fs then return nil, "no love.filesystem" end
@@ -128,6 +164,8 @@ function M.list_own()
     end
 
     local entries, truncated = {}, false
+    ---@param dir string
+    ---@param depth integer
     local function walk(dir, depth)
         if depth > MAX_DEPTH or truncated then return end
         local ok, items = pcall(fs.getDirectoryItems, dir)
@@ -151,6 +189,8 @@ end
 
 -- The running title's own save, classified, with the build identity of the
 -- launcher actually installed in it.
+---@return launcher.savedata.verdict? verdict
+---@return string? reason
 function M.own()
     local entries, why, truncated = M.list_own()
     if not entries then return nil, why end
@@ -166,6 +206,8 @@ function M.own()
 end
 
 -- One line per fact, for an operator reading it over RPC or in the log.
+---@param verdict launcher.savedata.verdict
+---@return string
 function M.describe(verdict)
     local out = {
         ("exploit=%s game_save=%s%s"):format(

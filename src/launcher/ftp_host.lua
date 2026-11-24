@@ -16,8 +16,8 @@ local worker_host = require("launcher.worker_host")
 
 local M = {}
 
-M.CTL_CHANNEL = "bl_ftp_ctl"
-M.STATUS_CHANNEL = "bl_ftp_status"
+M.CTL_CHANNEL = "launcher_ftp_ctl"
+M.STATUS_CHANNEL = "launcher_ftp_status"
 M.WORKER_PROGRAM = "launcher/ftp_worker.lua"
 
 function M.start_worker(deps)
