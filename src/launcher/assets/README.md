@@ -1,22 +1,35 @@
 # Launcher font asset
 
 `mono.ttf` is the launcher console's typeface: a subset of **JetBrains
-Mono NL** (no-ligatures), Regular, cut down to printable ASCII
-(U+0020-U+007E), 8828 bytes.
+Mono NL** (no-ligatures) 2.304, Regular, cut down to printable ASCII
+(U+0020-U+007E) plus the six diaeresis letters the console needs to
+spell LÖVE, 9260 bytes.
 
 ## What this is
 
 The status console needs a fixed-pitch face. LÖVE ships no monospace
-font, and none of Balatro's own fonts are fixed pitch. This subset
-provides one in 8828 bytes that loads from savedata.
+font, and the host titles' own fonts are not fixed pitch. This subset
+provides one in 9260 bytes that loads from savedata.
+
+Every glyph reachable through the subset's cmap has the same 600-unit
+advance, including the added Ä/Ö/Ü/ä/ö/ü, so the console's one-cell-per-
+character grid stays exact. The console measures and slices text by
+character rather than by byte for the same reason: see `display_len` and
+`safe_cut` in `console.lua`.
 
 ## How it was created
 
 ```
 pyftsubset JetBrainsMonoNL-Regular.ttf \
-    --unicodes=U+0020-007E --layout-features='' --no-hinting \
+    --unicodes='U+0020-007E,U+00C4,U+00D6,U+00DC,U+00E4,U+00F6,U+00FC' \
+    --layout-features='' --no-hinting \
     --desubroutinize --output-file=src/launcher/assets/mono.ttf
 ```
+
+The source is `JetBrainsMonoNL-Regular.ttf` from JetBrains Mono 2.304
+(`nixpkgs#jetbrains-mono`). Re-running the previous ASCII-only command
+against that file reproduces the former 8828-byte asset byte for byte, so
+the only difference in this one is the six added glyphs.
 
 The file is covered by the runtime fingerprint (see `TRACKED` in
 `src/launcher/fingerprint.lua`), so a replaced font changes the reported build

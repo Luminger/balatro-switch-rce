@@ -58,7 +58,7 @@ return function(T,H)
     -- Serving needs no "LIVE" label: the endpoints are the status. Each
     -- service carries its own address so a port is never shown alone.
     check("status bar shows brand, clock and both service addresses",
-          row:find("BALATRO // SWITCH RCE",1,true)
+          row:find("LÖVE 2D // SWITCH RCE",1,true)
           and row:find("RPC 192.168.131.151:9026",1,true)
           and row:find("FTP 192.168.131.151:5000",1,true)
           and row:match("%d%d:%d%d:%d%d")

@@ -79,6 +79,51 @@ local function font(height)
     return face
 end
 
+-- The console grid is one CELL per CHARACTER, but a Lua string is bytes, and
+-- half of a multibyte sequence is not text: LOVE refuses to draw it. So
+-- characters are counted and sliced on sequence boundaries. Log traffic is
+-- ASCII, where character count and byte count agree; the brand and the
+-- credit footer carry the only multibyte text the console draws.
+--
+-- Byte length of the sequence starting at i, or 1 for a byte that cannot
+-- start one (a stray continuation byte, or a truncated sequence). Returning
+-- 1 there keeps every caller advancing, so no input can hang the walk.
+local function seq_len(line, i)
+    local b = line:byte(i)
+    if not b or b < 0x80 then return 1 end
+    local n = (b >= 0xf0 and 4) or (b >= 0xe0 and 3) or (b >= 0xc0 and 2) or 1
+    if n == 1 then return 1 end
+    for k = i + 1, i + n - 1 do
+        local c = line:byte(k)
+        if not c or c < 0x80 or c >= 0xc0 then return 1 end
+    end
+    return n
+end
+
+-- Characters, not bytes: this is the cell count a string occupies.
+local function display_len(line)
+    local n, i = 0, 1
+    while i <= #line do
+        i = i + seq_len(line, i)
+        n = n + 1
+    end
+    return n
+end
+
+-- A cut index no greater than `upto` that does not land inside a sequence.
+-- Worst case a wrapped row comes out one or two cells narrower than the
+-- column limit, which can only under-fill a row, never overflow it.
+local function safe_cut(line, upto)
+    if upto >= #line then return #line end
+    local i = upto + 1
+    while i > 1 do
+        local b = line:byte(i)
+        if not b or b < 0x80 or b >= 0xc0 then break end
+        i = i - 1
+    end
+    return i - 1
+end
+
 -- Fixed-advance text, cached per unique string. Proportional fallback keeps
 -- working if the mono face is unavailable.
 local function baked(line)
@@ -96,20 +141,27 @@ local function baked(line)
     local obj = log.try("newText", love.graphics.newText, mono.font)
     if not obj then return nil end
     local cell = mono.cellw
-    for i = 1, #line do
-        local ch = line:sub(i, i)
+    local i, col = 1, 0
+    while i <= #line do
+        local n = seq_len(line, i)
+        local ch = line:sub(i, i + n - 1)
+        -- A byte that cannot start a sequence has no glyph and would make
+        -- Text:add reject the whole line, so it is drawn as a placeholder
+        -- and still occupies its cell.
+        if n == 1 and line:byte(i) >= 0x80 then ch = "?" end
         local pad = (cell - mono.font:getWidth(ch)) * 0.5
         local ok = log.try("Text:add", obj.add, obj, ch,
-                           math.floor((i - 1) * cell + pad), 0)
+                           math.floor(col * cell + pad), 0)
         if not ok then return nil end
+        i, col = i + n, col + 1
     end
     mono.cache[line], mono.cached = obj, mono.cached + 1
     return obj
 end
 
 local function mono_width(line)
-    if mono.cellw > 0 then return #line * mono.cellw end
-    return M.font and M.font:getWidth(line) or #line * 9
+    if mono.cellw > 0 then return display_len(line) * mono.cellw end
+    return M.font and M.font:getWidth(line) or display_len(line) * 9
 end
 
 -- How many characters fit in a pixel width. Monospace makes this exact, so
@@ -141,18 +193,19 @@ M.indent_for = indent_for
 local wrap = { width = 0, cache = {}, cached = 0, max = 512 }
 
 local function fold(line, limit, indent)
-    if #line <= limit then return nil end
+    if display_len(line) <= limit then return nil end
     if wrap.width ~= limit then wrap.width, wrap.cache, wrap.cached = limit, {}, 0 end
     local hit = wrap.cache[line]
     if hit then return hit end
     if wrap.cached >= wrap.max then wrap.cache, wrap.cached = {}, 0 end
     local pad = (" "):rep(indent)
     local rows, pos, room = {}, 1, limit - indent
-    rows[1] = line:sub(1, limit)
-    pos = limit + 1
+    local first = safe_cut(line, limit)
+    rows[1] = line:sub(1, first)
+    pos = first + 1
     while pos <= #line do
         -- Prefer a word boundary, but never loop: fall back to a hard cut.
-        local chunk = line:sub(pos, pos + room - 1)
+        local chunk = line:sub(pos, safe_cut(line, pos + room - 1))
         if pos + room - 1 < #line then
             local brk = chunk:find("%s[^%s]*$")
             if brk and brk > room * 0.55 then chunk = chunk:sub(1, brk - 1) end
@@ -166,6 +219,7 @@ local function fold(line, limit, indent)
 end
 
 M.fold = fold
+M.display_len = display_len
 
 -- Layout metrics, for tests and RPC inspection: the renderer's own idea of
 -- character cell width and how many columns a pixel width holds.
@@ -254,7 +308,7 @@ local function paint(g, w, h, status, clock)
 
     -- One bar, in reading order: brand, service addresses, clock at the
     -- right edge. Credits live in the footer instead.
-    local brand = "BALATRO // SWITCH RCE"
+    local brand = "LÖVE 2D // SWITCH RCE"
     local state = tostring(status or "")
     -- Halted runs embed whole halt chains (300+ chars); a bar that long
     -- overflows the screen and repaints garbage over the top log rows.
@@ -268,7 +322,7 @@ local function paint(g, w, h, status, clock)
     color(g,C.dim);put(g,clock,margin+width-clock_w,bar_text_y)
 
     if mono_width(brand) + mono_width(state) + clock_w + 60 > width then
-        brand = "BL//RCE"
+        brand = "LÖ2D//RCE"
     end
     color(g,C.accent);put(g,brand,margin,bar_text_y)
     color(g,C.green);put(g,state,margin+mono_width(brand)+mono_width("  "),

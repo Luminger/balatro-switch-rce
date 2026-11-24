@@ -9,14 +9,17 @@
 -- the launcher cannot be deleted by the game saving (which is exactly what
 -- happened when it lived in settings.jkr).
 --
--- The first half is the cart's conf.lua byte-for-byte. Keep it that way:
--- window 0x0 is what makes the game pick the native resolution.
+-- What matters below is window 0x0: it is what makes LOVE pick the console's
+-- native resolution, so the launcher never names a size and the console
+-- lays itself out from getWidth()/getHeight(). The globals are the shape
+-- Balatro's own conf.lua had; they are harmless on a title that defines
+-- neither, and the game they belonged to never runs either way.
 _RELEASE_MODE = true
 _DEMO = false
 
 function love.conf(t)
     t.console = not _RELEASE_MODE
-    t.title = 'Balatro'
+    t.title = 'LOVE 2D Switch RCE'
     t.window.width = 0
     t.window.height = 0
     t.window.minwidth = 100

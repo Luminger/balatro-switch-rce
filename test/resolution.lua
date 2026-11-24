@@ -35,7 +35,7 @@ return function(T,H)
         local margin=math.max(12,math.floor(w*0.012))
         local overflow,footer,below=0,false,0
         for _,it in ipairs(H.printed) do
-            if it.x+#it.text*cell>w-margin+1 then overflow=overflow+1 end
+            if it.x+console.display_len(it.text)*cell>w-margin+1 then overflow=overflow+1 end
             if it.text:find("download at",1,true) then footer=true end
             if it.y>h then below=below+1 end
         end
@@ -53,7 +53,7 @@ return function(T,H)
         local footer_item,bar_item
         for _,it in ipairs(H.printed) do
             if it.text:find("download at",1,true) then footer_item=it end
-            if it.text:find("BALATRO",1,true) or it.text:find("BL//RCE",1,true) then
+            if it.text:find("SWITCH RCE",1,true) or it.text:find("//RCE",1,true) then
                 bar_item=it
             end
         end

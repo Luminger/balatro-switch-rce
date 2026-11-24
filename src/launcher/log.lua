@@ -3,7 +3,7 @@
 -- actually installed, not git, a manual version or a boot counter.
 local M = { lines = {}, max = 160, manifest = {}, build_id = "identifying",
             CREDIT = "Free and open source, download at: "..
-                     "https://github.com/luminger/balatro-switch-rce" }
+                     "https://github.com/luminger/love2d-switch-rce" }
 
 local LOG_FILE, PHASE_FILE = "launcher_log.txt", "launcher_phase.txt"
 

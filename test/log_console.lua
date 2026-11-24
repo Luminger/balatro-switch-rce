@@ -66,7 +66,7 @@ return function(T,H)
     local clock_item,brand_item,state_item=nil,nil,nil
     for _,item in ipairs(H.printed) do
         if item.y~=bar_y then break end
-        if item.text:find("BALATRO // SWITCH RCE",1,true) then brand=true;brand_item=item end
+        if item.text:find("LÖVE 2D // SWITCH RCE",1,true) then brand=true;brand_item=item end
 
         if item.text:find("12:34:56",1,true) then clock_item=item end
         if item.text:find("RPC ",1,true) then state_item=item end
@@ -76,6 +76,37 @@ return function(T,H)
         if item.text=="event 001" then evicted=false end
     end
     check("brand and endpoints share the status bar",brand and state_item~=nil)
+
+    -- The grid is one cell per CHARACTER. The brand carries the only
+    -- multibyte text the console draws, and a byte-per-cell pipeline would
+    -- both mis-measure it and hand LOVE half of a sequence.
+    do
+        check("a multibyte string measures in characters, not bytes",
+              console.display_len("LÖVE")==4 and #"LÖVE"==5
+              and console.display_len("ascii")==5)
+        -- Undrawable bytes still occupy their cell, so columns stay aligned.
+        check("a stray continuation byte counts as one cell",
+              console.display_len("a\xa0b")==3)
+        -- A fold must never cut inside a sequence: every row has to be
+        -- decodable on its own.
+        local rows=console.fold(("LÖVE "):rep(40),20,0)
+        local clean=true
+        for _,row in ipairs(rows or {}) do
+            local i=1
+            while i<=#row do
+                local b=row:byte(i)
+                if b>=0xc0 then
+                    -- a lead byte must be followed by its continuations
+                    local n=(b>=0xf0 and 4) or (b>=0xe0 and 3) or 2
+                    if i+n-1>#row then clean=false end
+                    i=i+n
+                elseif b>=0x80 then clean=false; i=i+1
+                else i=i+1 end
+            end
+            if console.display_len(row)>20 then clean=false end
+        end
+        check("folded rows never split a multibyte sequence",rows~=nil and clean)
+    end
     -- Credits are a pinned bottom-right footer, never a log event.
     local bottom_y,footer_item=0,nil
     for _,item in ipairs(H.printed) do
@@ -118,7 +149,7 @@ return function(T,H)
     check("footer offers the project, spelled correctly, with no byline",
           footer_item
           and footer_item.text=="Free and open source, download at: "..
-              "https://github.com/luminger/balatro-switch-rce"
+              "https://github.com/luminger/love2d-switch-rce"
           and not footer_item.text:lower():find("brakhane",1,true))
     check("credits are not a log event",(function()
         for _,line in ipairs(log.lines) do

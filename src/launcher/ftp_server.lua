@@ -116,7 +116,7 @@ function M.new(io, fs, control_listener, passive_listener, ip, passive_port, clo
         self.client=st
         emit("connect", ("%s fd=%s %d/%d"):format(peer_or_err or "peer unknown",
             tostring(fd),#self.sessions,self.max_sessions))
-        enqueue(st,"220 Balatro launcher FTP")
+        enqueue(st,"220 LOVE 2D launcher FTP")
         return "accepted"
     end
 
