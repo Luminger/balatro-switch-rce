@@ -29,18 +29,41 @@ local offsets = require("launcher.offsets")
 -- AArch64 encodings, matched as whole instruction words.
 local DMB_ISH, RET = 0xd5033bbf, 0xd65f03c0
 
+-- One arbiter stub as this module declares it: the offset key that names it
+-- in an image profile, and the ABI syscall number it wraps.
+---@class launcher.sync.stub
+---@field key string offset key in the image profile
+---@field svc integer ABI syscall number
+
+-- The same stub once an image has been asked where it lives.
+---@class launcher.sync.resolved_stub : launcher.sync.stub
+---@field offset integer from sdk_base
+
+-- What bind() hands back: the three primitives plus the barrier offset it
+-- used, so a sibling worker can bind without rescanning the image.
+---@class launcher.sync.primitives
+---@field barrier_offset integer offset from sdk_base of the dmb ish; ret gadget
+---@field barrier fun():nil
+---@field wake fun(address: integer, count: integer?): number? result
+---@field wait fun(address: integer, value: integer, timeout_ns: integer?): number? result
+
 -- svcWaitForAddress / svcSignalToAddress stubs: `svc #n; ret`. The addresses
 -- come from the running image's profile and the accepted bytes from the
 -- signature library, both in offsets.lua; the svc numbers below are ABI, not
 -- image data. An image whose profile does not name these stubs has no
 -- cross-thread primitives, and bind() says so instead of guessing.
+---@type table<string, launcher.sync.stub>
 M.STUBS = {
     wait = {key = "svc_wait", svc = 0x34},
     signal = {key = "svc_signal", svc = 0x35},
 }
 
 -- Resolve the stub addresses for one image, or nil + why.
+---@param info table resolved image
+---@return table<string, launcher.sync.resolved_stub>? stubs keyed by role
+---@return string? reason
 function M.stubs_for(info)
+    ---@type table<string, launcher.sync.resolved_stub>
     local out = {}
     for name, stub in pairs(M.STUBS) do
         local rva = info and info.off and info.off[stub.key]
@@ -70,6 +93,11 @@ M.SIGNAL_AND_MODIFY_BY_WAITING_COUNT_IF_EQUAL = 2
 -- a default sized for one SDK walks off the end of a smaller one, which is
 -- the same unsoundness the MOD0 page scan was removed for. Profiles declare
 -- it as sdk_scan_limit.
+---@param ffi table
+---@param sdk_base integer address the image's SDK text starts at
+---@param limit integer how many bytes from sdk_base the scan may read
+---@return number? offset from sdk_base of the dmb ish
+---@return string? reason
 function M.find_barrier(ffi, sdk_base, limit)
     assert(ffi and sdk_base, "find_barrier needs ffi and the sdk base")
     assert(type(limit) == "number" and limit > 0,
@@ -83,6 +111,11 @@ function M.find_barrier(ffi, sdk_base, limit)
     return nil, "no dmb ish; ret sequence in the image"
 end
 
+---@param ffi table
+---@param address integer absolute address to read the bytes from
+---@param want_hex string accepted encoding, lowercase hex
+---@return boolean? ok
+---@return string? reason
 local function gate(ffi, address, want_hex)
     local p = ffi.cast("const uint8_t *", ffi.cast("uintptr_t", address))
     local got = {}
@@ -103,6 +136,12 @@ end
 --                       so each worker does not rescan the image
 --
 -- Returns {barrier=fn, wake=fn, wait=fn, barrier_offset=n} or nil, why.
+---@param ffi table
+---@param call table a launcher.native api: {declare = fun(ret, args, address)}
+---@param info table resolved image, with sdk_base and off
+---@param opts table? {barrier_offset = integer}
+---@return launcher.sync.primitives? bound
+---@return string? reason
 function M.bind(ffi, call, info, opts)
     opts = opts or {}
     assert(ffi and call and info and info.sdk_base, "sync.bind needs ffi, call and info")
@@ -142,17 +181,24 @@ function M.bind(ffi, call, info, opts)
         {"void *", "uint32_t", "int32_t", "int32_t"},
         base + stubs.signal.offset)
 
+    ---@param address integer
+    ---@return ffi.cdata* pointer
     local function as_ptr(address)
         return ffi.cast("void *", ffi.cast("uintptr_t", address))
     end
 
+    ---@type launcher.sync.primitives
     local self = {barrier_offset = offset}
 
+    ---@return nil
     function self.barrier() barrier_fn() end
 
     -- Wake up to `count` waiters. Count -1 means all of them; the kernel
     -- treats "nobody is waiting" as success, so the fast path costs one
     -- syscall and nothing else.
+    ---@param address integer the word waiters are blocked on
+    ---@param count integer? waiters to wake; -1, the default, means all
+    ---@return number? result raw arbiter Result
     function self.wake(address, count)
         return tonumber(signal_fn(as_ptr(address), M.SIGNAL, 0, count or -1))
     end
@@ -165,6 +211,10 @@ function M.bind(ffi, call, info, opts)
     -- 0xfa01 is "the value had already changed" - all three are normal.
     -- Those two codes are measured on hardware, not guessed: kernel
     -- module 1, descriptions 117 (TimedOut) and 125 (InvalidState).
+    ---@param address integer the word to block on
+    ---@param value integer the value it must still hold
+    ---@param timeout_ns integer? nanoseconds; 0, the default, does not block
+    ---@return number? result raw arbiter Result
     function self.wait(address, value, timeout_ns)
         return tonumber(wait_fn(as_ptr(address), M.WAIT_IF_EQUAL,
                                 value, timeout_ns or 0))
@@ -178,6 +228,8 @@ M.RESULT_OK = 0
 M.RESULT_TIMEDOUT = 0xea01       -- kernel description 117, measured
 M.RESULT_INVALID_STATE = 0xfa01  -- kernel description 125, measured
 
+---@param rc number? a Result as wait() returned it
+---@return boolean
 function M.normal_wait_result(rc)
     return rc == M.RESULT_OK or rc == M.RESULT_TIMEDOUT
         or rc == M.RESULT_INVALID_STATE

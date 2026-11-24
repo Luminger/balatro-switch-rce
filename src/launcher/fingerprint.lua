@@ -28,6 +28,13 @@ local ROOT_FILES = { "conf.lua", "main.lua" }
 -- launcher_log.txt or crash artefact never changes the fingerprint.
 local TRACKED = { "%.lua$", "%.ttf$" }
 
+---@class launcher.fingerprint.entry
+---@field path string  savedata path, e.g. "launcher/log.lua"
+---@field hash string  8-digit hex FNV-1a of "path\0contents"
+---@field size integer content length in bytes
+
+---@param name string
+---@return boolean
 local function tracked(name)
     for _, pattern in ipairs(TRACKED) do
         if name:match(pattern) then return true end
@@ -35,6 +42,9 @@ local function tracked(name)
     return false
 end
 
+---@param h integer running hash
+---@param s string
+---@return integer hash
 local function fnv1a(h, s)
     for i = 1, #s do
         h = bit.bxor(h, s:byte(i))
@@ -46,6 +56,7 @@ local function fnv1a(h, s)
     return h
 end
 
+---@return string[] paths in sorted order
 function M.files()
     local out = {}
     for _, name in ipairs(ROOT_FILES) do
@@ -74,6 +85,10 @@ end
 --
 -- bit.tohex rather than ("%08x"):format: bit.band yields a SIGNED 32-bit
 -- number in LuaJIT, so string.format printed negatives as ffffffff92ed8105.
+---@return string id
+---@return integer files
+---@return integer bytes
+---@return launcher.fingerprint.entry[] manifest
 function M.compute()
     local h, n, bytes = 2166136261, 0, 0
     local manifest = {}
@@ -102,16 +117,25 @@ end
 -- manifest, so paths, hashes and sizes line up as columns down the block.
 -- A monospace console is assumed; the width is in characters, which is why
 -- the console measures its grid in cells rather than pixels.
+---@param s string
+---@param width integer
+---@return string
 local function pad_right(s, width)
     local short = width - #s
     return short > 0 and (s .. (" "):rep(short)) or s
 end
 
+---@param s string
+---@param width integer
+---@return string
 local function pad_left(s, width)
     local short = width - #s
     return short > 0 and ((" "):rep(short) .. s) or s
 end
 
+---@param manifest launcher.fingerprint.entry[]
+---@param per_line integer? entries per line, default 3
+---@return string[] lines
 function M.manifest_lines(manifest, per_line)
     per_line = per_line or 3
     local names, sizes, widest, longest = {}, {}, 0, 0

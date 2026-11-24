@@ -66,6 +66,16 @@
 ---@field setCanvas fun(canvas?: any)
 ---@field getFont fun(): love.Font
 ---@field setFont fun(font: love.Font)
+---@field draw fun(drawable: love.Text, x?: number, y?: number)
+-- The console resets the graphics state the game may have left behind
+-- before it paints. Each of these is called through pcall with no
+-- arguments (or one), because a LOVE build without the feature should
+-- degrade rather than abort the frame.
+---@field setShader fun(shader?: any)
+---@field setBlendMode fun(mode?: string, alphamode?: string)
+---@field setScissor fun(x?: number, y?: number, w?: number, h?: number)
+---@field setStencilTest fun(mode?: string, value?: number)
+---@field setColorMask fun(r?: boolean, g?: boolean, b?: boolean, a?: boolean)
 
 ---@class love.window
 ---@field setMode fun(w: number, h: number, flags?: table): boolean

@@ -16,6 +16,25 @@ local POOL_SIZE, ALLOC_POOL, CONCURRENCY = 0x100000, 0x20000, 8
 local MAX_IO = 4096
 local WOULD_BLOCK = { [11] = true, [35] = true, [4] = true }
 
+-- The bridge an adapter dispatches through: launcher.native_call's
+-- gp_invoke, or a host test double with the same shape. The returned table
+-- carries the raw x0 plus its int32/int64 views; it is native_call's shape
+-- and the contract belongs there once that module is annotated.
+---@alias launcher.socket.dispatch fun(ffi: table, victim: any, info: table, target: number, args: table): table?, string?
+
+-- The transport launcher.rpc drives. Every call is nonblocking: "would_block"
+-- is the ordinary answer, not a failure.
+---@class launcher.socket.transport
+---@field accept fun(listener: number): number?, string? fd and peer, or nil and a reason
+---@field recv fun(fd: number, requested: number): string?, string? bytes, or nil and a reason
+---@field send fun(fd: number, data: string): number?, string? bytes sent, or nil and a reason
+---@field close fun(fd: any): number|boolean|nil, string?
+
+---@param ffi table
+---@param victim any the C victim object the dispatch marshals through
+---@param info table resolved image: sdk_base and off
+---@param dispatch? launcher.socket.dispatch defaults to the <=8-GP bridge
+---@return table adapter
 function M.new(ffi, victim, info, dispatch)
     assert(ffi and victim and info and info.sdk_base and info.off,
            "socket adapter needs resolved SDK and a C victim")
@@ -23,6 +42,11 @@ function M.new(ffi, victim, info, dispatch)
     local self = { ffi = ffi, info = info, dispatch = dispatch,
                    ip = nil, pool = nil, initialized = false }
 
+    -- One SDK call by offset key, returning whatever the bridge captured.
+    ---@param name string SDK offset key
+    ---@param args? table up to eight GP arguments
+    ---@return table? result raw/int32/int64 as the bridge returned them
+    ---@return string? reason
     function self:raw(name, args)
         local off = self.info.off[name]
         if not off then return nil, "missing SDK offset " .. tostring(name) end
@@ -31,12 +55,20 @@ function M.new(ffi, victim, info, dispatch)
                              self.info.sdk_base + off, args or {})
     end
 
+    ---@param name string SDK offset key
+    ---@param args? table
+    ---@return number? value the call's int32 return
+    ---@return string? reason
     function self:i32(name, args)
         local r, why = self:raw(name, args)
         if not r then return nil, why end
         return tonumber(r.int32)
     end
 
+    ---@param name string SDK offset key
+    ---@param args? table
+    ---@return number? value the call's int64 return, exactly representable
+    ---@return string? reason
     function self:i64(name, args)
         local r, why = self:raw(name, args)
         if not r then return nil, why end
@@ -50,16 +82,22 @@ function M.new(ffi, victim, info, dispatch)
         return value
     end
 
+    ---@return number errno -1 when the errno call itself did not dispatch
     function self:last_error()
         local n = self:i32("sock_error", {})
         return n or -1
     end
 
+    ---@param label string the operation that failed
+    ---@param value any what it returned
+    ---@return string
     local function socket_error(label, value)
         return ("%s returned %s (errno %s)"):format(label, tostring(value),
                                                       tostring(self:last_error()))
     end
 
+    ---@return boolean? ok nil while the IP is still pending
+    ---@return string? reason
     function self:refresh_ip()
         local ip_out = ffi.new("uint32_t[1]", 0)
         local ip_result, ip_why = self:i32("nifm_ip", {ip_out})
@@ -78,6 +116,8 @@ function M.new(ffi, victim, info, dispatch)
         return true
     end
 
+    ---@return boolean? ok
+    ---@return string? reason
     function self:initialize()
         if self.initialized then return self:refresh_ip() end
         if not self.nifm_started then
@@ -107,6 +147,9 @@ function M.new(ffi, victim, info, dispatch)
         return true
     end
 
+    ---@param fd number
+    ---@return boolean? ok
+    ---@return string? reason
     function self:nonblocking(fd)
         local flags, why = self:i32("fcntl", {fd, types.F_GETFL, 0})
         if flags == nil then return nil, why end
@@ -118,17 +161,27 @@ function M.new(ffi, victim, info, dispatch)
         return true
     end
 
+    ---@param fd any
+    ---@return number|boolean|nil result close's Result, or false when fd is not a descriptor
+    ---@return string? reason
     function self:close(fd)
         if type(fd) ~= "number" or fd < 0 then return false end
         return self:i32("close", {fd})
     end
 
+    ---@param port number TCP port to bind
+    ---@param backlog? number listen backlog, 4 by default
+    ---@return number? fd the listening descriptor
+    ---@return string? reason
     function self:listener(port, backlog)
         if not self.initialized then return nil, "socket service not initialized" end
         local fd, why = self:i32("socket", {types.AF_INET, types.SOCK_STREAM,
                                            types.IPPROTO_TCP})
         if fd == nil then return nil, why end
         if fd < 0 then return nil, socket_error("socket", fd) end
+        ---@param msg string? why the listener could not be built
+        ---@return nil
+        ---@return string? reason
         local function fail(msg) self:close(fd); return nil, msg end
         local nb, nbwhy = self:nonblocking(fd)
         if not nb then return fail(nbwhy) end
@@ -157,6 +210,10 @@ function M.new(ffi, victim, info, dispatch)
     self.addrbuf = ffi.new("launcher_sockaddr[1]")
     self.addrlen = ffi.new("uint32_t[1]", 16)
 
+    ---@param fd number
+    ---@param events number POLLIN or POLLOUT
+    ---@return boolean? ready nil when the poll itself failed
+    ---@return string? reason
     function self:ready(fd, events)
         local fds = self.pollfd
         fds[0].revents = 0
@@ -173,8 +230,13 @@ function M.new(ffi, victim, info, dispatch)
     -- Transport shape consumed by launcher.rpc and the eventual FTP transport:
     --   accept -> fd | nil,"would_block"; recv -> bytes | nil,error;
     --   send -> positive byte count | nil,error; close always attempts cleanup.
+    ---@return launcher.socket.transport
     function self:transport()
+        ---@type launcher.socket.transport
         local io = {}
+        ---@param listener number the listening descriptor
+        ---@return number? fd
+        ---@return string? peer the peer address, or the reason when fd is nil
         function io.accept(listener)
             local ready, why = self:ready(listener, types.POLLIN)
             if ready == nil then return nil, why end
@@ -196,6 +258,10 @@ function M.new(ffi, victim, info, dispatch)
             end
             return fd, peer
         end
+        ---@param fd number
+        ---@param requested number how many bytes the caller wants
+        ---@return string? bytes empty string at end of stream
+        ---@return string? reason "eof" accompanies the empty string
         function io.recv(fd, requested)
             local ready, why = self:ready(fd, types.POLLIN)
             if ready == nil then return nil, why end
@@ -213,6 +279,10 @@ function M.new(ffi, victim, info, dispatch)
             if n > size then return nil, "recv exceeded supplied buffer" end
             return ffi.string(buf, n)
         end
+        ---@param fd number
+        ---@param data string
+        ---@return number? sent bytes accepted by the socket
+        ---@return string? reason
         function io.send(fd, data)
             if type(data) ~= "string" then return nil, "send expects bytes" end
             if #data == 0 then return 0 end
@@ -232,6 +302,9 @@ function M.new(ffi, victim, info, dispatch)
             if n > size then return nil, "send exceeded supplied buffer" end
             return n
         end
+        ---@param fd any
+        ---@return number|boolean|nil result
+        ---@return string? reason
         function io.close(fd) return self:close(fd) end
         return io
     end

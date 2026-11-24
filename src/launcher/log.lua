@@ -1,6 +1,16 @@
 -- Event log: bounded on-screen history, append-only savedata file, and an
 -- abort-surviving phase breadcrumb. Build identity comes from the Lua files
 -- actually installed, not git, a manual version or a boot counter.
+--
+-- The on-screen history and the build identity are read by other modules
+-- (the console renders `lines`, the attest path reads `manifest`), so they
+-- carry a contract rather than being inferred from empty initialisers.
+---@class launcher.log
+---@field lines string[] stamped lines, oldest first, at most `max` of them
+---@field max integer
+---@field manifest table[] per-file entries from launcher.fingerprint
+---@field build_id string image identity, or a word saying why there is none
+---@field generation integer bumped per rendered line; the frame cache key
 local M = { lines = {}, max = 160, manifest = {}, build_id = "identifying",
             CREDIT = "Free and open source, download at: "..
                      "https://github.com/luminger/love2d-switch-rce" }
@@ -16,13 +26,16 @@ local LOG_FILE, PHASE_FILE = "launcher_log.txt", "launcher_phase.txt"
 -- integer os.time(), so the sub-second PHASE can be off by up to a second
 -- against true civil time; the milliseconds are for ordering and durations,
 -- not for correlating with another machine's clock.
+---@type number?, number?
 local anchor_wall, anchor_mono = nil, nil
 
+---@return number seconds a clock that only moves forward
 local function monotonic()
     if love and love.timer and love.timer.getTime then return love.timer.getTime() end
     return os.clock()
 end
 
+---@return string stamp "HH:MM:SS.mmm", or "--:--:--.mmm" if os.date refused
 function M.timestamp()
     local mono = monotonic()
     if not anchor_wall then anchor_wall, anchor_mono = os.time(), mono end
@@ -41,22 +54,32 @@ end
 -- lock. Until that moment there IS no second writer, which is why log.lua
 -- works unwrapped from the first line of boot - long before the native
 -- bridge the lock needs even exists.
+---@type table?
 local backend = nil
 
+---@param fs table? love.filesystem, a launcher.locked_filesystem wrapper, or nil to unwrap
+---@return boolean installed false when the backend was cleared
 function M.set_filesystem(fs)
     backend = fs
     return backend ~= nil
 end
 
+-- Open shape on purpose: the wrapper is not love.filesystem, it only offers
+-- the same methods, and before boot there is neither.
+---@return table? fs
 local function filesystem()
     return backend or (love and love.filesystem)
 end
 
+---@param msg string an already stamped line
+---@return nil
 local function append_file(msg)
     local fs = filesystem()
     if fs and fs.append then pcall(fs.append, LOG_FILE, tostring(msg) .. "\n") end
 end
 
+---@param name string
+---@return string name unchanged, so a caller can pass it through
 function M.phase(name)
     local fs = filesystem()
     if fs and fs.write then pcall(fs.write, PHASE_FILE, tostring(name)) end
@@ -71,13 +94,20 @@ end
 -- (log.lua itself stays native-free and works before the bridge exists);
 -- until then stages append without a commit, like every ordinary write.
 local STAGE_FILE = "launcher_stage.txt"
+---@type nil|fun(): boolean?, string?
 local committer = nil
 
+---@param fn? fun(): boolean?, string? true once the save is committed; anything else uninstalls
+---@return boolean installed
 function M.set_committer(fn)
     committer = type(fn) == "function" and fn or nil
     return committer ~= nil
 end
 
+---@param name any stringified into the stage trail
+---@param detail? any appended to the record when it is not nil
+---@return string? name nil when an installed committer did not confirm
+---@return any reason why the commit did not happen, in that case
 function M.stage(name, detail)
     name = tostring(name)
     local line = ("%s  STAGE %s %s"):format(M.timestamp(), name,
@@ -108,6 +138,8 @@ end
 -- it changes, so a new log event forces exactly one repaint.
 M.generation = 0
 
+---@param msg any stringified; each line of it becomes its own entry
+---@return string msg the stringified text
 function M.log(msg)
     msg = tostring(msg)
     local stamp = M.timestamp()
@@ -121,6 +153,14 @@ function M.log(msg)
     return msg
 end
 
+-- Call f, logging a raise instead of propagating it.
+--
+-- The return type is whatever f returns, so callers that need a shape use
+-- ---@cast at the call site rather than being promised one here.
+---@param what any label for the error line
+---@param f function
+---@param ... any arguments for f
+---@return any result f's first result, true if that was nil, nil if f raised
 function M.try(what, f, ...)
     local ok, a = pcall(f, ...)
     if not ok then
@@ -130,6 +170,11 @@ function M.try(what, f, ...)
     return a == nil and true or a
 end
 
+---@return string id image fingerprint, or "nostamp"/"stampfail"
+---@return integer files
+---@return integer bytes
+---@return table? manifest per-file entries, nil when no fingerprint was taken
+---@return table? fingerprint the launcher.fingerprint module, when it loaded
 local function build_id()
     local ok, stamp = pcall(require, "launcher.fingerprint")
     if not ok then return "nostamp", 0, 0, nil, nil end
@@ -142,6 +187,8 @@ M.build = build_id
 -- Log the per-file manifest. Called where it earns its lines: when the
 -- image is unknown and an operator has to work out what is actually
 -- installed from the console alone, with no RPC to push a payload over.
+---@param tag? string line prefix, default "[HASH]"
+---@return boolean logged false when there is no manifest to show
 function M.dump_manifest(tag)
     local ok, fingerprint = pcall(require, "launcher.fingerprint")
     if not (ok and fingerprint.manifest_lines) then return false end
@@ -152,6 +199,8 @@ function M.dump_manifest(tag)
     return true
 end
 
+---@param version string? the title version, stringified for the line
+---@return string id the image fingerprint this boot is running
 function M.banner(version)
     local id, nfiles, nbytes, manifest, stamp = build_id()
     M.build_id, M.manifest = id, manifest or {}

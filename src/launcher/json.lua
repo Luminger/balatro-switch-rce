@@ -20,6 +20,8 @@ local ESCAPES = {['"'] = '\\"', ['\\'] = '\\\\', ['\b'] = '\\b',
                  ['\f'] = '\\f', ['\n'] = '\\n', ['\r'] = '\\r',
                  ['\t'] = '\\t'}
 
+---@param s string
+---@return string json quoted, with the JSON escapes applied
 local function encode_string(s)
     local parts = {'"'}
     for i = 1, #s do
@@ -37,6 +39,8 @@ local function encode_string(s)
     return table.concat(parts)
 end
 
+---@param cp integer code point
+---@return string bytes UTF-8 encoding of `cp`
 local function utf8(cp)
     if cp < 0x80 then return string.char(cp) end
     if cp < 0x800 then
@@ -53,6 +57,10 @@ local function utf8(cp)
                        0x80 + cp % 64)
 end
 
+---@param value any any encodable Lua value, M.null for null
+---@param depth integer nesting depth of this value, 0 at the top
+---@return string? json nil when the value cannot be encoded
+---@return string? reason set only when `json` is nil
 local function encode(value, depth)
     if depth > MAX_DEPTH then
         return nil, "nesting deeper than " .. MAX_DEPTH
@@ -103,6 +111,9 @@ local function encode(value, depth)
     return "{" .. table.concat(parts, ",") .. "}"
 end
 
+---@param value any any encodable Lua value, M.null for null
+---@return string? json nil when the value cannot be encoded
+---@return string? reason set only when `json` is nil
 function M.encode(value)
     return encode(value, 0)
 end
@@ -114,11 +125,17 @@ for _, c in ipairs({"-", "+", ".", "e", "E",
     NUMBER_CHARS[c] = true
 end
 
+-- `s` is typed `any` because a non-string input is a reported error here,
+-- not a caller precondition: decode is fed whatever arrived off the wire.
+---@param s any JSON text
+---@return any value decoded value, M.null for null; nil on error
+---@return string? reason set only when the input could not be decoded
 function M.decode(s)
     if type(s) ~= "string" then return nil, "json input must be a string" end
     local pos = 1
     local depth = 0
 
+    ---@return nil
     local function skip_ws()
         while pos <= #s do
             local c = s:sub(pos, pos)
@@ -132,6 +149,8 @@ function M.decode(s)
 
     local parse_value
 
+    ---@return string? text nil when the string is malformed
+    ---@return string? reason set only when `text` is nil
     local function parse_string()
         pos = pos + 1
         local parts = {}
@@ -182,6 +201,8 @@ function M.decode(s)
         end
     end
 
+    ---@return number? value nil when the number is malformed
+    ---@return string? reason set only when `value` is nil
     local function parse_number()
         local start = pos
         while pos <= #s and NUMBER_CHARS[s:sub(pos, pos)] do
@@ -197,6 +218,8 @@ function M.decode(s)
         return v
     end
 
+    ---@return any value decoded value, M.null for null; nil on error
+    ---@return string? reason set only when `value` is nil
     parse_value = function()
         if depth >= MAX_DEPTH then return nil, "nesting deeper than " .. MAX_DEPTH end
         skip_ws()

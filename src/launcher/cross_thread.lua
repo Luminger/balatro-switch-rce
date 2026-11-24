@@ -75,6 +75,11 @@ local U32 = 4294967296
 M.MIN_CAPACITY = 1024
 M.DEFAULT_CAPACITY = 256 * 1024
 
+-- A uint32 view of the header word at `offset` within the region.
+---@param ffi table
+---@param region table shared-memory region, with address and size
+---@param offset integer byte offset from the region base
+---@return any pointer uint32_t* at region.address + offset
 local function u32ptr(ffi, region, offset)
     return ffi.cast("uint32_t *", ffi.cast("uintptr_t", region.address + offset))
 end
@@ -82,6 +87,10 @@ end
 -- Lay out a ring in a region. Called once by the owner BEFORE the address
 -- is published; a consumer that attaches to an unformatted region would
 -- read whatever the allocator left behind, so attach() verifies the magic.
+---@param ffi table
+---@param region table shared-memory region to lay the ring out in
+---@param capacity integer? ring bytes; the rest of the region by default
+---@return integer capacity
 function M.format(ffi, region, capacity)
     capacity = capacity or (region.size - OFF_DATA)
     assert(capacity >= M.MIN_CAPACITY, "ring capacity is too small")
@@ -95,6 +104,23 @@ function M.format(ffi, region, capacity)
     return capacity
 end
 
+-- The header view that a producer or consumer addresses the ring through.
+-- Every index is a uint32 word in shared memory, so each pointer field is a
+-- live view of what the other side last published rather than a copy.
+---@class launcher.cross_thread.ring
+---@field capacity integer ring bytes, header excluded
+---@field head any uint32_t* index the producer publishes
+---@field tail any uint32_t* index the consumer publishes
+---@field seq any uint32_t* sequence word a blocked consumer sleeps on
+---@field waiters any uint32_t* consumers currently blocked in the kernel
+---@field data any uint8_t* first byte of the ring itself
+---@field seq_address integer address of the sequence word, for wait/wake
+
+-- Attach to a formatted region, refusing one that is not a ring.
+---@param ffi table
+---@param region table shared-memory region formatted by M.format
+---@return launcher.cross_thread.ring? ring
+---@return string? reason
 local function open(ffi, region)
     local magic = u32ptr(ffi, region, OFF_MAGIC)[0]
     if magic ~= M.MAGIC then
@@ -120,14 +146,26 @@ end
 
 -- Indices are monotonic counters taken modulo 2^32, so the difference is
 -- the used byte count without needing a spare slot or a wrap flag.
+---@param ring launcher.cross_thread.ring
+---@return integer bytes published and not yet released
 local function used(ring)
     return (tonumber(ring.head[0]) - tonumber(ring.tail[0])) % U32
 end
 
+---@return nil
 local function nop() end
 
 -- --------------------------------------------------------------- producer
 
+-- The sending end of a ring. `deps.barrier()` orders the staged payload
+-- before the index that publishes it, and `deps.wake(address, count)` wakes a
+-- consumer that is blocked; both default to no-ops, which is what offline
+-- wants, where there is one thread and nothing to wake.
+---@param ffi table
+---@param region table shared-memory region formatted by M.format
+---@param deps table? barrier and wake, as launcher.sync binds them
+---@return table? producer
+---@return string? reason
 function M.producer(ffi, region, deps)
     deps = deps or {}
     local ring, why = open(ffi, region)
@@ -140,6 +178,10 @@ function M.producer(ffi, region, deps)
                   -- published by commit().
                   head = tonumber(u32ptr(ffi, region, OFF_HEAD)[0])}
 
+    -- Copy a string in at `pos`, splitting it around the end of the ring.
+    ---@param pos integer offset into the ring, already reduced modulo capacity
+    ---@param str string
+    ---@return nil
     local function put(pos, str)
         local n = #str
         local first = math.min(n, ring.capacity - pos)
@@ -158,6 +200,9 @@ function M.producer(ffi, region, deps)
     -- The bytes land in the ring immediately but the index is NOT advanced
     -- until commit(), so nothing is visible to the consumer yet. That is
     -- what lets a batch of any size share one ordering operation.
+    ---@param str string
+    ---@return boolean? ok
+    ---@return string? reason "full" or "message larger than the ring"
     function self:stage(str)
         assert(type(str) == "string", "cross_thread message must be a string")
         local n = #str
@@ -184,6 +229,7 @@ function M.producer(ffi, region, deps)
 
     -- Publish everything staged. One barrier, one conditional wake,
     -- regardless of how many messages are being published.
+    ---@return integer published messages made visible by this commit
     function self:commit()
         if self.staged == 0 then return 0 end
         local n = self.staged
@@ -203,6 +249,9 @@ function M.producer(ffi, region, deps)
     -- Stage and publish one message. The convenient spelling; prefer
     -- stage() + commit() when sending several at once, which costs the
     -- same single barrier for the whole batch.
+    ---@param str string
+    ---@return boolean? ok
+    ---@return string? reason
     function self:send(str)
         local ok, why = self:stage(str)
         if not ok then return nil, why end
@@ -210,13 +259,25 @@ function M.producer(ffi, region, deps)
         return true
     end
 
+    ---@return integer
     function self:used() return used(ring) end
+
+    ---@return integer
     function self:free() return ring.capacity - used(ring) end
     return self
 end
 
 -- --------------------------------------------------------------- consumer
 
+-- The receiving end of a ring. `deps.barrier()` orders the payload read
+-- before the release that hands its bytes back, and `deps.wait(address,
+-- expected, timeout_ns)` blocks on the sequence word; without a wait, this
+-- consumer can only poll.
+---@param ffi table
+---@param region table shared-memory region formatted by M.format
+---@param deps table? barrier and wait, as launcher.sync binds them
+---@return table? consumer
+---@return string? reason
 function M.consumer(ffi, region, deps)
     deps = deps or {}
     local ring, why = open(ffi, region)
@@ -235,6 +296,10 @@ function M.consumer(ffi, region, deps)
     -- amortising the barrier over many messages.
     local release_threshold = math.floor(ring.capacity / 4)
 
+    -- Read `n` bytes out at `pos`, splitting around the end of the ring.
+    ---@param pos integer offset into the ring, already reduced modulo capacity
+    ---@param n integer
+    ---@return string
     local function take(pos, n)
         local first = math.min(n, ring.capacity - pos)
         local out = ffi.string(ring.data + pos, first)
@@ -250,6 +315,8 @@ function M.consumer(ffi, region, deps)
     -- just loaded, and ARM orders a load against the load that produced its
     -- address. An empty poll touches two words and makes no native call, so
     -- spinning here is as cheap as the hardware allows.
+    ---@return string? message nil when the ring is empty
+    ---@return string? reason set only when the ring is malformed
     function self:poll()
         local available = (tonumber(ring.head[0]) - self.tail) % U32
         if available == 0 then return nil end
@@ -274,6 +341,7 @@ function M.consumer(ffi, region, deps)
     -- payload has actually been read out: without it the producer could
     -- overwrite bytes still being copied. One barrier covers the whole
     -- batch, whatever its size.
+    ---@return integer released bytes handed back to the producer
     function self:release()
         if self.unreleased == 0 then return 0 end
         local n = self.unreleased
@@ -297,6 +365,9 @@ function M.consumer(ffi, region, deps)
     --
     -- Getting either wrong is a lost wakeup: a hang that only ever appears
     -- under real concurrency.
+    ---@param timeout_ns integer? nanoseconds to block for; 0 when omitted
+    ---@return string? message nil on timeout
+    ---@return string? reason set when there is no blocking primitive
     function self:wait(timeout_ns)
         local message = self:poll()
         if message then return message end
@@ -316,6 +387,7 @@ function M.consumer(ffi, region, deps)
         return message
     end
 
+    ---@return integer bytes published and not yet polled
     function self:pending() return (tonumber(ring.head[0]) - self.tail) % U32 end
     return self
 end

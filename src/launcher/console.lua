@@ -56,6 +56,9 @@ local C = {
     cyan={0.46,0.88,1.00,1}, pale={0.89,0.85,0.95,1},
     dim={0.62,0.57,0.70,1}, error={1.00,0.44,0.48,1},
 }
+---@param g love.graphics
+---@param c number[] rgba, as the C palette stores it
+---@return nil
 local function color(g, c) g.setColor(c[1],c[2],c[3],c[4]) end
 
 -- Text scales with the display: roughly 47 rows of console at any height,
@@ -63,6 +66,8 @@ local function color(g, c) g.setColor(c[1],c[2],c[3],c[4]) end
 -- guards against an absurd reported height, not real hardware - a 21px cap
 -- left 4K output unreadably small. The face is a scalable TTF and each size
 -- is cached once, so large sizes cost nothing per frame.
+---@param height number display height in pixels
+---@return love.Font? face nil when no face could be created at all
 local function font(height)
     local size = math.max(14, math.min(48, math.floor(height / 47)))
     if M.font and M.font_size == size then return M.font end
@@ -108,6 +113,9 @@ end
 -- Byte length of the sequence starting at i, or 1 for a byte that cannot
 -- start one (a stray continuation byte, or a truncated sequence). Returning
 -- 1 there keeps every caller advancing, so no input can hang the walk.
+---@param line string
+---@param i integer byte index the sequence starts at
+---@return integer bytes
 local function seq_len(line, i)
     local b = line:byte(i)
     if not b or b < 0x80 then return 1 end
@@ -121,6 +129,8 @@ local function seq_len(line, i)
 end
 
 -- Characters, not bytes: this is the cell count a string occupies.
+---@param line string
+---@return integer cells
 local function display_len(line)
     local n, i = 0, 1
     while i <= #line do
@@ -133,6 +143,9 @@ end
 -- A cut index no greater than `upto` that does not land inside a sequence.
 -- Worst case a wrapped row comes out one or two cells narrower than the
 -- column limit, which can only under-fill a row, never overflow it.
+---@param line string
+---@param upto integer byte index the cut may not exceed
+---@return integer cut byte index of the last byte to keep
 local function safe_cut(line, upto)
     if upto >= #line then return #line end
     local i = upto + 1
@@ -146,6 +159,8 @@ end
 
 -- Fixed-advance text, cached per unique string. Proportional fallback keeps
 -- working if the mono face is unavailable.
+---@param line string
+---@return love.Text? obj nil when out of budget or the face is missing
 local function baked(line)
     local hit = mono.cache[line]
     if hit then return hit end
@@ -182,6 +197,8 @@ local function baked(line)
     return obj
 end
 
+---@param line string
+---@return number pixels
 local function mono_width(line)
     if mono.cellw > 0 then return display_len(line) * mono.cellw end
     return M.font and M.font:getWidth(line) or display_len(line) * 9
@@ -189,6 +206,8 @@ end
 
 -- How many characters fit in a pixel width. Monospace makes this exact, so
 -- wrapping needs no measuring loop and no per-frame string building.
+---@param width number pixels
+---@return integer columns
 local function columns_for(width)
     if mono.cellw > 0 then return math.max(8, math.floor(width / mono.cellw)) end
     local glyph = M.font and M.font:getWidth("0") or 9
@@ -199,6 +218,9 @@ end
 -- the tag, so a wrapped [RPC] payload reads as one event and the tag column
 -- stays clean. Falls back to the stamp width, then a constant, when a line
 -- has no tag or no stamp at all.
+---@param line string
+---@param limit integer columns available for the whole row
+---@return integer indent in cells
 local function indent_for(line, limit)
     local tagged = line:match("^%d%d:%d%d:%d%d%.%d%d%d%s+%[%w+%]%s")
     local indent = tagged and #tagged
@@ -215,6 +237,10 @@ M.indent_for = indent_for
 -- folding never changes once computed.
 local wrap = { width = 0, cache = {}, cached = 0, max = 512 }
 
+---@param line string
+---@param limit integer columns per row
+---@param indent integer cells of continuation indent
+---@return string[]? rows nil when the line already fits
 local function fold(line, limit, indent)
     if display_len(line) <= limit then return nil end
     if wrap.width ~= limit then wrap.width, wrap.cache, wrap.cached = limit, {}, 0 end
@@ -246,6 +272,7 @@ M.display_len = display_len
 
 -- Layout metrics, for tests and RPC inspection: the renderer's own idea of
 -- character cell width and how many columns a pixel width holds.
+---@return table metrics {cell, mono, size, face, baked}
 function M.metrics()
     return { cell = mono.cellw, mono = mono.cellw > 0, size = mono.size,
              face = mono.face, baked = mono.cached }
@@ -254,6 +281,11 @@ M.columns_for = columns_for
 
 -- Single text-drawing entry point: monospace when available, otherwise the
 -- plain proportional path. Never printf: wrapping is handled by layout.
+---@param g love.graphics
+---@param line string
+---@param x number
+---@param y number
+---@return nil
 local function put(g, line, x, y)
     if mono.cellw > 0 then
         local obj = baked(line)
@@ -262,6 +294,8 @@ local function put(g, line, x, y)
     g.print(line, math.floor(x), math.floor(y))
 end
 
+---@param line string
+---@return number[] rgba
 local function event_color(line)
     if line:find("[ERROR]",1,true) or line:find("FATAL",1,true) or
        line:find("FAILED",1,true) or line:find("network-error",1,true) then return C.error end
@@ -289,10 +323,13 @@ end
 -- silent target-reset, wrong color compositing).
 local frame = { w=0, h=0, clock=nil, status=nil, gen=-1, force=true }
 
+---@return nil
 function M.invalidate() frame.force = true end
 
 -- The custom run loop calls this before entering the graphics block.
 -- status is the same string draw gets.
+---@param status string? the same status string draw gets
+---@return boolean
 function M.needs_frame(status)
     if not M.visible then return true end
     local g = love.graphics
@@ -304,6 +341,8 @@ function M.needs_frame(status)
         or frame.gen ~= gen
 end
 
+---@param g love.graphics
+---@return nil
 local function state_reset(g)
     pcall(g.setCanvas)
     pcall(g.setShader)
@@ -315,6 +354,12 @@ local function state_reset(g)
 end
 
 -- The full repaint, into whatever canvas is active.
+---@param g love.graphics
+---@param w number viewport width in pixels
+---@param h number viewport height in pixels
+---@param status string? bar text
+---@param clock string bar clock text, already formatted
+---@return nil
 local function paint(g, w, h, status, clock)
     mono.budget = 8 -- per-rebuild bake allowance (see baked)
     local f = font(h)
@@ -407,6 +452,8 @@ local function paint(g, w, h, status, clock)
     end
 end
 
+---@param status string? bar text
+---@return nil
 function M.draw(status)
     local g = love.graphics
     local w, h = g.getWidth(), g.getHeight()

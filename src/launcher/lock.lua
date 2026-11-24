@@ -45,13 +45,25 @@ M.PARTY_MAIN, M.PARTY_WORKER = 0, 1
 -- party must be 0 or 1 and must differ between the two threads: two
 -- threads claiming the same party is not mutual exclusion at all, so it
 -- is checked rather than trusted.
+--
+-- region is a launcher.shared_memory region: {address = <number>, size =
+-- <bytes>}. deps carries the injected hardware primitives, barrier and
+-- pause, both optional and both no-ops offline.
+---@param ffi table the VM's ffi module
+---@param region table shared region, at least M.SIZE bytes
+---@param party integer M.PARTY_MAIN or M.PARTY_WORKER
+---@param deps table? {barrier = fun(), pause = fun()}
+---@return table lock
 function M.new(ffi, region, party, deps)
     assert(party == 0 or party == 1, "lock party must be 0 or 1")
     assert(region and region.address, "lock needs a shared region")
     assert(region.size >= M.SIZE, "region is too small for a lock")
     deps = deps or {}
+    ---@return nil
     local barrier = deps.barrier or function() end
     local pause = deps.pause
+    ---@param offset integer byte offset into the region
+    ---@return ffi.cdata* word
     local function word(offset)
         return ffi.cast("uint32_t *", ffi.cast("uintptr_t", region.address + offset))
     end
@@ -66,6 +78,7 @@ function M.new(ffi, region, party, deps)
     -- Initialise the lock. Exactly one party does this, before the other
     -- thread exists: zeroing while the other side is inside would release
     -- a lock it still holds.
+    ---@return nil
     function self:reset()
         word(FLAG0)[0], word(FLAG1)[0], turn[0] = 0, 0, 0
     end
@@ -76,6 +89,9 @@ function M.new(ffi, region, party, deps)
     -- partner that died inside its critical section would otherwise wedge
     -- the caller forever. A refused acquire is reported so the caller can
     -- skip the operation rather than proceed unprotected.
+    ---@param timeout_seconds number? seconds to wait; needs a clock to apply
+    ---@param clock? fun(): number monotonic seconds
+    ---@return boolean acquired
     function self:acquire(timeout_seconds, clock)
         mine[0] = 1
         turn[0] = other
@@ -112,6 +128,7 @@ function M.new(ffi, region, party, deps)
 
     -- Release. Everything done inside the critical section must be
     -- visible before the flag that lets the other party in.
+    ---@return nil
     function self:release()
         barrier()
         mine[0] = 0
@@ -123,6 +140,12 @@ function M.new(ffi, region, party, deps)
     -- Returns ok, result - where ok is false and result is the reason when
     -- the lock could not be taken, so a caller can tell "your function
     -- failed" from "it never ran".
+    ---@param f function
+    ---@param timeout_seconds number?
+    ---@param clock? fun(): number
+    ---@param ... any arguments for f
+    ---@return boolean ok
+    ---@return any result f's first result, or the reason it did not run
     function self:guard(f, timeout_seconds, clock, ...)
         if not self:acquire(timeout_seconds, clock) then
             return false, "lock timeout: the other thread did not release"
