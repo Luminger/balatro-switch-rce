@@ -26,17 +26,9 @@ local M = {}
 -- save_mount_head belongs to launcher.mounts, which does the walk.
 M.OFFSET_KEYS = { "save_find", "save_commit" }
 
-local function hex_of(ffi, address, n)
-    local p = ffi.cast("const uint8_t*", ffi.cast("uintptr_t", address))
-    local out = {}
-    for i = 0, n - 1 do out[#out + 1] = ("%02x"):format(tonumber(p[i])) end
-    return table.concat(out)
-end
-
 -- Find the launcher's own "save" mount accessor. Returns accessor or
 -- nil+why; never raises (callers treat an unavailable committer as
--- non-fatal). byte_gate(offset, hex) is injectable for tests; the default
--- reads live image bytes.
+-- non-fatal). byte_gate(key) is injectable for tests.
 function M.find_save_accessor(ffi, info, byte_gate, is_valid)
     local sdk = type(info) == "table" and info.sdk_base or nil
     local off = type(info) == "table" and info.off or nil
@@ -54,16 +46,17 @@ function M.find_save_accessor(ffi, info, byte_gate, is_valid)
     is_valid = is_valid or function(a)
         return type(a) == "number" and a > 0x10000 and a < 2 ^ 39 and a % 8 == 0
     end
-    byte_gate = byte_gate or function(offset, hex)
-        local want = hex:gsub("..", function(h) return string.char(tonumber(h, 16)) end)
-        local got = ffi.string(ffi.cast("const char*",
-            ffi.cast("uintptr_t", sdk + offset)), #want)
-        if got ~= want then return nil, ("image signature mismatch at +%x"):format(offset) end
-        return true
+    -- byte_gate(key) is injectable for tests; the default asks the
+    -- registry, which owns both the offsets and the accepted encodings.
+    ---@param key string
+    ---@return boolean ok
+    ---@return string? reason
+    byte_gate = byte_gate or function(key)
+        return offsets.verify(ffi, info, key)
     end
-    local ok, why = byte_gate(off.save_find, offsets.signature("save_find", info)[1])
+    local ok, why = byte_gate("save_find")
     if not ok then return nil, why end
-    ok, why = byte_gate(off.save_commit, offsets.signature("save_commit", info)[1])
+    ok, why = byte_gate("save_commit")
     if not ok then return nil, why end
 
     -- The traversal itself lives in launcher.mounts: it is the same walk

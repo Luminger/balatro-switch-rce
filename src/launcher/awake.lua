@@ -14,13 +14,6 @@ local M = {}
 
 local SET_SLOT, GET_SLOT = 0x138/8, 0x140/8
 
-local function code_hex(addr, n)
-    local p=ffi.cast('const uint8_t*',ffi.cast('uintptr_t',addr))
-    local b={}
-    for i=0,n-1 do b[#b+1]=('%02x'):format(tonumber(p[i])) end
-    return table.concat(b)
-end
-
 function M.native_backend(launcher)
     local info=launcher and launcher.info
     -- The profile naming the entry point IS the capability check; an equality
@@ -29,10 +22,8 @@ function M.native_backend(launcher)
     if not (info and info.sdk_base and getter_rva) then
         return nil,'this image declares no auto_sleep_getter offset'
     end
-    if not offsets.accepts('auto_sleep_getter',
-                           code_hex(info.sdk_base+getter_rva, 8), info) then
-        return nil,'GetSelfController code differs; refusing auto-sleep call'
-    end
+    local gated,gate_why=offsets.verify(ffi,info,'auto_sleep_getter')
+    if not gated then return nil,gate_why end
     local declare=love.ffi and love.ffi.declare
     if type(declare)~='function' then return nil,'native FFI unavailable' end
     local getter=declare('void *',{},info.sdk_base+getter_rva)

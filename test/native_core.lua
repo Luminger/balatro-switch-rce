@@ -110,6 +110,54 @@ return function(T,H)
               and not registry.accepts("thunk_ptr",shared[1],gc))
     end
 
+    -- The one byte gate every per-image feature stands on. Five callers
+    -- share it, so its length handling and its variant handling are tested
+    -- here rather than five times over.
+    do
+        local registry=require("launcher.offsets")
+        local bytes=require("launcher.bytes")
+        local SPAN=0x2000
+        local image=ffi.new("uint8_t[?]",SPAN)
+        ffi.fill(image,SPAN,0)
+        local base=tonumber(ffi.cast("uintptr_t",image))
+        -- A key with ONE accepted encoding, and a key with two.
+        local one=registry.signature("svc_close_handle")[1]
+        local two=registry.signature("fiber_capture")
+        local info={sdk_base=base,off={svc_close_handle=0x100,fiber_capture=0x200,
+                                       absent_offset=nil}}
+        ffi.copy(image+0x100,bytes.unhex(one),#one/2)
+        local ok,why=registry.verify(ffi,info,"svc_close_handle")
+        check("a matching gate passes",ok==true,why)
+
+        -- The SECOND variant must pass too: a key with alternatives is
+        -- checked one-of, and reading only the first would reject it.
+        ffi.copy(image+0x200,bytes.unhex(two[2]),#two[2]/2)
+        local ok2,_,which=registry.verify(ffi,info,"fiber_capture")
+        check("a second accepted encoding passes, and says which",
+              ok2==true and which==2)
+
+        -- One wrong byte must fail, including a byte PAST the first
+        -- encoding's length - the bug five separate length computations
+        -- could have hidden.
+        image[0x100+#one/2-1]=0xff
+        local bad,bad_why=registry.verify(ffi,info,"svc_close_handle")
+        check("a differing trailing byte fails, naming the key and offset",
+              bad==false and tostring(bad_why):find("svc_close_handle",1,true)~=nil
+              and tostring(bad_why):find("+100",1,true)~=nil)
+
+        local missing,missing_why=registry.verify(ffi,info,"save_find")
+        check("a key the image does not declare is refused by name",
+              missing==false and tostring(missing_why):find("no save_find offset",1,true)~=nil)
+        local unresolved=registry.verify(ffi,{},"svc_close_handle")
+        check("an unresolved image is refused",unresolved==false)
+
+        -- verify_all stops at the first disagreement and reports it.
+        local all,all_why=registry.verify_all(ffi,info,
+            {"fiber_capture","svc_close_handle"})
+        check("verify_all reports the first key that disagrees",
+              all==false and tostring(all_why):find("svc_close_handle",1,true)~=nil)
+    end
+
     local jank_ffi=require("launcher.jank_ffi")
     local ctrl=jank_ffi.ctrl(ffi,0x200)
     check("VM control block is aligned and retained",ctrl.addr%16==0 and ctrl.buf~=nil)

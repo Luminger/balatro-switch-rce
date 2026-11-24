@@ -13,6 +13,8 @@
 -- that absence is the capability check, not an equality test on some
 -- unrelated gadget address.
 
+local bytes = require("launcher.bytes")
+
 local M = {}
 
 -- ===================== shared signature library =====================
@@ -427,6 +429,61 @@ function M.accepts(key, hex, profile)
         if candidate == hex then return true end
     end
     return false
+end
+
+-- Does the code at this image offset match what the profile declares?
+--
+-- This is the gate every per-image feature stands on, and it was written
+-- six separate times before living here. One implementation means one
+-- comparison length, one read, and one answer about which accepted
+-- encoding matched - which matters for a key that has several.
+--
+-- `rva` defaults to the offset the profile names for the key, so the usual
+-- call is verify(ffi, info, "svc_send_sync").
+---@param ffi table
+---@param info table resolved image: sdk_base plus off
+---@param key string signature key
+---@param rva integer? override the profile's offset
+---@return boolean ok
+---@return string? reason
+---@return integer? which accepted encoding matched, 1-based
+function M.verify(ffi, info, key, rva)
+    if not (info and info.sdk_base and info.off) then
+        return false, "unresolved image"
+    end
+    rva = rva or info.off[key]
+    if not rva then
+        return false, ("this image declares no %s offset"):format(key)
+    end
+    local accepted = M.signature(key, info)
+    if not (accepted and accepted[1]) then
+        return false, ("no signature declared for %s"):format(key)
+    end
+    -- One read of the longest accepted encoding, then prefix comparisons,
+    -- so a key with several variants costs one read rather than several.
+    local widest = 0
+    for _, encoding in ipairs(accepted) do
+        if #encoding > widest then widest = #encoding end
+    end
+    local actual = bytes.read_hex(ffi, info.sdk_base + rva, widest / 2)
+    for index, encoding in ipairs(accepted) do
+        if actual:sub(1, #encoding) == encoding then return true, nil, index end
+    end
+    return false, ("%s code at +%x differs from the profile's"):format(key, rva)
+end
+
+-- Verify several keys, stopping at the first that disagrees.
+---@param ffi table
+---@param info table
+---@param keys string[]
+---@return boolean ok
+---@return string? reason
+function M.verify_all(ffi, info, keys)
+    for _, key in ipairs(keys) do
+        local ok, why = M.verify(ffi, info, key)
+        if not ok then return false, why end
+    end
+    return true
 end
 
 function M.by_id(id)

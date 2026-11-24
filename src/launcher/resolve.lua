@@ -13,6 +13,7 @@
 -- no dlsym, which is exactly why the GOT trick is needed.
 
 local log = require("launcher.log")
+local bytes = require("launcher.bytes")
 local offsets = require("launcher.offsets")
 
 local M = {}
@@ -22,12 +23,7 @@ local MOD0_MAGIC = 0x30444f4d   -- "MOD0"
 local function rd32(ffi, a) return ffi.cast("uint32_t*", ffi.cast("uintptr_t", a))[0] end
 local function rd64(ffi, a) return ffi.cast("uint64_t*", ffi.cast("uintptr_t", a))[0] end
 local function hex(v) return string.format("0x%x", tonumber(v) or 0) end
-local function code_hex(ffi, address, count)
-    local p = ffi.cast("const uint8_t*", ffi.cast("uintptr_t", address))
-    local bytes = {}
-    for i=0,count-1 do bytes[#bytes+1] = ("%02x"):format(tonumber(p[i])) end
-    return table.concat(bytes)
-end
+
 
 -- The game is never loaded; read the title's unshadowed romfs version.
 function M.version()
@@ -59,7 +55,7 @@ local function select_profile(ffi, anchor)
     if widest == 0 then return nil, "no known native image profile" end
 
     -- One read of the widest signature, then prefix comparisons.
-    local actual = code_hex(ffi, anchor, widest / 2)
+    local actual = bytes.read_hex(ffi, anchor, widest / 2)
     local tried = {}
     for _, profile in ipairs(offsets.profiles) do
         local signature = profile.expect.present_head
@@ -132,11 +128,17 @@ function M.resolve(ffi)
 
     log.phase("resolve:sdk")
     local slot = rd64(ffi, main_base + b.got_memcpy)
+    -- The GOT slot is the address we are about to READ: a word that will
+    -- not convert to a number is not a pointer, and must not be followed.
+    local slot_address = tonumber(slot)
+    if not slot_address then
+        return nil, "memcpy GOT slot does not hold a readable address"
+    end
     local memcpy_head = b.expect and b.expect.memcpy_head
-    if memcpy_head and code_hex(ffi,tonumber(slot),#memcpy_head/2) ~= memcpy_head then
+    if memcpy_head and bytes.read_hex(ffi, slot_address, #memcpy_head / 2) ~= memcpy_head then
         return nil, "memcpy GOT points to a different or interposed code image"
     end
-    local sdk_base = tonumber(slot) - b.sdk.memcpy
+    local sdk_base = slot_address - b.sdk.memcpy
     if sdk_base % 0x1000 ~= 0 then
         return nil, "memcpy GOT does not yield a page-aligned SDK module"
     end

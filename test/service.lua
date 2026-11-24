@@ -115,7 +115,7 @@ return function(T, H)
     local wrong, wrong_why = service.open(ffi, call, info)
     image[sdk_off.svc_send_sync] = saved
     check("open refuses an image whose SVC code differs",
-          wrong == nil and tostring(wrong_why):find("svc_send_sync code differs", 1, true))
+          wrong == nil and tostring(wrong_why):find("svc_send_sync code", 1, true))
 
     -- --------------------------------------------------------- a session
     local session = assert(service.open(ffi, call, info, 0x2000))

@@ -578,7 +578,7 @@ return function(T,H)
             put(COMMIT,"00000000000000000000000000000000")
             local got2,why2=save_commit.find_save_accessor(ffi,info,nil,host_ok)
             check("a corrupted commit signature refuses the walk",
-                  got2==nil and tostring(why2):find("signature",1,true))
+                  got2==nil and tostring(why2):find("save_commit code",1,true))
             -- restore the signature, then test a saveless table
             put(COMMIT,registry.signature("save_commit")[1])
             ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",acc2+24)),"tmp\0",4)

@@ -26,6 +26,7 @@
 -- The three SVC wrappers are per-image and declared by the profile. An
 -- image that does not name them has no service IPC at all, rather than
 -- borrowing another image's addresses.
+local bytes = require("launcher.bytes")
 local offsets = require("launcher.offsets")
 
 local M = {}
@@ -177,27 +178,10 @@ end
 M.encode, M.encode_pointer, M.decode = encode, encode_pointer, decode
 
 -- ---------------------------------------------------------------- helpers
-function M.hex(str)
-    return (str:gsub(".", function(b) return ("%02x"):format(b:byte()) end))
-end
-
-function M.unhex(h)
-    assert(#h % 2 == 0, "odd hex string")
-    return (h:gsub("..", function(pair) return string.char(tonumber(pair, 16)) end))
-end
-
--- Little-endian, built from a Lua number, so callers never hand-roll bytes.
-function M.u64(v)
-    local out = {}
-    for _ = 1, 8 do out[#out + 1] = string.char(v % 256); v = math.floor(v / 256) end
-    return table.concat(out)
-end
-
-function M.rd64(str, offset)
-    local total = 0
-    for i = 8, 1, -1 do total = total * 256 + str:byte(offset + i) end
-    return total
-end
+-- Byte and hex primitives live in launcher.bytes; they are re-exported here
+-- because a caller building a request already has this module in hand.
+M.hex, M.unhex = bytes.hex, bytes.unhex
+M.u64, M.rd64 = bytes.u64, bytes.rd64
 
 -- Result codes split the way the console reports them.
 function M.describe_result(r)
@@ -226,19 +210,8 @@ function M.open(ffi, call, info, recv_capacity)
     local ok, why = M.available(info)
     if not ok then return nil, why end
 
-    for _, key in ipairs(M.OFFSET_KEYS) do
-        local rva = info.off[key]
-        local expected = offsets.signature(key, info)
-        if not (expected and expected[1]) then
-            return nil, "no signature declared for " .. key
-        end
-        local want = M.unhex(expected[1])
-        local got = ffi.string(ffi.cast("const char*",
-            ffi.cast("uintptr_t", info.sdk_base + rva)), #want)
-        if got ~= want then
-            return nil, ("%s code differs from the profile's"):format(key)
-        end
-    end
+    local gated, gate_why = offsets.verify_all(ffi, info, M.OFFSET_KEYS)
+    if not gated then return nil, gate_why end
 
     recv_capacity = recv_capacity or 0x4000
     assert(recv_capacity > 0 and recv_capacity % PAGE == 0,

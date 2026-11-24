@@ -113,7 +113,7 @@ return function(T, H)
     local gated, gated_why = accounts.list(ffi, call, info)
     image[sdk_off.account_list_users] = saved
     check("an image whose account code differs is refused",
-          gated == nil and tostring(gated_why):find("code differs", 1, true))
+          gated == nil and tostring(gated_why):find("account_list_users code", 1, true))
 
     -- --------------------------------------------------- the save survey
     -- A scripted session: it records what was asked and hands back what the

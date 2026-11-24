@@ -16,6 +16,7 @@
 -- second time: the running mount holds it, and the attempt comes back
 -- TargetLocked. That refusal is not an error to work around - it is how the
 -- survey identifies which account is playing.
+local bytes = require("launcher.bytes")
 local offsets = require("launcher.offsets")
 local service = require("launcher.service")
 
@@ -44,10 +45,6 @@ local GET_FREE_SPACE, GET_TOTAL_SPACE = 11, 12
 -- fsp-srv reports a save held by a live mount as TargetLocked.
 local TARGET_LOCKED = 0xe02
 
-local function hex(str)
-    return (str:gsub(".", function(b) return ("%02x"):format(b:byte()) end))
-end
-
 function M.available(info)
     for _, key in ipairs(M.OFFSET_KEYS) do
         if not (info and info.off and info.off[key]) then
@@ -69,18 +66,8 @@ function M.list(ffi, call, info)
     local ok, why = M.available(info)
     if not ok then return nil, why end
 
-    for _, key in ipairs(M.OFFSET_KEYS) do
-        local expected = offsets.signature(key, info)
-        if not (expected and expected[1]) then
-            return nil, "no signature declared for " .. key
-        end
-        local want = service.unhex(expected[1])
-        local got = ffi.string(ffi.cast("const char*",
-            ffi.cast("uintptr_t", info.sdk_base + info.off[key])), #want)
-        if got ~= want then
-            return nil, ("%s code differs from the profile's"):format(key)
-        end
-    end
+    local gated, gate_why = offsets.verify_all(ffi, info, M.OFFSET_KEYS)
+    if not gated then return nil, gate_why end
 
     local count_out = ffi.new("uint32_t[1]")
     count_out[0] = 0xffffffff
@@ -127,7 +114,7 @@ function M.list(ffi, call, info)
         if raw == string.rep("\0", UID_BYTES) then
             return nil, "user list contains a zero UID"
         end
-        local id = hex(raw)
+        local id = bytes.hex(raw)
         if seen[id] then return nil, "user list contains a duplicate UID" end
         seen[id] = true
         users[#users + 1] = {uid = id, raw = raw}
@@ -198,7 +185,7 @@ end
 
 -- The SaveDataAttribute naming one user's save of one application.
 function M.save_attribute(app_id, uid_raw)
-    local attribute = service.u64(app_id) .. uid_raw .. service.u64(0)
+    local attribute = bytes.u64(app_id) .. uid_raw .. bytes.u64(0)
         .. string.char(1, 0, 0, 0) .. string.rep("\0", 0x1c)
     assert(#attribute == 0x40, "SaveDataAttribute must be 0x40 bytes")
     return attribute
@@ -236,7 +223,7 @@ function M.save_space(session, root, app_id, uid_raw)
         if answer.result ~= 0 or #answer.out < 8 then
             return nil, "result " .. service.describe_result(answer.result)
         end
-        return service.rd64(answer.out, 0)
+        return bytes.rd64(answer.out, 0)
     end
     local free, free_why = size(GET_FREE_SPACE)
     local total, total_why = size(GET_TOTAL_SPACE)
