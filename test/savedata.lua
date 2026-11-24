@@ -134,4 +134,27 @@ return function(T, H)
     love.filesystem.getRealDirectory = real
     check("a build that cannot separate savedata from romfs is refused",
           refused == nil and tostring(why):find("romfs", 1, true) ~= nil)
+    -- A save rooted inside its identity directory can still hold content
+    -- beside it, which none of the flags describe. Someone deciding whether
+    -- a slot is safe to overwrite has to be told about it.
+    do
+        local entries = {
+            {path = ".lovegame", directory = true},
+            {path = ".lovegame/conf.lua", size = 10},
+            {path = "BIG", size = 4000000},
+            {path = "CACHEPROBE", directory = true},
+        }
+        local verdict = savedata.classify(entries, ".lovegame")
+        check("content beside the identity directory is counted",
+              verdict.outside_files == 2 and verdict.outside_bytes == 4000000)
+        check("and named, so it can be looked at",
+              verdict.outside[1] == "BIG" and verdict.outside[2] == "CACHEPROBE")
+        check("the identity directory itself is not counted as outside it",
+              verdict.outside_files == 2)
+        local described = savedata.describe(verdict)
+        check("a description says so even with no game files inside",
+              #verdict.game_files == 0
+              and tostring(described):find("beside", 1, true) ~= nil)
+    end
+
 end

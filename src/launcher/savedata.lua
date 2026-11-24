@@ -41,6 +41,10 @@
 ---@field game_files string[]
 ---@field runtime_files string[]
 ---@field truncated boolean?
+---@field identity string? the save-identity directory the flags are scoped to
+---@field outside_files integer files beside the identity directory
+---@field outside_bytes integer bytes beside the identity directory
+---@field outside string[] a few of their paths, for a report
 ---@field build_id string?
 ---@field tracked_files integer?
 ---@field tracked_bytes integer?
@@ -89,6 +93,12 @@ function M.classify(entries, identity)
         -- the detail behind the flags
         entry_points = {}, launcher_files = 0, game_files = {},
         runtime_files = {},
+        -- Content beside the identity directory rather than inside it. The
+        -- flags above describe the identity directory only, so a save can
+        -- hold megabytes that none of them mention; an operator deciding
+        -- whether a slot is safe to overwrite needs to be told.
+        outside_files = 0, outside_bytes = 0, outside = {},
+        identity = identity,
     }
     local prefix = ""
     if identity then
@@ -106,7 +116,15 @@ function M.classify(entries, identity)
         local path = e.path
         local skip = false
         if prefix ~= "" then
-            if path:sub(1, #prefix) ~= prefix then skip = true
+            if path:sub(1, #prefix) ~= prefix then
+                skip = true
+                if path ~= identity then
+                    out.outside_files = out.outside_files + 1
+                    out.outside_bytes = out.outside_bytes + (e.size or 0)
+                    if #out.outside < 8 then
+                        out.outside[#out.outside + 1] = path
+                    end
+                end
             else
                 path = path:sub(#prefix + 1)
                 if path == "" then skip = true end
@@ -225,6 +243,15 @@ function M.describe(verdict)
     end
     if #verdict.entry_points > 0 then
         out[#out + 1] = "shadows: " .. table.concat(verdict.entry_points, ", ")
+    end
+    -- Reported unconditionally: a save with no game files inside the
+    -- identity directory can still hold megabytes beside it, and the flags
+    -- above describe only what is inside.
+    if verdict.outside_files > 0 then
+        out[#out + 1] = ("%d file(s), %d bytes beside %s, which the flags above do not cover: %s")
+            :format(verdict.outside_files, verdict.outside_bytes,
+                    tostring(verdict.identity or "the identity directory"),
+                    table.concat(verdict.outside, ", "))
     end
     if #verdict.game_files > 0 then
         out[#out + 1] = ("%d game file(s): %s"):format(#verdict.game_files,
