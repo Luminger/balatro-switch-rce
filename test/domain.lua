@@ -175,4 +175,20 @@ return function(T, H)
           and tostring(dupe_why):find("unusable object id", 1, true))
 
     service.ADDRESS_LIMIT = console_limit
+    -- A close is a wire format, not a function call, so the only thing that
+    -- can catch a wrong word count is an assertion on the bytes themselves.
+    -- A scripted session answers whatever it is asked and would not notice.
+    do
+        local packet = service.encode_close_object(0x2a)
+        local words = packet:byte(5) + packet:byte(6) * 256
+            + packet:byte(7) * 65536 + packet:byte(8) * 16777216
+        check("a domain close declares words spanning padding and body",
+              words == 8)
+        check("a domain close puts its header at the sixteen-byte boundary",
+              packet:byte(17) == service.DOMAIN_CLOSE)
+        check("a domain close names the object it closes",
+              packet:byte(21) == 0x2a and packet:byte(22) == 0
+              and packet:byte(23) == 0 and packet:byte(24) == 0)
+    end
+
 end

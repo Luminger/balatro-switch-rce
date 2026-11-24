@@ -44,6 +44,8 @@ M.DOMAIN_SEND, M.DOMAIN_CLOSE = 1, 2
 local DOMAIN_HEADER = 16
 
 local PAGE = 4096
+-- A domain close body: header, object id, two reserved words.
+local DOMAIN_CLOSE_BODY = 16
 local MAX_INPUT = 0xC0            -- inline CMIF payload the request page holds
 local MAX_SEND = 0x800
 local GUARD, GUARD_BYTE = 32, 0x5c
@@ -96,6 +98,30 @@ local function map_alias(buf, at, spec)
                      + (math.floor(address / 2 ^ 32) % 16) * 2 ^ 28)
 end
 
+-- A pointer ("static") descriptor: the server copies the bytes out of our
+-- buffer rather than mapping it. Index is the argument's position in the
+-- command's own buffer list.
+---@param buf integer[]
+---@param at integer 1-based offset
+---@param index integer
+---@param spec table {address, size}
+---@return nil
+local function pointer(buf, at, index, spec)
+    local address, size = spec.address, spec.size
+    assert(type(address) == "number" and address >= 0
+           and address < M.ADDRESS_LIMIT and address % 1 == 0,
+           "bad pointer address")
+    -- The size field is 16 bits wide.
+    assert(type(size) == "number" and size > 0 and size <= 0x4000
+           and size % 1 == 0, "bad pointer size")
+    assert(type(index) == "number" and index >= 0 and index <= 15,
+           "a pointer index is 0..15")
+    u32(buf, at, index + size * 2 ^ 16
+                 + (math.floor(address / 2 ^ 36) % 8) * 2 ^ 6
+                 + (math.floor(address / 2 ^ 32) % 16) * 2 ^ 12)
+    u32(buf, at + 4, address % 2 ^ 32)
+end
+
 ---@return integer[] buf 256 zero bytes
 local function blank_packet()
     local buf = {}
@@ -122,20 +148,28 @@ local function encode(command, input, opts)
     input = input or ""
     local copies = opts.copies or {}
     local send, receive = opts.send or {}, opts.receive or {}
-    assert(#copies <= 15 and #send <= 15 and #receive <= 15, "too many descriptors")
+    local statics = opts.statics or {}
+    assert(#copies <= 15 and #send <= 15 and #receive <= 15 and #statics <= 15,
+           "too many descriptors")
     local special = (opts.pid == true) or #copies > 0
     local buf = blank_packet()
     local message_type = opts.message_type or M.TYPE_REQUEST
     -- A domain request carries its own header ahead of the CMIF message,
     -- so the data word count grows by it.
     local domain = opts.object and DOMAIN_HEADER or 0
-    u32(buf, 1, message_type + #send * 2 ^ 20 + #receive * 2 ^ 24)
+    u32(buf, 1, message_type + #statics * 2 ^ 16 + #send * 2 ^ 20
+                + #receive * 2 ^ 24)
     u32(buf, 5, math.ceil((32 + domain + #input) / 4) + (special and 2 ^ 31 or 0))
     local at = 9
     if special then
         u32(buf, at, (opts.pid and 1 or 0) + #copies * 2); at = at + 4
         if opts.pid then at = at + 8 end
         for _, h in ipairs(copies) do u32(buf, at, h); at = at + 4 end
+    end
+    -- Pointer (static) descriptors come before the map-alias ones, which is
+    -- what lets a path travel in the same request as a domain header.
+    for index, spec in ipairs(statics) do
+        pointer(buf, at, index - 1, spec); at = at + 8
     end
     for _, spec in ipairs(send) do map_alias(buf, at, spec); at = at + 12 end
     for _, spec in ipairs(receive) do map_alias(buf, at, spec); at = at + 12 end
@@ -165,7 +199,12 @@ end
 local function encode_close_object(object)
     local buf = blank_packet()
     u32(buf, 1, M.TYPE_REQUEST)
-    u32(buf, 5, 2)
+    -- The close carries a sixteen-byte body - the domain header, the object
+    -- id, then two reserved words - sitting at the sixteen-byte boundary
+    -- like any other CMIF message. The declared word count must span the
+    -- padding AND that body, or the server reads the request short and
+    -- closes the session instead of answering it.
+    u32(buf, 5, (16 + DOMAIN_CLOSE_BODY) / 4)
     write_bytes(buf, 17, string.char(M.DOMAIN_CLOSE, 0, 0, 0))
     u32(buf, 21, object)
     return finish(buf)
@@ -182,30 +221,7 @@ end
 local function encode_pointer(command, input, buffers)
     assert(type(buffers) == "table" and #buffers >= 1 and #buffers <= 2,
            "one or two pointer buffers")
-    local header = encode(command, input)
-    local buf = blank_packet()
-    for i = 1, 8 do buf[i] = header:byte(i) end
-    u32(buf, 1, 4 + #buffers * 2 ^ 16)
-    local at = 9
-    for index, item in ipairs(buffers) do
-        local address, size = item.address, item.size
-        assert(type(address) == "number" and address >= 0
-               and address < M.ADDRESS_LIMIT and address % 1 == 0,
-               "bad pointer address")
-        -- The size field is 16 bits wide.
-        assert(type(size) == "number" and size > 0 and size <= 0x4000
-               and size % 1 == 0, "bad pointer size")
-        u32(buf, at, (index - 1) + size * 2 ^ 16
-                     + (math.floor(address / 2 ^ 36) % 8) * 2 ^ 6
-                     + (math.floor(address / 2 ^ 32) % 16) * 2 ^ 12)
-        u32(buf, at + 4, address % 2 ^ 32)
-        at = at + 8
-    end
-    at = math.floor((at - 1 + 15) / 16) * 16 + 1
-    local body = header:sub(17, 32 + #input)
-    assert(at + #body - 1 <= 256, "pointer packet exceeds buffer")
-    write_bytes(buf, at, body)
-    return finish(buf)
+    return encode(command, input or "", {statics = buffers})
 end
 
 -- Parse a reply.
@@ -400,7 +416,17 @@ function M.open(ffi, call, info, recv_capacity)
     ---@param payload_size integer?
     ---@return table? reply
     ---@return string? reason
-    local function deliver(handle, packet, domain, payload_size)
+    -- `bodyless` is for the one request that answers without a CMIF message
+    -- at all: closing a domain object. There is no SFCO to find, so the
+    -- transport's own result is the entire answer.
+    ---@param handle integer
+    ---@param packet string
+    ---@param domain boolean?
+    ---@param payload_size integer?
+    ---@param bodyless boolean?
+    ---@return table? reply
+    ---@return string? reason
+    local function deliver(handle, packet, domain, payload_size, bodyless)
         local page = ffi.cast("uint8_t*", ffi.cast("uintptr_t", self.pages.msg))
         ffi.fill(page, PAGE, 0)
         ffi.copy(page, packet, #packet)
@@ -411,6 +437,9 @@ function M.open(ffi, call, info, recv_capacity)
         local code = tonumber(r)
         if code ~= 0 then
             return nil, "transport refused: " .. M.describe_result(code)
+        end
+        if bodyless then
+            return {result = 0, copies = {}, moves = {}, objects = {}, data = ""}
         end
         local ok_decode, reply, decode_why =
             pcall(decode, ffi.string(page, 256), domain, payload_size)
@@ -555,8 +584,18 @@ function M.open(ffi, call, info, recv_capacity)
     function self.call_object(handle, object, command, input, opts)
         assert(self.owns(handle), "handle not owned")
         opts = opts or {}
+        -- Filesystem commands take their path as a pointer buffer, so a
+        -- domain request has to be able to carry one too.
+        local statics
+        if opts.path then
+            assert(type(opts.path) == "string" and #opts.path > 0, "bad path")
+            local page = ffi.cast("uint8_t*", ffi.cast("uintptr_t", self.pages.send))
+            ffi.fill(page, PAGE, 0)
+            ffi.copy(page, opts.path, #opts.path)
+            statics = {{address = self.pages.send, size = #opts.path + 1}}
+        end
         local reply, why = deliver(handle,
-            encode(command, input or "", {object = object,
+            encode(command, input or "", {object = object, statics = statics,
                                           data_size = opts.data_size}),
             true, opts.expect_size or 0)
         if not reply then return nil, why end
@@ -572,7 +611,8 @@ function M.open(ffi, call, info, recv_capacity)
     ---@return string? reason
     function self.close_object(handle, object)
         assert(self.owns(handle), "handle not owned")
-        local reply, why = deliver(handle, encode_close_object(object), false)
+        local reply, why = deliver(handle, encode_close_object(object),
+                                   false, nil, true)
         if not reply then return nil, why end
         return true
     end
