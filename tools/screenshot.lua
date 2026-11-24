@@ -135,7 +135,7 @@ package.path = ROOT .. "/src/?.lua;" .. package.path
 
 -- The binary image resolves to the known Switch 1 profile...
 local info = { sdk_base = 0x10000000,
-               off = require("launcher.offsets")["1.0.1f-FULL"].sdk }
+               off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk }
 package.loaded["launcher.resolve"] = {
     version = function() return "1.0.1f-FULL" end,
     resolve = function() return info end,

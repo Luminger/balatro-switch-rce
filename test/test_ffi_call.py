@@ -86,7 +86,7 @@ DRIVER = r'''
 package.path = "src/?.lua;" .. package.path
 local ffi = require("ffi")
 local fc = require("launcher.native_call")
-local off = require("launcher.offsets")["1.0.1f-FULL"].sdk
+local off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk
 
 -- A fake SDK image big enough to hold the gadget offsets we reference, with
 -- the capture gadget's first word set so the x22/x21 variant is detected.
@@ -567,7 +567,7 @@ class MarshallingOracleTests(unittest.TestCase):
 package.path = "src/?.lua;" .. package.path
 local ffi = require("ffi")
 local fc = require("launcher.native_call")
-local off = require("launcher.offsets")["1.0.1f-FULL"].sdk
+local off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk
 local buf = ffi.new("uint8_t[?]", 0x600000)
 local info = { sdk_base = tonumber(ffi.cast("uintptr_t", buf)), off = off }
 local fn, plan = fc.declare(ffi, nil, info, "double", {"double","double"}, 0x1234)

@@ -1,9 +1,27 @@
--- Exact-image offsets for each known Balatro build. ASLR bases are resolved
+-- Exact-image offsets, one profile per recovered image. ASLR bases are resolved
 -- at runtime; an unfamiliar image is rejected before dereferencing a guessed
 -- base. The Switch 1 title running in Switch 2 compatibility mode MAY retain
 -- these bytes, but the native Switch 2 release has not been recovered.
-return {
-    ["1.0.1o-FULL"] = {
+--
+-- Selection is by code signature in declared order (see resolve.lua), never
+-- by the version string: a Switch 1 title in Switch 2 compatibility mode can
+-- report different metadata while loading the EXACT same image. `versions`
+-- is therefore a hint for the log and for tests, not a key.
+--
+-- Every address a profile names is an RVA into that image. A feature whose
+-- offsets a profile does not declare is simply unavailable on that image;
+-- that absence is the capability check, not an equality test on some
+-- unrelated gadget address.
+
+local M = {}
+
+M.profiles = {
+    {
+        id = "balatro-1.0.1o",
+        game = "balatro",
+        display = "Balatro 1.0.1o",
+        versions = { "1.0.1o-FULL" },
+
         present = 0x2b1030,
         mod0 = 0x374060,
         got_memcpy = 0x4d7040,
@@ -50,8 +68,15 @@ return {
             present_head = "fd7bbea9f44f01a9fd03009128110090",
             memcpy_head = "ec0301cb8a0940924b000aeb69040054",
         },
+    
     },
-    ["1.0.1f-FULL"] = {
+    {
+        id = "balatro-1.0.1f",
+        game = "balatro",
+        display = "Balatro 1.0.1f",
+        -- 0.9.2i-FULL reports a different version string and loads this image.
+        versions = { "1.0.1f-FULL", "0.9.2i-FULL" },
+
         present = 0x2aff80,
         mod0 = 0x8,
         got_memcpy = 0x52b9c0,
@@ -110,6 +135,28 @@ return {
             present_head = "fd7bbea9f44f01a9fd030091e81300b0",
             memcpy_head = "e80301cb0a0940925f0102eb62040054",
         },
+    
     },
-    ["0.9.2i-FULL"] = "1.0.1f-FULL",
 }
+
+function M.by_id(id)
+    for _, profile in ipairs(M.profiles) do
+        if profile.id == id then return profile end
+    end
+    return nil
+end
+
+-- Version strings are hints, so several may map to one image and an unknown
+-- string maps to none. Callers must not treat a hit here as proof of the
+-- running image; only the signature gates in resolve.lua establish that.
+function M.for_version(version)
+    if type(version) ~= "string" then return nil end
+    for _, profile in ipairs(M.profiles) do
+        for _, known in ipairs(profile.versions or {}) do
+            if known == version then return profile end
+        end
+    end
+    return nil
+end
+
+return M

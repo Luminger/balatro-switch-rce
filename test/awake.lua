@@ -54,7 +54,7 @@ return function(T,H)
     -- Wire the app lifecycle through the hooks without invoking any native
     -- code or asking LÖVE to restart the Lua state.
     H.install();H.reset_modules()
-    local info={sdk_base=0x10000000,off=require('launcher.offsets')['1.0.1f-FULL'].sdk}
+    local info={sdk_base=0x10000000,off=require("launcher.offsets").by_id("balatro-1.0.1f").sdk}
     package.loaded['launcher.resolve']={version=function()return 'test' end,
         resolve=function()return info end}
     local enabled,disabled,resumed=0,0,0

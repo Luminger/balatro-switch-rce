@@ -35,36 +35,54 @@ function M.version()
     return type(v) == "string" and v:match("^[^\r\n]+") or nil
 end
 
+-- A version string is only a hint; see offsets.lua. Kept for the log banner
+-- and for tests that need a specific profile by name.
 function M.table_for(version)
-    local t = offsets[version]
-    while type(t) == "string" do t = offsets[t] end     -- follow aliases
-    return t
+    return offsets.for_version(version)
+end
+
+-- Pick the profile whose `present` prologue really is in memory. Declared
+-- order decides, so the choice is reproducible; `pairs` over the registry
+-- would not be. A profile without a signature is a programming error and
+-- refuses the whole resolve rather than being tried blind: an unsignatured
+-- profile would match ANY image and then compute bases from wrong offsets.
+local function select_profile(ffi, anchor)
+    local widest = 0
+    for _, profile in ipairs(offsets.profiles) do
+        local signature = profile.expect and profile.expect.present_head
+        if type(signature) ~= "string" or #signature == 0 then
+            return nil, ("profile %s declares no present_head signature")
+                :format(tostring(profile.id))
+        end
+        if #signature > widest then widest = #signature end
+    end
+    if widest == 0 then return nil, "no known native image profile" end
+
+    -- One read of the widest signature, then prefix comparisons.
+    local actual = code_hex(ffi, anchor, widest / 2)
+    local tried = {}
+    for _, profile in ipairs(offsets.profiles) do
+        local signature = profile.expect.present_head
+        if actual:sub(1, #signature) == signature then return profile end
+        tried[#tried + 1] = profile.id
+    end
+    return nil, ("unsupported present code image %s (tried: %s)")
+        :format(actual:sub(1, 16), table.concat(tried, ", "))
 end
 
 function M.resolve(ffi)
     local version = M.version()
-    local b = M.table_for(version)
-    -- A Switch 1 title in Switch 2 compatibility mode can report different
-    -- metadata while still loading the EXACT original main/nnSdk image.
-    -- Try every known profile by its real function bytes, not the version
-    -- string: the storefront name or OS string can change independently.
-    if not b then
-        for _, candidate in pairs(offsets) do
-            if type(candidate) == "table" and candidate.present then
-                b = candidate; break
-            end
-        end
-    end
-    if not b or not b.present then return nil, "no known native image profile" end
 
     local ok_util, util = pcall(require, "jit.util")
     if not ok_util then return nil, "jit.util unavailable" end
     local info = util.funcinfo(love.graphics.present)
     if not (info and info.addr) then return nil, "no present anchor" end
     local anchor = tonumber(info.addr)
-    local signature = b.expect and b.expect.present_head
-    if signature and code_hex(ffi,anchor,#signature/2) ~= signature then
-        return nil, "unsupported present code image (different build or platform)"
+
+    local b, why = select_profile(ffi, anchor)
+    if not b then return nil, why end
+    if not b.present then
+        return nil, ("profile %s names no present offset"):format(tostring(b.id))
     end
 
     log.phase("resolve:main")
@@ -90,9 +108,10 @@ function M.resolve(ffi)
         return nil, ("sdk base %s failed the MOD0 check (GOT slot %s)"):format(hex(sdk_base), hex(slot))
     end
 
-    log.log(("[IMG] %s | main %s | sdk %s | MOD0 confirmed"):format(
-        tostring(version or "unknown metadata"), hex(main_base), hex(sdk_base)))
-    return { version = version, main_base = main_base, sdk_base = sdk_base,
+    log.log(("[IMG] %s (%s) | main %s | sdk %s | MOD0 confirmed"):format(
+        b.id, tostring(version or "unknown metadata"), hex(main_base), hex(sdk_base)))
+    return { profile = b.id, game = b.game, version = version,
+             main_base = main_base, sdk_base = sdk_base,
              off = b.sdk, expect = b.expect }
 end
 

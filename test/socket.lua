@@ -1,7 +1,7 @@
 return function(T,H)
     local check=T.check
     local ffi=require("ffi")
-    local off=require("launcher.offsets")["1.0.1f-FULL"].sdk
+    local off=require("launcher.offsets").by_id("balatro-1.0.1f").sdk
     -- ffi_call's construct reads capture bytes at sdk_base+off.fiber_capture;
     -- allocate a real buffer so the read doesn't segfault in tests.
     local sdk_buf=ffi.new("uint8_t[?]",off.fiber_capture+8)

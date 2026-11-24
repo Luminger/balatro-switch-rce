@@ -17,6 +17,25 @@ return function(T,H)
     package.loaded["jit.util"]=previous
     check("unknown metadata still rejects foreign code before base reads",
           ok and result==nil and tostring(reason):find("unsupported present code image"))
+    check("the refusal names every profile it tried",
+          ok and tostring(reason):find("balatro-1.0.1f",1,true)~=nil
+          and tostring(reason):find("balatro-1.0.1o",1,true)~=nil)
+
+    -- A profile carrying no signature would match ANY image and then compute
+    -- bases from the wrong offsets, so it must refuse the whole resolve
+    -- rather than be tried blind. The ports' registry shipped exactly such a
+    -- placeholder (all-zero offsets, present_head = "").
+    local offsets=require("launcher.offsets")
+    local saved=offsets.profiles
+    offsets.profiles={{id="unsignatured",game="x",present=0x1000,mod0=0x8,
+                       got_memcpy=0x10,sdk={},expect={present_head=""}}}
+    package.loaded["jit.util"]={funcinfo=function()return {
+        addr=tonumber(ffi.cast("uintptr_t",candidate))}end}
+    local ok2,res2,why2=pcall(resolve.resolve,ffi)
+    offsets.profiles=saved
+    package.loaded["jit.util"]=previous
+    check("a profile without a signature refuses the resolve",
+          ok2 and res2==nil and tostring(why2):find("declares no present_head",1,true)~=nil)
 
     local jank_ffi=require("launcher.jank_ffi")
     local ctrl=jank_ffi.ctrl(ffi,0x200)

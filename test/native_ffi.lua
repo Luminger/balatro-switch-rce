@@ -7,7 +7,7 @@ return function(T, H)
     local check = T.check
     local ffi = require("ffi")
     local fc = require("launcher.native_call")
-    local off = require("launcher.offsets")["1.0.1f-FULL"].sdk
+    local off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk
 
     -- A stand-in image: construct() only writes memory and reads the capture
     -- gadget's first word, so no real SDK is needed to test the layout.

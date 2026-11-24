@@ -1,6 +1,6 @@
 return function(T,H)
     local check=T.check
-    local info={sdk_base=0x10000000,off=require("launcher.offsets")["1.0.1f-FULL"].sdk}
+    local info={sdk_base=0x10000000,off=require("launcher.offsets").by_id("balatro-1.0.1f").sdk}
     local function resolved()
         package.loaded["launcher.resolve"]={version=function()return "1.0.1f-FULL" end,
             resolve=function()return info end}
