@@ -487,7 +487,10 @@ return function(T,H)
         r=drive({{jsonrpc="2.0",id=40,method="ping"},
                  {jsonrpc="2.0",id=41,method="attest"}})
         check("jsonrpc ping reports counters",
-              r[1].result.handled==0 and type(r[1].result.seq)=="number"
+              -- ping itself is a handled request, so by the time its reply
+              -- is read the counter is at least one. It used to be stuck at
+              -- zero because nothing ever incremented it.
+              r[1].result.handled>=1 and type(r[1].result.seq)=="number"
               and r[1].result.clients==1)
         check("jsonrpc dispatch extensions work",
               r[2].result.identity=="test-attest")

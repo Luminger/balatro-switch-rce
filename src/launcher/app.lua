@@ -163,6 +163,27 @@ local function rpc_options()
         }}
 end
 
+-- Explain a worker that would not start.
+--
+-- The step-by-step transcript is collected rather than logged while a
+-- worker is coming up, because a healthy start is worth one line and
+-- twelve would cost an operator the boot banner and the module hashes.
+-- When it does NOT come up, every one of those lines is the diagnosis,
+-- so they are printed then.
+---@param tag string service prefix, "RPC" or "FTP"
+---@param why any the reason the host returned, stringified
+---@param lines string[]? the collected startup transcript, when the host
+---                        produced one
+---@return nil
+local function report_worker_failure(tag, why, lines)
+    log.log(("[%s] worker did not start: %s"):format(tag, tostring(why)))
+    if type(lines) == "table" then
+        for _, line in ipairs(lines) do
+            log.log(("[%s]   %s"):format(tag, line))
+        end
+    end
+end
+
 -- Start RPC in its own thread, falling back to this one.
 --
 -- The worker is preferred because main blocks: for any native call it
@@ -201,7 +222,11 @@ local function start_rpc(ffi, info, socket, _unused)
     ---@return table? host
     ---@return string? reason
     ---@return string[]? lines
-    local ok, host_or_why, lines = pcall(function()
+    -- pcall prepends its own success flag, and start_worker returns THREE
+    -- values, so capturing three here shifted every name by one: `lines`
+    -- received the reason and the transcript was dropped on the floor -
+    -- which is why the diagnosis below never printed anything.
+    local ok, host, why, lines = pcall(function()
         return rpc_host.start_worker({
             thread = love.thread,
             worker = require("launcher.worker"),
@@ -232,43 +257,23 @@ local function start_rpc(ffi, info, socket, _unused)
         })
     end)
     if not ok then
-        log.log("[RPC] worker start raised: " .. tostring(host_or_why))
+        log.log("[RPC] worker start raised: " .. tostring(host))
         return nil
     end
-    if not host_or_why then
+    if not host then
         -- Degradation is logged loudly: a console serving RPC from the
         -- main thread still works, but it loses the property the worker
         -- exists for, and that must never be silent.
-        report_worker_failure("RPC", lines and host_or_why or "unavailable", lines)
+        report_worker_failure("RPC", why or "unavailable", lines)
         log.log("[RPC] serving from the MAIN THREAD "
             .. "(no recovery channel if main wedges)")
         return nil
     end
     log.stage("rpc-worker", ("port=%d hz=%.0f"):format(REPL_PORT,
-        host_or_why.timer_hz or 0))
-    return host_or_why
+        host.timer_hz or 0))
+    return host
 end
 
--- Explain a worker that would not start.
---
--- The step-by-step transcript is collected rather than logged while a
--- worker is coming up, because a healthy start is worth one line and
--- twelve would cost an operator the boot banner and the module hashes.
--- When it does NOT come up, every one of those lines is the diagnosis,
--- so they are printed then.
----@param tag string service prefix, "RPC" or "FTP"
----@param why any the reason the host returned, stringified
----@param lines any the collected startup transcript, when the caller has one;
----                 anything that is not a table is ignored
----@return nil
-local function report_worker_failure(tag, why, lines)
-    log.log(("[%s] worker did not start: %s"):format(tag, tostring(why)))
-    if type(lines) == "table" then
-        for _, line in ipairs(lines) do
-            log.log(("[%s]   %s"):format(tag, line))
-        end
-    end
-end
 
 -- Start FTP in its own thread, falling back to this one.
 --
@@ -292,7 +297,8 @@ local function start_ftp(ffi, info, socket)
     ---@return table? host
     ---@return string? reason
     ---@return string[]? lines
-    local ok, host_or_why, lines = pcall(function()
+    -- Three returns from start_worker, plus pcall's flag: see start_rpc.
+    local ok, host, why, lines = pcall(function()
         return ftp_host.start_worker({
             thread = love.thread,
             worker = require("launcher.worker"),
@@ -319,11 +325,11 @@ local function start_ftp(ffi, info, socket)
         })
     end)
     if not ok then
-        log.log("[FTP] worker start raised: " .. tostring(host_or_why))
+        log.log("[FTP] worker start raised: " .. tostring(host))
         return nil
     end
-    if not host_or_why then
-        report_worker_failure("FTP", lines and host_or_why or "unavailable", lines)
+    if not host then
+        report_worker_failure("FTP", why or "unavailable", lines)
         log.log("[FTP] serving from the MAIN THREAD")
         return nil
     end
@@ -332,11 +338,11 @@ local function start_ftp(ffi, info, socket)
     -- the worker is already running would leave a window where both write
     -- freely, which is exactly the crash.
     local locked = require("launcher.locked_filesystem").wrap(love.filesystem,
-        host_or_why.lock, {timeout = 5, clock = love.timer.getTime})
+        host.lock, {timeout = 5, clock = love.timer.getTime})
     log.set_filesystem(locked)
     M.locked_fs = locked
     log.stage("ftp-worker", ("port=%d pasv=%d"):format(FTP_PORT, PASV_PORT))
-    return host_or_why
+    return host
 end
 
 -- Run one tick of the worker-hosted RPC from the main thread.

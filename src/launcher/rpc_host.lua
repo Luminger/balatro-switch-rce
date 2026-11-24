@@ -51,8 +51,12 @@ function M.start_worker(deps)
     local hz, hz_why = worker.measure_hz(ffi, call, info.sdk_base, deps.clock, 0.25)
     if not hz then return nil, "timer calibration: " .. tostring(hz_why) end
 
-    -- Ordering primitives for the eval rings. Without them the worker can
-    -- still serve, so this is reported but not fatal.
+    -- Ordering primitives for the eval rings. The rings ARE the worker's
+    -- transport, so without them there is nothing to serve over and the
+    -- worker does not start. That is not fatal to the launcher: the caller
+    -- degrades to serving RPC from the main thread, loudly. The comment
+    -- here used to claim the worker could still serve, which the next line
+    -- has always contradicted.
     local sync, sync_why = deps.sync.bind(ffi, deps.call_api, info)
     if not sync then return nil, "sync primitives: " .. tostring(sync_why) end
 

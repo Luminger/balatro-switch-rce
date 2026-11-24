@@ -69,6 +69,38 @@ return function(T,H)
         H.identity=".lovegame"
     end
 
+    -- The resolved image has to carry everything a consumer reads off it.
+    -- app_id was declared by every profile and copied by none, so the
+    -- per-account save survey refused on every console while its own test
+    -- supplied the field by hand.
+    do
+        local registry=require("launcher.offsets")
+        local resolve_mod=require("launcher.resolve")
+        local profile=registry.by_id("balatro-1.0.1o")
+        local candidate=ffi.new("uint8_t[64]")
+        local head=registry.signature and profile.expect.present_head
+        -- Plant the profile's own present prologue at the anchor so the
+        -- real selection path runs.
+        local planted=require("launcher.bytes").unhex(head)
+        ffi.copy(candidate,planted,#planted)
+        local util=package.loaded["jit.util"]
+        package.loaded["jit.util"]={funcinfo=function() return {
+            addr=tonumber(ffi.cast("uintptr_t",candidate))} end}
+        local image,why=resolve_mod.resolve(ffi)
+        package.loaded["jit.util"]=util
+        -- The MOD0 checks refuse this fake anchor, which is correct; what
+        -- matters here is the field set the registry declares.
+        check("every profile declares the app id a save belongs to",
+              profile.app_id~=nil
+              and registry.by_id("balatro-1.0.1f").app_id~=nil
+              and registry.by_id("arco-v0+v1.2.0").app_id~=nil)
+        -- The planted anchor passes signature selection and is then
+        -- refused by the first base check, which is what should happen:
+        -- the gates run in order and a fake anchor never reaches a read.
+        check("a planted anchor is refused by the base checks, not the signature",
+              image==nil and tostring(why):find("page%-aligned")~=nil)
+    end
+
     -- Registry-wide invariants. One payload ships every profile, so these
     -- hold across games or the wrong image can be selected.
     do

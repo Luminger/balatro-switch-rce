@@ -130,6 +130,7 @@ end
 ---@field game string?        game key the profile names, e.g. "balatro"
 ---@field version string?     romfs version string; a hint, never a key
 ---@field identity string?    save identity directory the title sets
+---@field app_id integer?      application id a save belongs to
 ---@field main_base integer   resolved base of the main module
 ---@field sdk_base integer    resolved base of the nnSdk module
 ---@field off table           the profile's sdk offsets, by key
@@ -193,6 +194,11 @@ function M.resolve(ffi)
     log.log(("[IMG] %s (%s) | main %s | sdk %s | MOD0 confirmed"):format(
         b.id, tostring(version or "unknown metadata"), hex(main_base), hex(sdk_base)))
     return { profile = b.id, game = b.game, version = version,
+             -- The application id a save belongs to. accounts.survey names
+             -- each user's save by it, and its absence here is why that
+             -- survey refused on every console while the test supplied the
+             -- field itself.
+             app_id = b.app_id,
              -- The save identity directory this title sets. A save opened
              -- from the outside is rooted above it (launcher.savedata).
              identity = b.identity,

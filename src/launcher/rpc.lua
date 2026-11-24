@@ -225,7 +225,13 @@ function M.new(io, listener, options)
     ---@param code number JSON-RPC error code, 0 when the request succeeded
     ---@param head string? the encoded reply, nil when none was written
     ---@return nil
+    -- Every request that reaches a terminal state passes through here,
+    -- which is why the counter lives here: self.handled was initialised
+    -- and then never incremented anywhere, so ping and attest reported 0
+    -- for the life of the process - and a test asserted that zero, which
+    -- locked it in.
     local function journal_end(entry, code, head)
+        self.handled = self.handled + 1
         entry.state = "done"
         entry.code = code
         entry.t1 = self.clock()
@@ -520,11 +526,18 @@ function M.new(io, listener, options)
             emit("defer", ("#%d %s"):format(entry.seq, tostring(entry.method)))
             return
         end
+        -- A handler that returns nothing is a protocol fault either way,
+        -- but the notification branch read result.error BEFORE the check
+        -- below could substitute one - so an injected method answering a
+        -- notification with no value raised inside step(), which nothing
+        -- above it protects.
+        if result == nil then
+            result = {error = rpc_error(-32603, "method returned nothing")}
+        end
         if is_notification then
             journal_end(entry, result.error and result.error.code or 0, nil)
             return
         end
-        if result == nil then result = {error = rpc_error(-32603, "method returned nothing")} end
         reply({id = id, result = result.result, error = result.error})
     end
 
