@@ -584,7 +584,7 @@ return function(T,H)
             ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",acc2+24)),"tmp\0",4)
             local got3,why3=save_commit.find_save_accessor(ffi,info,nil,host_ok)
             check("a table without a save mount refuses",
-                  got3==nil and tostring(why3):find("no save mount") ~= nil,
+                  got3==nil and tostring(why3):find("mount in table",1,true) ~= nil,
                   "why3="..tostring(why3))
             -- An image that never declared the offsets must refuse before it
             -- reads anything, rather than borrow another image's RVAs.

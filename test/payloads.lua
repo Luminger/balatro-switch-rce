@@ -25,7 +25,7 @@ return function(T, H)
         return chunk()
     end
 
-    local files = {"manifest", "savedata", "accounts"}
+    local files = {"manifest", "savedata", "accounts", "mounts"}
     for _, name in ipairs(files) do
         local path = "payloads/" .. name .. ".lua"
         local spec, err = load_payload(path)
