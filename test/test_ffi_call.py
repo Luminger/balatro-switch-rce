@@ -232,13 +232,17 @@ class ExactImageTests(unittest.TestCase):
                 # offsets.lua must name the same number for this build
                 self.assertRegex(offsets_lua, rf"(?m)^\s*{name}\s*=\s*0x{off:x},",
                                  f"{build}/{name} missing from offsets.lua")
-        # the module preflights exactly these byte strings
+        # The accepted byte strings live in the registry's signature library;
+        # native_call.lua declares which keys the chain consumes. Both halves
+        # must be present, or preflight would be checking nothing.
         for name, sig in SIGNATURES.items():
-            self.assertIn(sig, lua, name)
-        # and the recompiled gadgets, as variant lists it checks one-of
+            self.assertIn(sig, offsets_lua, f"{name} signature missing from offsets.lua")
+            self.assertRegex(lua, rf'"{name}"', f"{name} missing from native_call CHAIN")
+        # and the recompiled gadgets, whose lists preflight checks one-of
         for name, options in VARIANTS.items():
             for sig in options:
-                self.assertIn(sig, lua, name)
+                self.assertIn(sig, offsets_lua, f"{name} variant missing from offsets.lua")
+            self.assertRegex(lua, rf'"{name}"', f"{name} missing from native_call CHAIN")
             off = GADGETS["1.0.1f-FULL"][name]
             got = self.sdk[off:off + len(bytes.fromhex(options[0]))].hex()
             self.assertIn(got, options, f"{name} matches no known variant")

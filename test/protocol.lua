@@ -536,6 +536,9 @@ return function(T,H)
         do
             local ffi=require("ffi")
             local save_commit=require("launcher.save_commit")
+            local registry=require("launcher.offsets")
+            local sdk_off=registry.by_id("balatro-1.0.1o").sdk
+            local FIND,COMMIT=sdk_off.save_find,sdk_off.save_commit
             -- fake SDK region with the two signatures and a mount table
             -- the real RVAs reach ~0xb35870, so the fake image must too
             local base=ffi.new("uint8_t[?]",0xb40000+0x2000)
@@ -547,14 +550,14 @@ return function(T,H)
                     p[i]=tonumber(hex:sub(i*2+1,i*2+2),16)
                 end
             end
-            put(save_commit.FIND_SIG_OFFSET,save_commit.FIND_SIG_HEX)
-            put(save_commit.COMMIT_OFFSET,save_commit.COMMIT_HEX)
+            put(FIND,registry.signature("save_find")[1])
+            put(COMMIT,registry.signature("save_commit")[1])
             local function u64at(a,v)
                 local p=ffi.cast("uint64_t*",ffi.cast("uintptr_t",a))
                 p[0]=ffi.cast("uint64_t",v)
             end
             -- construct: head -> node(sd) -> node(save) -> head
-            local head=sdk+save_commit.HEAD_RVA
+            local head=sdk+sdk_off.save_mount_head
             local n1=sdk+0x800 local n2=sdk+0x900
             local acc1,acc2=n1-8,n2-8
             u64at(head+8,n1)
@@ -567,21 +570,30 @@ return function(T,H)
             local host_ok=function(a)
                 return type(a)=="number" and a>0x10000 and a%8==0
             end
-            local got,why=save_commit.find_save_accessor(ffi,sdk,nil,host_ok)
+            local info={sdk_base=sdk,off=sdk_off}
+            local got,why=save_commit.find_save_accessor(ffi,info,nil,host_ok)
             check("mount-table walk finds the save accessor",
                   got==acc2, "why="..tostring(why).." got="..tostring(got))
             -- a corrupted signature refuses
-            put(save_commit.COMMIT_OFFSET,"00000000000000000000000000000000")
-            local got2,why2=save_commit.find_save_accessor(ffi,sdk,nil,host_ok)
+            put(COMMIT,"00000000000000000000000000000000")
+            local got2,why2=save_commit.find_save_accessor(ffi,info,nil,host_ok)
             check("a corrupted commit signature refuses the walk",
                   got2==nil and tostring(why2):find("signature",1,true))
             -- restore the signature, then test a saveless table
-            put(save_commit.COMMIT_OFFSET,save_commit.COMMIT_HEX)
+            put(COMMIT,registry.signature("save_commit")[1])
             ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",acc2+24)),"tmp\0",4)
-            local got3,why3=save_commit.find_save_accessor(ffi,sdk,nil,host_ok)
+            local got3,why3=save_commit.find_save_accessor(ffi,info,nil,host_ok)
             check("a table without a save mount refuses",
                   got3==nil and tostring(why3):find("no save mount") ~= nil,
                   "why3="..tostring(why3))
+            -- An image that never declared the offsets must refuse before it
+            -- reads anything, rather than borrow another image's RVAs.
+            local f_off=registry.by_id("balatro-1.0.1f").sdk
+            local got4,why4=save_commit.find_save_accessor(
+                ffi,{sdk_base=sdk,off=f_off},nil,host_ok)
+            check("an image without save-commit offsets has no committer",
+                  got4==nil and tostring(why4):find("declares no",1,true)~=nil,
+                  "why4="..tostring(why4))
         end
 
         -- rpc on_stage fires for large requests only

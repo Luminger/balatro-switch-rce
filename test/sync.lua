@@ -64,11 +64,17 @@ return function(T, H)
         local big = ffi.new("uint8_t[?]", 0x170000)
         local bigbase = tonumber(ffi.cast("uintptr_t", big))
         put_hex(big, 0x132664, "bf3b03d5c0035fd6")
-        put_hex(big, sync.STUBS.wait.offset, sync.STUBS.wait.bytes)
-        put_hex(big, sync.STUBS.signal.offset, sync.STUBS.signal.bytes)
+        -- Addresses come from the image profile, accepted bytes from the
+        -- signature library, so the test plants exactly what a real 1.0.1o
+        -- image would carry.
+        local registry = require("launcher.offsets")
+        local sdk_off = registry.by_id("balatro-1.0.1o").sdk
+        local WAIT, SIGNAL = sdk_off.svc_wait, sdk_off.svc_signal
+        put_hex(big, WAIT, registry.signature("svc_wait")[1])
+        put_hex(big, SIGNAL, registry.signature("svc_signal")[1])
 
         local record = {}
-        local s, why = sync.bind(ffi, fake_call(record), {sdk_base = bigbase})
+        local s, why = sync.bind(ffi, fake_call(record), {sdk_base = bigbase, off = sdk_off})
         T.check("bind succeeds on a matching image", s ~= nil, why)
         T.check("the barrier offset is reported for reuse by other threads",
                 s.barrier_offset == 0x132664)
@@ -78,12 +84,12 @@ return function(T, H)
         for _, d in ipairs(record) do by_addr[d.address - bigbase] = d end
         T.check("the barrier is declared as a void thunk",
                 by_addr[0x132664].ret == "void" and #by_addr[0x132664].args == 0)
-        local w = by_addr[sync.STUBS.wait.offset]
+        local w = by_addr[WAIT]
         T.check("svcWaitForAddress takes (address, type, value, timeout)",
                 w.ret == "uint32_t" and #w.args == 4
                 and w.args[1] == "void *" and w.args[2] == "uint32_t"
                 and w.args[3] == "int64_t" and w.args[4] == "int64_t")
-        local g = by_addr[sync.STUBS.signal.offset]
+        local g = by_addr[SIGNAL]
         T.check("svcSignalToAddress takes (address, type, value, count)",
                 g.ret == "uint32_t" and #g.args == 4
                 and g.args[1] == "void *" and g.args[2] == "uint32_t"
@@ -107,7 +113,7 @@ return function(T, H)
         -- Reusing a known offset skips the scan, so each worker does not
         -- walk the whole image again.
         local record2 = {}
-        local s2 = sync.bind(ffi, fake_call(record2), {sdk_base = bigbase},
+        local s2 = sync.bind(ffi, fake_call(record2), {sdk_base = bigbase, off = sdk_off},
                              {barrier_offset = 0x132664})
         T.check("a known barrier offset is reused", s2 and s2.barrier_offset == 0x132664)
     end
@@ -117,17 +123,19 @@ return function(T, H)
         local big = ffi.new("uint8_t[?]", 0x170000)
         local bigbase = tonumber(ffi.cast("uintptr_t", big))
         put_hex(big, 0x132664, "bf3b03d5c0035fd6")
-        put_hex(big, sync.STUBS.wait.offset, sync.STUBS.wait.bytes)
-        put_hex(big, sync.STUBS.signal.offset, "0000000000000000")
+        local registry = require("launcher.offsets")
+        local sdk_off = registry.by_id("balatro-1.0.1o").sdk
+        put_hex(big, sdk_off.svc_wait, registry.signature("svc_wait")[1])
+        put_hex(big, sdk_off.svc_signal, "0000000000000000")
         local record = {}
-        local s, why = sync.bind(ffi, fake_call(record), {sdk_base = bigbase},
+        local s, why = sync.bind(ffi, fake_call(record), {sdk_base = bigbase, off = sdk_off},
                                  {barrier_offset = 0x132664})
         T.check("a mismatched SVC stub refuses the bind", s == nil)
         T.check("the refusal names the failing stub",
                 tostring(why):find("signal", 1, true) ~= nil)
         T.check("nothing was declared before the gate failed", #record == 0)
 
-        local s2, why2 = sync.bind(ffi, fake_call({}), {sdk_base = bigbase},
+        local s2, why2 = sync.bind(ffi, fake_call({}), {sdk_base = bigbase, off = sdk_off},
                                    {barrier_offset = 0x1000})
         T.check("a wrong barrier offset refuses the bind", s2 == nil
                 and tostring(why2):find("barrier", 1, true) ~= nil)
@@ -153,4 +161,30 @@ return function(T, H)
             sync.normal_wait_result(sync.RESULT_INVALID_STATE))
     T.check("an unexpected Result is not normal",
             not sync.normal_wait_result(0x1234))
+
+
+    -- An image whose profile names no SVC stubs has no cross-thread
+    -- primitives; bind must say so rather than reach for another image's
+    -- addresses. 1.0.1f is exactly this case.
+    do
+        local registry = require("launcher.offsets")
+        local f_off = registry.by_id("balatro-1.0.1f").sdk
+        T.check("1.0.1f declares no SVC stubs",
+                f_off.svc_wait == nil and f_off.svc_signal == nil)
+        -- An unbounded scan is how the removed MOD0 page walk used to crash;
+        -- the limit must come from the image's own profile.
+        T.check("a scan without an explicit limit is refused",
+                select(1, pcall(sync.find_barrier, ffi, 0x1000)) == false)
+        T.check("1.0.1o declares its scan limit",
+                registry.by_id("balatro-1.0.1o").sdk.sdk_scan_limit ~= nil)
+        local stubs, why = sync.stubs_for({sdk_base = 0x1000, off = f_off})
+        T.check("an image without stubs resolves none", stubs == nil
+                and tostring(why):find("declares no", 1, true) ~= nil)
+        local record = {}
+        local s, bind_why = sync.bind(ffi, fake_call(record), {sdk_base = 0x1000, off = f_off},
+                                     {barrier_offset = 0x1000})
+        T.check("and the bind is refused without any declaration",
+                s == nil and tostring(bind_why):find("declares no", 1, true) ~= nil
+                and #record == 0)
+    end
 end

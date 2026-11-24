@@ -356,13 +356,21 @@ return function(T, H)
           fc.snapshot == nil and fc.snapshot_ok == nil)
     check("preflight is self-contained: it checks the whole chain",
           (function()
+              local registry = require("launcher.offsets")
               local need = { "ctx_restore", "ctx_save", "fp_capture",
-                             "fiber_switch", "fiber_pop_gp", "thunk_ptr" }
+                             "fiber_switch", "fiber_pop_gp", "thunk_ptr",
+                             "fiber_capture", "launder" }
+              local declared = {}
+              for _, k in ipairs(fc.CHAIN) do declared[k] = true end
               for _, k in ipairs(need) do
-                  if not fc.SIGNATURE[k] then return false end
+                  if not declared[k] then return false end
+                  -- every gadget the chain consumes must have accepted bytes
+                  local options = registry.signature(k)
+                  if not (options and #options >= 1) then return false end
               end
-              return fc.VARIANTS.fiber_capture and #fc.VARIANTS.fiber_capture == 2
-                     and fc.VARIANTS.launder and #fc.VARIANTS.launder == 2
+              return #fc.CHAIN == #need
+                     and #registry.signature("fiber_capture") == 2
+                     and #registry.signature("launder") == 2
           end)())
     -- a missing offset for any inherited chain piece must fail closed too
     for _, k in ipairs({ "fiber_switch", "fiber_pop_gp", "thunk_ptr", "launder" }) do

@@ -15,6 +15,65 @@
 
 local M = {}
 
+-- ===================== shared signature library =====================
+--
+-- Expected code bytes, keyed by the gadget or stub a module asks for. These
+-- are properties of the compiled code, not of an address, so images that
+-- ship the same gadget share one entry and nothing is duplicated per image.
+--
+-- Every entry is a LIST of accepted encodings. A gadget that was recompiled
+-- between builds therefore widens by one string instead of by a looser
+-- check, and each profile still has to name the address where its own
+-- encoding lives. The modules declare WHICH keys they need (see
+-- native_call.lua's CHAIN); this table declares WHAT each one must contain.
+
+M.signatures = {
+    -- ldp x2..x15, x18..x29, x30 from ctx+0x100, d0..d31 from ctx+0x110,
+    -- x16=ctx+0xf8, x0/x1=ctx+0, mov sp,x16, ret
+    ctx_restore = { "020c41a9041442a9061c43a9082444a90a2c45a90c3446a90e3c47a9124c49a914544aa9165c4ba918644ca91a6c4da91c744ea91e8040f90004516d020c526d0414536d061c546d0824556d0a2c566d0c34576d0e3c586d1044596d124c5a6d14545b6d165c5c6d18645d6d1a6c5e6d1c745f6d1e0041fd1f0441fd107c40f9000440a91f020091c0035fd6" },
+    -- the save counterpart: stp x0..x29 pairs, str x30 at +0xf0,
+    -- mov x1,sp; str x1,[x0,#0xf8]; str x30,[x0,#0x100]; stp d0,d1,[x0,#0x110]
+    ctx_save = { "000400a9020c01a9041402a9061c03a9082404a90a2c05a90c3406a90e3c07a9104408a9124c09a914540aa9165c0ba918640ca91a6c0da91c740ea91e7800f9e1030091017c00f91e8000f90004116d" },
+    -- ldr x8,[x8,#0x30]; blr x8; mov w0,wzr; str d0,[x19]; epilogue
+    fp_capture = { "081940f900013fd6e0031f2a600200fdf44f42a9f50b40f9fd7bc3a8c0035fd6" },
+    -- complete consumed range, not a prefix: the final SP restore
+    -- and RET must match, or a positive preflight would still enter a chain
+    -- that cannot return
+    fiber_switch = { "ffc303d1020080d2e24f00a9f45701a9f65f02a9f86703a9fa6f04a9fc7705a9fe0b06a9e8a703adeaaf04adecb705adeebf06ade2030091020000f9220040f95f000091e04f40a9f45741a9f65f42a9f86743a9fa6f44a9fc7745a9fe3340f9e8a743adeaaf44adecb745adeebf46adffc30391c0035fd6" },
+    -- x0..x7 pop window and its RET
+    fiber_pop_gp = { "e00740a9e20f41a9e41742a9e61f43a9fd7b44a9ff4301911f2003d5c0035fd6" },
+    -- BC_FUNCC tail thunk. The movz constants differ between SDK
+    -- builds, so ports add their encodings here rather than loosening a gate
+    thunk_ptr = { "000c40f90207805203018052080040f9040d40f980001fd6" },
+    -- integer-return capture, recompiled between builds:
+    -- blr x22 (1.0.1f) or blr x21 (1.0.1o)
+    fiber_capture = {
+        "c0023fd6600a00f9f44f42a9f65741a9fd7bc3a8c0035fd6",
+        "a0023fd6600a00f9f44f42a9f65741a9fd7bc3a8c0035fd6",
+    },
+    -- the zero-result launderer: two compilations, identical contract
+    -- (x1 from ctrl+0x38, callee from ctrl+0x48, x0 from ctrl+0x50)
+    launder = {
+        "fd7bbea9f30b00f9fd030091a00100b4011c40f9f30300aa410100b4682640f9080100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd6",
+        "fd7bbea9f30b00f9fd030091011c40f9f30300aa810100b4682640f9480100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd620008012",
+    },
+    -- `dmb ish; ret`, located by scan because an ordinary
+    -- compiler-emitted sequence carries no meaning in its position
+    barrier = { "bf3b03d5c0035fd6" },
+    -- `svc #0x34; ret` - svcWaitForAddress
+    svc_wait = { "810600d4c0035fd6" },
+    -- `svc #0x35; ret` - svcSignalToAddress
+    svc_signal = { "a10600d4c0035fd6" },
+    -- the Find prologue that proves the SDK build
+    save_find = { "e20301aae10300aa405400f000c0219134f41414" },
+    -- the Commit prologue that proves the function
+    save_commit = { "fd7bbda9f65701a9f44f02a9fd030091" },
+    -- GetSelfController head
+    auto_sleep_getter = { "f0290090115a45f9" },
+}
+
+-- ===================== per-image profiles =====================
+
 M.profiles = {
     {
         id = "balatro-1.0.1o",
@@ -63,6 +122,25 @@ M.profiles = {
             ctx_restore = 0x5e17a4,
             ctx_save = 0x5e1830,
             fp_capture = 0x5ddd08,
+
+            -- Cross-thread primitives: `svc #n; ret` stubs. Only this image
+            -- has them recovered, so worker threads are unavailable on
+            -- 1.0.1f and the host falls back to serving on the main thread.
+            svc_wait = 0x168d1c,
+            svc_signal = 0x168d24,
+            -- How far the `dmb ish; ret` scan may read. Sized to this
+            -- image's text; a limit from a larger image would read off the
+            -- end of a smaller mapping.
+            sdk_scan_limit = 0x601a40,
+
+            -- Durable stage records: the Find signature proves the build (the
+            -- same gate fs-race's mount census uses) and Commit is the call.
+            save_find = 0xaaf10,
+            save_commit = 0xa3e30,
+            save_mount_head = 0xb35870,
+
+            -- nn::oe GetSelfController, for the applet auto-sleep section.
+            auto_sleep_getter = 0x5eefb0,
         },
         expect = {
             present_head = "fd7bbea9f44f01a9fd03009128110090",
@@ -138,6 +216,19 @@ M.profiles = {
     
     },
 }
+
+-- The accepted encodings for a key, or nil if nothing declares it.
+function M.signature(key)
+    return M.signatures[key]
+end
+
+-- True if `hex` is one of the accepted encodings for `key`.
+function M.accepts(key, hex)
+    for _, candidate in ipairs(M.signatures[key] or {}) do
+        if candidate == hex then return true end
+    end
+    return false
+end
 
 function M.by_id(id)
     for _, profile in ipairs(M.profiles) do

@@ -24,16 +24,33 @@
 -- instruction bytes before it is ever called.
 local M = {}
 
+local offsets = require("launcher.offsets")
+
 -- AArch64 encodings, matched as whole instruction words.
 local DMB_ISH, RET = 0xd5033bbf, 0xd65f03c0
 
--- svcWaitForAddress / svcSignalToAddress stubs: `svc #n; ret`.
--- Offsets are from the recovered 1.0.1o SDK image; the bytes are checked
--- against the live image before use, so a wrong offset cannot execute.
+-- svcWaitForAddress / svcSignalToAddress stubs: `svc #n; ret`. The addresses
+-- come from the running image's profile and the accepted bytes from the
+-- signature library, both in offsets.lua; the svc numbers below are ABI, not
+-- image data. An image whose profile does not name these stubs has no
+-- cross-thread primitives, and bind() says so instead of guessing.
 M.STUBS = {
-    wait = {offset = 0x168d1c, bytes = "810600d4c0035fd6", svc = 0x34},
-    signal = {offset = 0x168d24, bytes = "a10600d4c0035fd6", svc = 0x35},
+    wait = {key = "svc_wait", svc = 0x34},
+    signal = {key = "svc_signal", svc = 0x35},
 }
+
+-- Resolve the stub addresses for one image, or nil + why.
+function M.stubs_for(info)
+    local out = {}
+    for name, stub in pairs(M.STUBS) do
+        local rva = info and info.off and info.off[stub.key]
+        if not rva then
+            return nil, ("this image declares no %s stub"):format(stub.key)
+        end
+        out[name] = {offset = rva, key = stub.key, svc = stub.svc}
+    end
+    return out
+end
 
 -- Arbitration types for svcWaitForAddress.
 M.WAIT_IF_LESS_THAN = 0
@@ -49,9 +66,14 @@ M.SIGNAL_AND_MODIFY_BY_WAITING_COUNT_IF_EQUAL = 2
 -- because this is an ordinary compiler-emitted sequence whose position
 -- carries no meaning; what matters is that the two words are exactly
 -- these, which is verified here and again at bind time.
+-- `limit` is how far into the image the scan may read, and it is required:
+-- a default sized for one SDK walks off the end of a smaller one, which is
+-- the same unsoundness the MOD0 page scan was removed for. Profiles declare
+-- it as sdk_scan_limit.
 function M.find_barrier(ffi, sdk_base, limit)
     assert(ffi and sdk_base, "find_barrier needs ffi and the sdk base")
-    limit = limit or 0x601a40
+    assert(type(limit) == "number" and limit > 0,
+           "find_barrier needs an explicit scan limit for this image")
     local words = ffi.cast("const uint32_t *", ffi.cast("uintptr_t", sdk_base))
     for i = 0, (limit / 4) - 2 do
         if words[i] == DMB_ISH and words[i + 1] == RET then
@@ -86,16 +108,27 @@ function M.bind(ffi, call, info, opts)
     assert(ffi and call and info and info.sdk_base, "sync.bind needs ffi, call and info")
     local base = info.sdk_base
 
+    -- Resolve declarations BEFORE touching the image: an image that does not
+    -- name these stubs has no primitives to bind, and scanning or gating it
+    -- first would read addresses derived from another image's offsets.
+    local stubs, stub_why = M.stubs_for(info)
+    if not stubs then return nil, stub_why end
+
     local offset = opts.barrier_offset
     if not offset then
-        local found, why = M.find_barrier(ffi, base)
+        local limit = info.off.sdk_scan_limit
+        if not limit then
+            return nil, "this image declares no sdk_scan_limit offset"
+        end
+        local found, why = M.find_barrier(ffi, base, limit)
         if not found then return nil, why end
         offset = found
     end
-    local ok, why = gate(ffi, base + offset, "bf3b03d5c0035fd6")
+    local ok, why = gate(ffi, base + offset, offsets.signature("barrier")[1])
     if not ok then return nil, "barrier gadget: " .. tostring(why) end
-    for name, stub in pairs(M.STUBS) do
-        ok, why = gate(ffi, base + stub.offset, stub.bytes)
+
+    for name, stub in pairs(stubs) do
+        ok, why = gate(ffi, base + stub.offset, offsets.signature(stub.key)[1])
         if not ok then return nil, name .. " stub: " .. tostring(why) end
     end
 
@@ -103,11 +136,11 @@ function M.bind(ffi, call, info, opts)
     -- Result svcWaitForAddress(void *address, u32 type, s64 value, s64 ns)
     local wait_fn = call.declare("uint32_t",
         {"void *", "uint32_t", "int64_t", "int64_t"},
-        base + M.STUBS.wait.offset)
+        base + stubs.wait.offset)
     -- Result svcSignalToAddress(void *address, u32 type, s32 value, s32 count)
     local signal_fn = call.declare("uint32_t",
         {"void *", "uint32_t", "int32_t", "int32_t"},
-        base + M.STUBS.signal.offset)
+        base + stubs.signal.offset)
 
     local function as_ptr(address)
         return ffi.cast("void *", ffi.cast("uintptr_t", address))

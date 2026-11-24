@@ -466,14 +466,14 @@ local function bring_up()
             log.set_committer(function()
                 if state == "unresolved" then
                     local accessor
-                    accessor, why = save_commit.find_save_accessor(ffi, info.sdk_base)
+                    accessor, why = save_commit.find_save_accessor(ffi, info)
                     if not accessor then
                         state = "unavailable"
                         log.log("[SYS] durable stage committer unavailable: "
                             .. tostring(why))
                     else
                         commit = M.call.declare("uint32_t", {"void *"},
-                            info.sdk_base + save_commit.COMMIT_OFFSET)
+                            info.sdk_base + info.off.save_commit)
                         accessor_box[1] = accessor
                         state = "armed"
                         log.log("[SYS] durable stage committer armed "

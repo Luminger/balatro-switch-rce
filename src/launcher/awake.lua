@@ -1,4 +1,5 @@
--- Nintendo applet auto-sleep control for the exact Balatro 1.0.1o SDK image.
+-- Nintendo applet auto-sleep control, for images whose profile declares the
+-- GetSelfController entry point (today: Balatro 1.0.1o).
 -- The LÖVE display-sleep setting only controls the window/SDL screensaver;
 -- Horizon's inactivity dimmer and auto-sleep belong to the applet service.
 --
@@ -8,10 +9,9 @@
 -- IsAutoSleepDisabled uses +0x140; both slots were measured live on Switch 2:
 -- set(1)->Result0/get(1)->Result0/set(0)->Result0/get(0)->Result0.
 local ffi = require('ffi')
+local offsets = require('launcher.offsets')
 local M = {}
 
-local GETTER_RVA = 0x5eefb0
-local GETTER_HEAD = 'f0290090115a45f9'
 local SET_SLOT, GET_SLOT = 0x138/8, 0x140/8
 
 local function code_hex(addr, n)
@@ -23,16 +23,19 @@ end
 
 function M.native_backend(BL)
     local info=BL and BL.info
-    if not (info and info.sdk_base and info.off
-            and info.off.fiber_capture==0x34db0) then
-        return nil,'auto-sleep API is gated to Balatro 1.0.1o'
+    -- The profile naming the entry point IS the capability check; an equality
+    -- test on some unrelated gadget address only looked like one.
+    local getter_rva=info and info.off and info.off.auto_sleep_getter
+    if not (info and info.sdk_base and getter_rva) then
+        return nil,'this image declares no auto_sleep_getter offset'
     end
-    if code_hex(info.sdk_base+GETTER_RVA, 8)~=GETTER_HEAD then
+    if not offsets.accepts('auto_sleep_getter',
+                           code_hex(info.sdk_base+getter_rva, 8)) then
         return nil,'GetSelfController code differs; refusing auto-sleep call'
     end
     local declare=love.ffi and love.ffi.declare
     if type(declare)~='function' then return nil,'native FFI unavailable' end
-    local getter=declare('void *',{},info.sdk_base+GETTER_RVA)
+    local getter=declare('void *',{},info.sdk_base+getter_rva)
     local function controller()
         local p=getter()
         if p==nil or p==ffi.NULL then return nil,'no SelfController' end

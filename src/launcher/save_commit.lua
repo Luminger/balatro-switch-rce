@@ -15,13 +15,14 @@
 -- Both offsets are pinned to the exact 1.0.1o SDK image with byte gates:
 -- the Find signature at sdk+0xaaf10 proves the image build (the same gate
 -- fs-race's mount census uses), the Commit prologue proves the function.
+local offsets = require("launcher.offsets")
+
 local M = {}
 
-M.FIND_SIG_OFFSET = 0xaaf10
-M.FIND_SIG_HEX = "e20301aae10300aa405400f000c0219134f41414"
-M.COMMIT_OFFSET = 0xa3e30
-M.COMMIT_HEX = "fd7bbda9f65701a9f44f02a9fd030091"
-M.HEAD_RVA = 0xb35870
+-- Addresses come from the running image's profile (save_find, save_commit,
+-- save_mount_head) and the accepted bytes from the signature library, both
+-- in offsets.lua. An image that declares none has no committer.
+M.OFFSET_KEYS = { "save_find", "save_commit", "save_mount_head" }
 M.TABLE_LIMIT = 32
 
 local function hex_of(ffi, address, n)
@@ -35,9 +36,16 @@ end
 -- nil+why; never raises (callers treat an unavailable committer as
 -- non-fatal). byte_gate(offset, hex) is injectable for tests; the default
 -- reads live image bytes.
-function M.find_save_accessor(ffi, sdk, byte_gate, is_valid)
+function M.find_save_accessor(ffi, info, byte_gate, is_valid)
+    local sdk = type(info) == "table" and info.sdk_base or nil
+    local off = type(info) == "table" and info.off or nil
     if type(ffi) ~= "table" or type(sdk) ~= "number" or sdk <= 0 then
         return nil, "no sdk image"
+    end
+    for _, key in ipairs(M.OFFSET_KEYS) do
+        if not (off and off[key]) then
+            return nil, ("this image declares no %s offset"):format(key)
+        end
     end
     -- The Switch's user space is 39 bits wide; host-side tests allocate
     -- their fake images at ordinary heap addresses, so the bound check
@@ -52,15 +60,15 @@ function M.find_save_accessor(ffi, sdk, byte_gate, is_valid)
         if got ~= want then return nil, ("image signature mismatch at +%x"):format(offset) end
         return true
     end
-    local ok, why = byte_gate(M.FIND_SIG_OFFSET, M.FIND_SIG_HEX)
+    local ok, why = byte_gate(off.save_find, offsets.signature("save_find")[1])
     if not ok then return nil, why end
-    ok, why = byte_gate(M.COMMIT_OFFSET, M.COMMIT_HEX)
+    ok, why = byte_gate(off.save_commit, offsets.signature("save_commit")[1])
     if not ok then return nil, why end
 
     local function u64(a)
         return tonumber(ffi.cast("uint64_t*", ffi.cast("uintptr_t", a))[0])
     end
-    local head = sdk + M.HEAD_RVA
+    local head = sdk + off.save_mount_head
     if not is_valid(head) then return nil, "invalid table head" end
     local node, seen = u64(head + 8), {}
     for _ = 1, M.TABLE_LIMIT do

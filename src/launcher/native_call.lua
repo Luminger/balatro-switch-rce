@@ -90,6 +90,7 @@
 -- requires it.
 
 local jank_ffi = require("launcher.jank_ffi")
+local offsets = require("launcher.offsets")
 
 local M = {}
 
@@ -170,44 +171,12 @@ end
 M.sentinel = sentinel
 
 -- Complete consumed instruction ranges. Byte-identical in 1.0.1f and 1.0.1o.
-M.SIGNATURE = {
-    -- +0x56ee64 (1.0.1f) / +0x5e17a4 (1.0.1o): ldp x2..x15, x18..x29, x30 from
-    -- ctx+0x100, d0..d31 from ctx+0x110, x16=ctx+0xf8, x0/x1=ctx+0, mov sp,x16, ret
-    ctx_restore = "020c41a9041442a9061c43a9082444a90a2c45a90c3446a90e3c47a9124c49a914544aa9165c4ba918644ca91a6c4da91c744ea91e8040f90004516d020c526d0414536d061c546d0824556d0a2c566d0c34576d0e3c586d1044596d124c5a6d14545b6d165c5c6d18645d6d1a6c5e6d1c745f6d1e0041fd1f0441fd107c40f9000440a91f020091c0035fd6",
-    -- +0x56eef0 (1.0.1f) / +0x5e1830 (1.0.1o): the save counterpart. First 0x50
-    -- bytes: stp x0..x29 pairs, str x30 at +0xf0, mov x1,sp; str x1,[x0,#0xf8];
-    -- str x30,[x0,#0x100]; stp d0,d1,[x0,#0x110].
-    ctx_save = "000400a9020c01a9041402a9061c03a9082404a90a2c05a90c3406a90e3c07a9104408a9124c09a914540aa9165c0ba918640ca91a6c0da91c740ea91e7800f9e1030091017c00f91e8000f90004116d",
-    -- +0x56aed8 (1.0.1f) / +0x5ddd08 (1.0.1o): ldr x8,[x8,#0x30]; blr x8;
-    -- mov w0,wzr; str d0,[x19]; ldp x20,x19,[sp,#0x20]; ldr x21,[sp,#0x10];
-    -- ldp x29,x30,[sp],#0x30; ret
-    fp_capture = "081940f900013fd6e0031f2a600200fdf44f42a9f50b40f9fd7bc3a8c0035fd6",
-
-    -- The rest of the chain. Complete
-    -- consumed instruction ranges, not first-instruction prefixes: in
-    -- particular the final SP restore and RET of the switch and of pop_gp
-    -- must match, or a positive preflight would still enter a chain that
-    -- cannot return.
-    fiber_switch  = "ffc303d1020080d2e24f00a9f45701a9f65f02a9f86703a9fa6f04a9fc7705a9fe0b06a9e8a703adeaaf04adecb705adeebf06ade2030091020000f9220040f95f000091e04f40a9f45741a9f65f42a9f86743a9fa6f44a9fc7745a9fe3340f9e8a743adeaaf44adecb745adeebf46adffc30391c0035fd6",
-    fiber_pop_gp  = "e00740a9e20f41a9e41742a9e61f43a9fd7b44a9ff4301911f2003d5c0035fd6",
-    thunk_ptr     = "000c40f90207805203018052080040f9040d40f980001fd6",
-}
-
--- Two gadgets were recompiled between builds, so each has known variants and
--- exactly one must match the image.
-M.VARIANTS = {
-    -- integer-return capture: blr x22 (1.0.1f) or blr x21 (1.0.1o)
-    fiber_capture = {
-        "c0023fd6600a00f9f44f42a9f65741a9fd7bc3a8c0035fd6",
-        "a0023fd6600a00f9f44f42a9f65741a9fd7bc3a8c0035fd6",
-    },
-    -- the zero-result launderer: two compilations, identical contract
-    -- (x1 from ctrl+0x38, callee from ctrl+0x48, x0 from ctrl+0x50)
-    launder = {
-        "fd7bbea9f30b00f9fd030091a00100b4011c40f9f30300aa410100b4682640f9080100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd6",
-        "fd7bbea9f30b00f9fd030091011c40f9f30300aa810100b4682640f9480100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd620008012",
-    },
-}
+-- The gadgets this chain consumes. offsets.lua holds the accepted byte
+-- encodings for each (M.signatures) and every profile holds the address
+-- where its own image keeps them, so a gadget that was recompiled between
+-- builds widens the list there instead of loosening the gate here.
+M.CHAIN = { "ctx_restore", "ctx_save", "fp_capture", "fiber_switch",
+            "fiber_pop_gp", "thunk_ptr", "fiber_capture", "launder" }
 
 -- ---------------------------------------------------------------- type model
 -- Explicit, not inferred: an argument whose class we cannot name is refused
@@ -466,16 +435,13 @@ end
 -- bridge. An unfamiliar image fails closed here rather than mid-chain.
 function M.preflight(ffi, info)
     if not (info and info.sdk_base and info.off) then return nil, "unresolved SDK" end
-    for key, expected in pairs(M.SIGNATURE) do
+    for _, key in ipairs(M.CHAIN) do
         local rva = info.off[key]
         if not rva then return nil, "missing SDK offset " .. key end
-        if not check_bytes(ffi, info.sdk_base, rva, expected) then
-            return nil, "wrong SDK bytes at " .. key
+        local options = offsets.signature(key)
+        if not options or #options == 0 then
+            return nil, "no signature declared for " .. key
         end
-    end
-    for key, options in pairs(M.VARIANTS) do
-        local rva = info.off[key]
-        if not rva then return nil, "missing SDK offset " .. key end
         local matched = false
         for _, expected in ipairs(options) do
             if check_bytes(ffi, info.sdk_base, rva, expected) then matched = true; break end

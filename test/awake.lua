@@ -51,6 +51,24 @@ return function(T,H)
     check('query error releases the section',q==nil and not query_fail.held
           and e:find('0xf07b',1,true))
 
+    -- The capability is the profile declaring the entry point. An image that
+    -- does not name it must be refused before any image byte is read, which
+    -- is what makes this safe to ask on an unknown title.
+    do
+        local registry=require('launcher.offsets')
+        check('1.0.1o declares the auto-sleep getter',
+              registry.by_id('balatro-1.0.1o').sdk.auto_sleep_getter~=nil)
+        check('1.0.1f declares none',
+              registry.by_id('balatro-1.0.1f').sdk.auto_sleep_getter==nil)
+        local b,why=awake.native_backend({info={sdk_base=0x10000000,
+            off=registry.by_id('balatro-1.0.1f').sdk}})
+        check('an image without the getter is refused, unread',
+              b==nil and tostring(why):find('declares no',1,true)~=nil)
+        local b2,why2=awake.native_backend({info={sdk_base=0x10000000,off={}}})
+        check('and so is an image with no offsets at all',
+              b2==nil and tostring(why2):find('declares no',1,true)~=nil)
+    end
+
     -- Wire the app lifecycle through the hooks without invoking any native
     -- code or asking LÖVE to restart the Lua state.
     H.install();H.reset_modules()
