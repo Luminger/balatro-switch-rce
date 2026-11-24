@@ -102,7 +102,7 @@ return function(T, H)
     -- extra memcpy step writing into the consuming step's register frame.
     local dynamic = frames.build{base = BASE, gadgets = G, calls = {
         {fn = 0xa000, args = {1, 2, 3, 4}},
-        {fn = 0xb000, args = {0x10, {load = 0x7000}, 0, 0}},
+        {fn = 0xb000, args = {0x10, {load = 0x7000, width = 8}, 0, 0}},
     }}
     check("a dynamic argument adds a step but not a call",
           dynamic.steps == 3 and dynamic.calls == 2
@@ -123,7 +123,7 @@ return function(T, H)
     -- comes from a step's frame rather than from the jump buffer - and the
     -- jump buffer then feeds the LOAD step instead.
     local first_dynamic = frames.build{base = BASE, gadgets = G, calls = {
-        {fn = 0xa000, args = {{load = 0x7000}, 0, 0, 0}},
+        {fn = 0xa000, args = {{load = 0x7000, width = 8}, 0, 0, 0}},
     }}
     -- memcpy(dst, src, 8): src and the count sit in the load step's own
     -- frame, and dst is its x25 - which, for the first step, the jump
@@ -179,7 +179,7 @@ return function(T, H)
     no_memcpy.memcpy = nil
     check("a dynamic argument without memcpy is refused",
           refuses{base = BASE, gadgets = no_memcpy,
-                  calls = {{fn = 1, args = {{load = 0x7000}, 0, 0, 0}}}})
+                  calls = {{fn = 1, args = {{load = 0x7000, width = 8}, 0, 0, 0}}}})
     check("a frame larger than its reserved space is refused",
           refuses{base = BASE, gadgets = G, limit = 0x1000,
                   calls = {{fn = 1, args = {0,0,0,0}}}})
@@ -196,4 +196,29 @@ return function(T, H)
     local unresolved, unresolved_why = frames.gadgets(ffi, {})
     check("an unresolved image is refused",
           unresolved == nil and tostring(unresolved_why):find("unresolved", 1, true))
+    -- A dynamic argument states its width. A load wider than the field reads
+    -- whatever sits above it, and that value is then used AS an argument: a
+    -- four-byte length loaded as eight, with a neighbouring flag set, is a
+    -- length of 0x100000001 - a four-gigabyte copy at native speed rather
+    -- than a wrong answer. So there is no default width.
+    do
+        local G8 = {}
+        for key, value in pairs(G) do G8[key] = value end
+        check("a dynamic argument without a width is refused",
+              not pcall(frames.build, {base = BASE, gadgets = G8,
+                  calls = {{fn = 0xd000, args = {{load = 0x7000}, 0, 0, 0}}}}))
+        check("a width that is neither four nor eight is refused",
+              not pcall(frames.build, {base = BASE, gadgets = G8,
+                  calls = {{fn = 0xd000, args = {{load = 0x7000, width = 2}}}}}))
+        local narrow = frames.build{base = BASE, gadgets = G8,
+            calls = {{fn = 0xd000, args = {{load = 0x7000, width = 4}, 0, 0, 0}}}}
+        -- The load is its own step, ahead of the step that consumes it, so
+        -- the length sits in the LOAD step's frame. arg2 is the length, as
+        -- the eight-byte case above reads it.
+        local load_sp = narrow.stack_offset
+        check("a four-byte field is copied as four bytes, not eight",
+              word(narrow, load_sp + frames.SP.arg1) == 0x7000
+              and word(narrow, load_sp + frames.SP.arg2) == 4)
+    end
+
 end

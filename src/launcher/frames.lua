@@ -79,7 +79,7 @@ M.JB = {
 
 ---@class launcher.frames.call
 ---@field fn integer absolute address to call
----@field args table four arguments; an entry may be {load = address}
+---@field args table four arguments; an entry may be {load = address, width = 4|8}
 ---@field name string? for the step listing
 
 ---@class launcher.frames.built
@@ -153,10 +153,20 @@ local function expand(calls, memcpy)
                 assert(type(argument.load) == "number" and argument.load > 0
                        and argument.load % 4 == 0,
                        "a dynamic argument needs an aligned address")
+                -- The width is STATED, never assumed, and there is no
+                -- default. A load wider than the field reads whatever sits
+                -- above it, and the value it produces is then used as an
+                -- argument: a four-byte length field loaded as eight bytes,
+                -- with a neighbouring flag set to 1, becomes a length of
+                -- 0x100000001. At native speed that is a four-gigabyte copy
+                -- rather than a wrong answer, so the caller says how wide
+                -- its field is.
+                assert(argument.width == 4 or argument.width == 8,
+                       "a dynamic argument needs width = 4 or width = 8")
                 assert(memcpy, "dynamic arguments need the memcpy gadget")
                 loads[#loads + 1] = {step = #steps + 1, slot = slot}
                 steps[#steps + 1] = {fn = memcpy, name = "load",
-                                     args = {0, argument.load, 8, 0}}
+                                     args = {0, argument.load, argument.width, 0}}
             end
         end
         local target = #steps + 1

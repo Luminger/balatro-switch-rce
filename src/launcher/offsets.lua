@@ -81,6 +81,17 @@ M.signatures = {
     -- `svc #0x16; ret` - svcCloseHandle
     svc_close_handle = { "c10200d4c0035fd6" },
     -- nn::account::GetUserCount
+    -- nn::os LightEvent: the blocking wait a role parks on, and the
+    -- signal that releases every parked role at once. A frame is a
+    -- linear chain and cannot poll, so this is the only way a role's
+    -- schedule can start from a shared moment rather than from
+    -- whenever its own thread happened to begin.
+    light_event_init = { "280080525f04007108040039e8179f1a3f000072080000394800805208119f1a080400b9c0035fd6" },
+    light_event_wait = { "ff0301d1fd7b01a9f65702a9f44f03a9fd430091f30300aa6846403848050034350080521400809236409f5268fedf88c80100351b0000141f2003d51f2003d5e00313aa4100805222008052e30314aa93d90094085400121f01166be106005468fedf88e80100341f050071a0feff541f090071610400541f2003d51f2003d568fe5f881f090071610100547ffe088888ffff352b0000141f2003d51f2003d568fe5f888800003575fe0888a8ffff35e4ffff175f3f03d568fedf8868fdff35f8ffff172800805269fedf882901003569fe5f888900003568fe0988a9ffff35090000145f3f03d569fedf8829ffff343f050071800000543f0900712002005498c8129403008092e00313aa410080522200805262d900940854001229409f521f01096be0000054a0c31fb8a0000034a01300d187cf1294e00b00b9e0000035bf3b03d5f44f43a9f65742a9fd7b41a9ff030191c0035fd6e02300917dcf1294" },
+    light_event_signal = { "ff0301d1fd7b01a9f65702a9f44f03a9fd430091f30300aa68464038e80200345400805235409f52bf3b03d5680240b9c80100341f05007101050054e00313aa410080522200805223008052eed90094085400121f01156b80feff542200001474fe0888c804003468fe5f88a8ffff345f3f03d5edffff17550080521400801236409f52bf3b03d5680240b9e80100341f05007121020054e00313aa2100805222008052e303142ad7d90094085400121f01166b80feff540f0000141f2003d575fe0888c801003468fe5f88a8ffff345f3f03d5ecffff171f09007100010054f8c81294e00b00b9a0000034e0230091f0cf1294a0c31fb8c0000035f44f43a9f65742a9fd7b41a9ff030191c0035fd6a01300d1e7cf1294" },
+    light_event_clear = { "08100091bf3b03d51f2003d51f2003d509fd5f883f090071a10000541ffd098889ffff35bf3b03d5c0035fd65f3f03d5bf3b03d5c0035fd6" },
+    light_event_finalize = { "1f040039c0035fd6" },
+
     account_user_count = { "fd7bbea9f30b00f9fd030091f30300aa7c2c1194080040f9a1730091081140f900013fd680000034f30b40f9fd7bc2a8c0035fd6a81f40b9680200b9f30b40f9fd7bc2a8c0035fd6" },
     -- nn::account::ListAllUsers. The SDK builds the output C descriptor
     -- itself, which is why listing goes through this wrapper rather than
@@ -309,6 +320,13 @@ M.profiles = {
             svc_close_handle = 0x168be4,
 
             -- nn::account, for the per-user save survey.
+            -- nn::os LightEvent, for a role barrier.
+            light_event_init = 0x1324e0,
+            light_event_wait = 0x132680,
+            light_event_signal = 0x132520,
+            light_event_clear = 0x132640,
+            light_event_finalize = 0x132510,
+
             account_user_count = 0x1a3330,
             account_list_users = 0x1a33c0,
 
