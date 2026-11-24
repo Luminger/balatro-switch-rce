@@ -355,6 +355,9 @@ function M.open(ffi, call, info, recv_capacity)
         pages = {msg = base, send = base + PAGE, recv = base + 2 * PAGE},
         recv_capacity = recv_capacity,
         handles = {},
+        -- Handles owned elsewhere that this session may send on but must
+        -- never close; see borrow().
+        borrowed = {},
         get_service = call.declare("uint32_t", {"void *", "void *", "uint64_t"},
                                    info.sdk_base + info.off.svc_get_service),
         send_sync = call.declare("uint32_t", {"uint32_t", "void *", "uint64_t"},
@@ -376,6 +379,39 @@ function M.open(ffi, call, info, recv_capacity)
     ---@return boolean
     function self.owns(handle) return self.handles[handle] == true end
 
+    -- Sending is allowed on a handle this session owns OR borrows; closing
+    -- is only ever allowed on one it owns.
+    ---@param handle integer
+    ---@return boolean
+    function self.may_send(handle)
+        return self.handles[handle] == true or self.borrowed[handle] == true
+    end
+
+    -- Use a handle this session must never close.
+    --
+    -- The SDK's own sessions are the case: the title's save filesystem is
+    -- reachable through one, and sending on it is how a client of that
+    -- exact filesystem is obtained. Closing it would take the save out
+    -- from under the running title, so a borrowed handle is usable but is
+    -- not in the ledger that close_all drains, and adopting it afterwards
+    -- is refused.
+    ---@param handle integer a handle owned by something else
+    ---@return boolean? ok
+    ---@return string? reason
+    function self.borrow(handle)
+        if type(handle) ~= "number" or handle % 1 ~= 0 or handle <= 0
+           or handle >= 0xffff8000 then
+            return nil, "not a plausible handle"
+        end
+        if self.handles[handle] then return nil, "already owned" end
+        self.borrowed[handle] = true
+        return true
+    end
+
+    ---@param handle integer
+    ---@return boolean borrowed
+    function self.borrows(handle) return self.borrowed[handle] == true end
+
     -- Take ownership of a handle this session did not itself receive.
     --
     -- A request executed outside the interpreter - a native frame, say -
@@ -393,6 +429,9 @@ function M.open(ffi, call, info, recv_capacity)
             return nil, "not a plausible handle"
         end
         if self.handles[handle] then return nil, "already owned" end
+        if self.borrowed[handle] then
+            return nil, "borrowed from another owner; adopting it would close it"
+        end
         self.handles[handle] = true
         return true
     end
@@ -483,7 +522,7 @@ function M.open(ffi, call, info, recv_capacity)
     ---@return table? reply
     ---@return string? reason
     function self.raw(handle, packet)
-        assert(self.owns(handle), "handle not owned")
+        assert(self.may_send(handle), "handle neither owned nor borrowed")
         assert(type(packet) == "string" and #packet > 0 and #packet <= PAGE,
                "bad packet")
         local reply, why = deliver(handle, packet)
@@ -502,7 +541,7 @@ function M.open(ffi, call, info, recv_capacity)
     ---@return table? reply
     ---@return string? reason
     function self.call(handle, command, input, opts)
-        assert(self.owns(handle), "handle not owned")
+        assert(self.may_send(handle), "handle neither owned nor borrowed")
         assert(type(command) == "number" and command >= 0 and command % 1 == 0,
                "bad command")
         input = input or ""
@@ -585,7 +624,7 @@ function M.open(ffi, call, info, recv_capacity)
     ---@return table? reply
     ---@return string? reason
     function self.control(handle, command, input, expect_size)
-        assert(self.owns(handle), "handle not owned")
+        assert(self.may_send(handle), "handle neither owned nor borrowed")
         local reply, why = deliver(handle,
             encode(command, input or "", {message_type = M.TYPE_CONTROL}),
             false, expect_size)
@@ -603,7 +642,7 @@ function M.open(ffi, call, info, recv_capacity)
     ---@return table? reply
     ---@return string? reason
     function self.call_object(handle, object, command, input, opts)
-        assert(self.owns(handle), "handle not owned")
+        assert(self.may_send(handle), "handle neither owned nor borrowed")
         opts = opts or {}
         -- Filesystem commands take their path as a pointer buffer, so a
         -- domain request has to be able to carry one too.
@@ -631,7 +670,7 @@ function M.open(ffi, call, info, recv_capacity)
     ---@return boolean? ok
     ---@return string? reason
     function self.close_object(handle, object)
-        assert(self.owns(handle), "handle not owned")
+        assert(self.may_send(handle), "handle neither owned nor borrowed")
         local reply, why = deliver(handle, encode_close_object(object),
                                    false, nil, true)
         if not reply then return nil, why end

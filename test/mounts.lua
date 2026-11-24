@@ -129,4 +129,54 @@ return function(T, H)
     local save = assert(mounts.find(ffi, info, "save", host_ok))
     check("the save mount is reachable for the committer",
           save.name == "save" and save.implementation ~= 0)
+    -- The session behind a mount is four pointer hops, and the read-only
+    -- content mounts do not have one. Every hop must be checked before it
+    -- is followed: a bad read here takes the title down instead of
+    -- returning a reason, which is the whole reason this module reads the
+    -- way it does.
+    do
+        local PROXY, MANAGER, HOLDER = 0x3000, 0x3400, 0x3800
+        local IMPLEMENTATION = 0x2800
+        u64(base + IMPLEMENTATION + 0x10, base + PROXY)
+        u64(base + PROXY + 0x10, base + MANAGER)
+        ffi.cast("uint32_t*", ffi.cast("uintptr_t", base + PROXY + 0x18))[0] = 7
+        u64(base + MANAGER + 0x10, base + HOLDER)
+        ffi.cast("uint32_t*", ffi.cast("uintptr_t", base + HOLDER))[0] = 0x2a
+        local entry = {name = "save", implementation = base + IMPLEMENTATION}
+        local session = assert(mounts.session(ffi, entry, host_ok))
+        check("a mount session resolves its proxy, manager, object and handle",
+              session.proxy == base + PROXY and session.manager == base + MANAGER
+              and session.object == 7 and session.handle == 0x2a)
+
+        -- Each hop broken in turn: every one must be reported, not followed.
+        u64(base + MANAGER + 0x10, 1)
+        local no_holder, holder_why = mounts.session(ffi, entry, host_ok)
+        check("an object manager holding no session is reported",
+              no_holder == nil and tostring(holder_why):find("no session", 1, true))
+        u64(base + MANAGER + 0x10, base + HOLDER)
+
+        u64(base + PROXY + 0x10, 3)
+        local no_manager, manager_why = mounts.session(ffi, entry, host_ok)
+        check("a proxy with no object manager is reported",
+              no_manager == nil and tostring(manager_why):find("object manager", 1, true))
+        u64(base + PROXY + 0x10, base + MANAGER)
+
+        u64(base + IMPLEMENTATION + 0x10, 0)
+        local no_proxy, proxy_why = mounts.session(ffi, entry, host_ok)
+        check("an implementation that is not a filesystem proxy is reported",
+              no_proxy == nil and tostring(proxy_why):find("no proxy", 1, true))
+        u64(base + IMPLEMENTATION + 0x10, base + PROXY)
+
+        ffi.cast("uint32_t*", ffi.cast("uintptr_t", base + HOLDER))[0] = 0
+        local no_handle, handle_why = mounts.session(ffi, entry, host_ok)
+        check("a zero session handle is refused", no_handle == nil
+              and tostring(handle_why):find("plausible handle", 1, true))
+        ffi.cast("uint32_t*", ffi.cast("uintptr_t", base + HOLDER))[0] = 0x2a
+
+        local nothing, nothing_why = mounts.session(ffi, {name = "rom"}, host_ok)
+        check("an entry with no implementation is refused before any read",
+              nothing == nil
+              and tostring(nothing_why):find("plausible implementation", 1, true))
+    end
+
 end

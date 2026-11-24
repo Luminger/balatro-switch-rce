@@ -61,7 +61,10 @@ def plan(target: Path, prefix: str) -> list[tuple[str, Path]]:
     anything that requires them at load time.
     """
     if target.is_file():
-        return [(module_name(target, target.parent, prefix or target.stem), target)]
+        # For one file the prefix IS the module name: staging a single
+        # module to replace a named one is the common case, and appending
+        # the stem to it would name something nothing requires.
+        return [(prefix or target.stem, target)]
     if not target.is_dir():
         raise SystemExit(f"{target}: not a file or directory")
     root = target.parent

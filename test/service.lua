@@ -230,4 +230,35 @@ return function(T, H)
         check("an adopted handle is tracked like any other", found)
     end
 
+    -- The SDK owns the session behind the title's save mount. Sending on
+    -- it is the whole point; closing it would take the save out from under
+    -- the running title.
+    do
+        local borrowing = assert(service.open(ffi, call, info, 0x1000))
+        check("a handle can be borrowed", borrowing.borrow(0x4321) == true
+              and borrowing.borrows(0x4321))
+        check("a borrowed handle may be sent on", borrowing.may_send(0x4321))
+        check("but it is not owned", borrowing.owns(0x4321) == false)
+        local adopted, adopted_why = borrowing.adopt(0x4321)
+        check("adopting a borrowed handle is refused", adopted == nil
+              and tostring(adopted_why):find("borrowed", 1, true))
+        local tracked = borrowing.tracked()
+        local found = false
+        for _, h in ipairs(tracked) do if h == 0x4321 then found = true end end
+        check("a borrowed handle is not in the ledger close_all drains", not found)
+        local released = borrowing.close_all()
+        for _, h in ipairs(released.closed) do
+            check("close_all never closes a borrowed handle", h ~= 0x4321)
+        end
+        ---@return boolean refused
+        local function borrowing_an_owned_handle_is_refused()
+            local other = assert(service.open(ffi, call, info, 0x1000))
+            other.adopt(0x99)
+            local ok, why = other.borrow(0x99)
+            return ok == nil and tostring(why):find("already owned", 1, true) ~= nil
+        end
+        check("borrowing a handle already owned is refused",
+              borrowing_an_owned_handle_is_refused())
+    end
+
 end

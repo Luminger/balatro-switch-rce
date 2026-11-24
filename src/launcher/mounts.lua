@@ -21,6 +21,19 @@ M.OFFSET_KEYS = { "save_mount_head" }
 M.TABLE_LIMIT = 32
 local NAME_AT, NAME_SIZE, IMPLEMENTATION_AT = 24, 16, 40
 
+-- The session behind a mount. The SDK opened it, the SDK owns it, and the
+-- chain from the accessor to the handle is four aligned reads:
+--
+--   implementation + 0x10  -> the filesystem proxy this mount speaks to
+--   proxy          + 0x10  -> the object manager holding its session
+--   proxy          + 0x18  -> the object id inside that session's domain
+--   manager        + 0x10  -> the session handle, as a u32
+--
+-- Reading them costs no native call and no handle, like the rest of this
+-- module; what it buys is the ability to address the title's OWN save
+-- filesystem rather than opening a second one.
+local PROXY_AT, MANAGER_AT, OBJECT_AT, HANDLE_AT = 0x10, 0x10, 0x18, 0x10
+
 ---@class launcher.mounts.entry
 ---@field name string            mount name, e.g. "save"
 ---@field node integer           list node address
@@ -117,6 +130,65 @@ function M.find(ffi, info, name, is_valid)
         if entry.name == name then return entry end
     end
     return nil, ("no %q mount in table"):format(name)
+end
+
+---@class launcher.mounts.session
+---@field proxy integer    filesystem proxy address
+---@field manager integer  object manager address
+---@field object integer   object id inside the session's domain
+---@field handle integer   the SDK's session handle - BORROWED, never ours to close
+
+-- Resolve the session a mount speaks over.
+--
+-- The handle belongs to the SDK. Closing it would take the title's own
+-- save filesystem out from under it, so a caller that wants to send on it
+-- borrows it (see launcher.service borrow) rather than adopting it.
+---@param ffi table
+---@param entry launcher.mounts.entry
+---@param is_valid? fun(address: any): boolean injectable bound, for host tests
+---@return launcher.mounts.session? session
+---@return string? reason
+function M.session(ffi, entry, is_valid)
+    local valid = is_valid or M.plausible
+    if type(entry) ~= "table" or not valid(entry.implementation) then
+        return nil, "mount entry has no plausible implementation"
+    end
+    -- tonumber is guarded rather than trusted: LuaJIT always converts a
+    -- cdata integer, but the contract says it may not, and a nil reaching
+    -- the plausibility check would read as a refusal for the wrong reason.
+    ---@param address integer
+    ---@return integer
+    local function u64(address)
+        local v = tonumber(ffi.cast("const uint64_t*", ffi.cast("uintptr_t", address))[0])
+        return v or 0
+    end
+    ---@param address integer
+    ---@return integer
+    local function u32(address)
+        local v = tonumber(ffi.cast("const uint32_t*", ffi.cast("uintptr_t", address))[0])
+        return v or 0
+    end
+
+    -- Every pointer is checked BEFORE it is followed. A mount whose
+    -- implementation is not a filesystem proxy - the read-only content
+    -- mounts are not - otherwise sends this walk through a bad address,
+    -- and a bad read here takes the title down rather than returning a
+    -- reason.
+    local proxy = u64(entry.implementation + PROXY_AT)
+    if not valid(proxy) then return nil, "mount implementation has no proxy" end
+    local manager = u64(proxy + MANAGER_AT)
+    if not valid(manager) then return nil, "proxy has no object manager" end
+    local holder = u64(manager + HANDLE_AT)
+    if not valid(holder) then return nil, "object manager holds no session" end
+    local object = u32(proxy + OBJECT_AT)
+    local handle = u32(holder)
+    -- A session handle is a kernel object index, not an address, so the
+    -- address bound does not apply; what disqualifies it is the reserved
+    -- range and zero.
+    if handle <= 0 or handle >= 0xffff8000 then
+        return nil, ("object manager holds no plausible handle (%d)"):format(handle)
+    end
+    return {proxy = proxy, manager = manager, object = object, handle = handle}
 end
 
 -- One line per mount, for an operator reading it over RPC.
