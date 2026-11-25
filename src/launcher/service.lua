@@ -288,6 +288,11 @@ local function decode(raw, domain, payload_size)
 end
 
 M.encode, M.encode_pointer, M.decode = encode, encode_pointer, decode
+-- The caps a caller has to size its chunking against. Exported because the
+-- alternative is every caller carrying a copy of a number this module
+-- enforces, and a copy that drifts is a request refused for a reason the
+-- caller cannot see.
+M.MAX_INPUT, M.MAX_SEND = MAX_INPUT, MAX_SEND
 M.encode_close_object = encode_close_object
 
 -- ---------------------------------------------------------------- helpers

@@ -72,7 +72,8 @@ local mods, mod_why = worker.load_modules(read_module, {
 })
 if not mods then fatal("modules: " .. tostring(mod_why)) return end
 
-local info = {sdk_base = cfg.sdk_base, version = cfg.version or "1.0.1o-FULL",
+local info = {sdk_base = cfg.sdk_base, main_base = cfg.main_base,
+              version = cfg.version or "1.0.1o-FULL",
               off = assert(loadstring(cfg.off, "@worker/off"))()}
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
