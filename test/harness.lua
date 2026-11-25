@@ -14,7 +14,11 @@ local function channel(name)
     return {
         push = function(_, v) local t = q(); t[#t + 1] = v end,
         pop = function() return table.remove(q(), 1) end,
+        ---@return any value the head of the queue, without taking it
+        peek = function() return q()[1] end,
         demand = function() return table.remove(q(), 1) end,
+        ---@return nil
+        clear = function() H.channels[name] = {} end,
         getCount = function() return #q() end,
     }
 end
@@ -140,6 +144,7 @@ function H.install()
             end,
             setCanvas = function(c) H.active_canvas = c end,
             setBlendMode = function() end, origin = function() end, setColor = function() end,
+            ---@return nil
             clear = function() end,
             -- Recorded so layout tests can assert bands and rules, not just text.
             rectangle = function(mode,x,y,w,hh)
@@ -171,9 +176,16 @@ function H.install()
         thread = {
             getChannel = channel,
             newThread = function(file)
-                local t = { file = file, args = nil, err = nil }
-                t.start = function(_, ...) t.args = { ... }; return true end
+                local t = { file = file, args = nil, err = nil,
+                            running = false }
+                t.start = function(_, ...)
+                    t.args = { ... }; t.running = true; return true
+                end
                 t.getError = function() return t.err end
+                ---@return boolean running
+                t.isRunning = function() return t.running end
+                ---@return nil
+                t.wait = function() t.running = false end
                 H.threads[#H.threads + 1] = t
                 return t
             end,

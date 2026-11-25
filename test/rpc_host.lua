@@ -305,6 +305,47 @@ return function(T, H)
                 worker_host.stopped(host) == true)
         T.check("and stays gone", worker_host.stopped(host) == true)
 
+        -- A STOPPED line is the worker's last word, not proof that its
+        -- native thread has finished leaving. The engine's thread
+        -- trampoline uses the thread object AFTER the body returns - it
+        -- takes a mutex inside that object to record that it is no longer
+        -- running - so dropping the last reference in that window frees
+        -- memory the exiting thread is about to use. The heap reuses it at
+        -- once, and the exiting thread branches through whatever landed
+        -- there: faults at address 0, and at addresses that are readable
+        -- ASCII fragments of Lua strings.
+        local live = {status = channel(), ctl = channel(),
+                      ---@return boolean
+                      thread = {isRunning = function() return true end}}
+        T.check("a thread still inside the engine is reported running",
+                worker_host.running(live) == true)
+        local gone = {status = channel(), ctl = channel(),
+                      ---@return boolean
+                      thread = {isRunning = function() return false end}}
+        T.check("and one that has left is not",
+                worker_host.running(gone) == false)
+        -- A build that cannot answer must not read as "gone": that is the
+        -- answer that frees the object.
+        T.check("a build without the question answers nil, not false",
+                worker_host.running({status = channel(), thread = {}}) == nil)
+        T.check("no thread at all is not running",
+                worker_host.running({status = channel()}) == false)
+
+        -- The anchor. A started thread stays held by this module for the
+        -- life of the process, whatever the caller does with its host
+        -- table - callers drop those on stop, and staging a new worker
+        -- replaces one while the old thread is still alive.
+        local held_before = worker_host.anchored()
+        local started = worker_host.start(
+            ---@return number
+            {thread = love.thread, clock = function() return 0 end,
+             ready_timeout = 0},
+            {ctl = "anchor_ctl", status = "anchor_status",
+             program = "return nil", config = {}})
+        T.check("a start with no READY still returns no host", started == nil)
+        T.check("but the thread it created is held anyway",
+                worker_host.anchored() == held_before + 1)
+
         -- A worker that died is also gone; waiting for a STOPPED that can
         -- never arrive would strand the service for the whole deadline.
         local dead = {status = channel(), ctl = channel()}

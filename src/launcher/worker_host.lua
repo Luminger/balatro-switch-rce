@@ -9,6 +9,28 @@
 -- matter, since a caller falls back to in-process on nil - run offline.
 local M = {}
 
+-- EVERY THREAD EVER STARTED, HELD FOR THE LIFE OF THE PROCESS.
+--
+-- A love.thread Thread is a refcounted engine object, and its native
+-- thread's exit path still uses it after the body returns: the engine's
+-- trampoline calls the body, then takes a mutex that lives INSIDE that
+-- object to record that it is no longer running. So the last Lua reference
+-- disappearing while the thread is on its way out frees memory the exiting
+-- thread is about to use.
+--
+-- That failure is silent and looks like something else entirely. The heap
+-- reuses the freed object immediately, so the exiting thread reads whatever
+-- landed there and branches through it: observed as faults at address 0 and
+-- at addresses that are readable ASCII - fragments of Lua strings that had
+-- been allocated into the dead Thread's memory. Nothing in the report
+-- mentions threads, and the backtrace holds only the engine's trampoline,
+-- because a LuaJIT frame does not appear in a native backtrace at all.
+--
+-- Anchoring costs one table slot per worker for the life of the process,
+-- which is the only lifetime that is honest here: a caller cannot know
+-- whether a thread it stopped has finished leaving.
+local anchored = {}
+
 M.READY_TIMEOUT = 8
 
 -- Everything this module reaches outside itself. `thread` is optional
@@ -86,6 +108,8 @@ function M.start(deps, spec)
     local ok_start, start_why = pcall(function() thread:start() end)
     if not ok_start then return nil, "thread start: " .. tostring(start_why) end
 
+    anchored[#anchored + 1] = thread
+
     local host = {thread = thread, ctl = ctl, status = status,
                   program = spec.program, lines = {}, ready = false,
                   stopped = false}
@@ -155,6 +179,30 @@ function M.stop(host, reason)
     ---@return nil
     if host.ctl then pcall(function() host.ctl:push("stop") end) end
     host.stopping = reason or "stopped"
+end
+
+-- How many threads this VM is holding. A count that grows across restarts
+-- of one worker is a worker being respawned without its predecessor ever
+-- leaving, which is the state every multi-thread crash in this project
+-- started from.
+---@return integer count threads anchored by this VM
+function M.anchored() return #anchored end
+
+-- Is this thread's native thread still inside the engine?
+--
+-- Asked of the thread object rather than of the status channel, because a
+-- worker that said its last word is not the same as a worker that has
+-- finished leaving - and it is the leaving that the next spawn has to wait
+-- for. A build without this on the thread object reports nil rather than
+-- guessing: an unanswerable question must not read as "gone".
+---@param host launcher.worker_host.host?
+---@return boolean? running nil when the build cannot answer
+function M.running(host)
+    if not (host and host.thread) then return false end
+    if type(host.thread.isRunning) ~= "function" then return nil end
+    local ok, answer = pcall(function() return host.thread:isRunning() end)
+    if not ok then return nil end
+    return answer == true
 end
 
 -- Has the worker confirmed it is gone?
