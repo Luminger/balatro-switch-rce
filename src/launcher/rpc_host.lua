@@ -97,12 +97,18 @@ function M.start_worker(deps)
         -- channel before "go"; launcher/rpc_worker.lua consumes them.
         config = {
             {"sdk_base", info.sdk_base},
-            -- The main module's base travels too. Only a state holding the
-            -- real anchor can derive it - a worker's own present is the
-            -- bridge's shim, so subtracting from it yields a wrong base
-            -- without saying so - and anything in a worker that reaches a
-            -- main-module address needs it.
+            -- The rest of the resolved image travels with it, so a
+            -- worker's image IS main's image rather than a subset that
+            -- happens to be enough for sockets. main_base because only a
+            -- state holding the real anchor can derive it - a worker's own
+            -- present is the bridge's shim, so subtracting from it yields a
+            -- wrong base without saying so. The application id and save
+            -- identity because a save cannot be opened, nor a save's
+            -- contents judged, without knowing which title owns it.
             {"main_base", info.main_base},
+            {"app_id", info.app_id},
+            {"identity", info.identity},
+            {"profile", info.profile},
             {"off", "return {" .. table.concat(offsets, ",") .. "}"},
             {"version", info.version},
             {"port", deps.port},

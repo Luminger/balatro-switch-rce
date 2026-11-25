@@ -73,6 +73,8 @@ local mods, mod_why = worker.load_modules(read_module, {
 if not mods then fatal("modules: " .. tostring(mod_why)) return end
 
 local info = {sdk_base = cfg.sdk_base, main_base = cfg.main_base,
+              app_id = cfg.app_id, identity = cfg.identity,
+              profile = cfg.profile,
               version = cfg.version or "1.0.1o-FULL",
               off = assert(loadstring(cfg.off, "@worker/off"))()}
 local victim = love.filesystem.getInfo
