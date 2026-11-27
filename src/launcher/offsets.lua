@@ -124,6 +124,13 @@ M.signatures = {
     -- nn::os::GetSystemTick, for measuring without a native call
     -- per sample
     system_tick = { "20e03bd5c0035fd6" },
+    -- memcpy's body, which a frame's dynamic argument copies through. The
+    -- address was declared without a signature, so the gate refused it -
+    -- correctly, since it fails closed - and every frame that needs a
+    -- dynamic argument lost its copy without anything saying why. Read off
+    -- the running image at the declared address, per SDK build.
+    memcpy = { "ec0301cb8a0940924b000aeb69040054",
+               "e80301cb0a0940925f0102eb62040054" },
 }
 
 -- ===================== per-image profiles =====================
