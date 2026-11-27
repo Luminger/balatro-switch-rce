@@ -143,6 +143,46 @@ end
 -- it changes, so a new log event forces exactly one repaint.
 M.generation = 0
 
+-- THE CONSOLE SINK: how a line written anywhere reaches the screen.
+--
+-- Only one state owns the console. A line logged in any other one - a worker
+-- VM, a native thread - lands in that state's own copy of M.lines, which
+-- nothing draws. So M.log routes it here instead, and main drains it each
+-- frame. There is no separate call for it and no kind of line that is
+-- treated differently: every line logged from anywhere reaches both the
+-- state's own record and the screen.
+M.SINK = "launcher_console"
+
+-- Does THIS state draw the console? Main says so once, at boot. Anywhere
+-- else the answer is no, which is what makes the routing automatic rather
+-- than something each caller has to remember.
+M.owns_console = false
+
+---@return nil
+function M.claim_console() M.owns_console = true end
+
+-- Drain whatever any state has pushed, onto the console. Called from main's
+-- tick, so it is BOUNDED: a thread that publishes faster than the screen
+-- draws must not be able to hold the frame.
+---@param budget integer? lines to take this call; 32 by default
+---@return integer drained
+function M.drain_sink(budget)
+    local thread = rawget(_G, "love") and love.thread
+    if not (thread and thread.getChannel) then return 0 end
+    local channel = thread.getChannel(M.SINK)
+    local drained = 0
+    for _ = 1, (budget or 32) do
+        local line = channel:pop()
+        if line == nil then break end
+        -- Recorded as it arrived. It was stamped where it was written, and
+        -- re-stamping it here would date every line by when the screen got
+        -- round to it instead of when it happened.
+        M.lines[#M.lines + 1] = tostring(line)
+        drained = drained + 1
+    end
+    return drained
+end
+
 ---@param msg any stringified; each line of it becomes its own entry
 ---@return string msg the stringified text
 function M.log(msg)
@@ -152,6 +192,15 @@ function M.log(msg)
         local stamped = stamp .. "  " .. line
         M.lines[#M.lines + 1] = stamped
         append_file(stamped)
+        -- Not the state that draws: hand the line to the one that does.
+        -- Already stamped, so a line reads the same wherever it was written.
+        if not M.owns_console then
+            local thread = rawget(_G, "love") and love.thread
+            if thread and thread.getChannel then
+                ---@return nil
+                pcall(function() thread.getChannel(M.SINK):push(stamped) end)
+            end
+        end
         M.generation = M.generation + 1
     end
     while #M.lines > M.max do table.remove(M.lines, 1) end

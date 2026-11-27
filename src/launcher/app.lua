@@ -707,6 +707,10 @@ end
 ---@return nil
 function M.tick(dt)
     hooks.verify()
+    -- Whatever any other state wanted on the screen. Bounded, because this is
+    -- the thread that draws: a worker publishing faster than the console
+    -- redraws must not be able to hold a frame.
+    log.drain_sink()
     local monotonic=love.timer.getTime()
     local clock_ok,wall=pcall(os.time)
     if M.state=="serving" and
@@ -817,6 +821,10 @@ end
 
 ---@return launcher.app launcher the table published as __LAUNCHER
 function M.boot()
+    -- This is the state that draws, so lines logged here go straight to the
+    -- console and lines logged anywhere else are routed to it. Said once, at
+    -- boot, so no caller anywhere has to know which state it is in.
+    log.claim_console()
     if rawget(_G,"__LAUNCHER") then return rawget(_G,"__LAUNCHER") end
     rawset(_G,"__LAUNCHER",M)
     console.clock = M.clock

@@ -358,4 +358,60 @@ return function(T,H)
               and rawget(love,"keypressed")==hooks.ours.keypressed)
         wrappers.keypressed=original
     end
+
+    -- ------------------------------------------- the console sink
+    -- A line logged in a state that does not draw still reaches the screen.
+    -- There is no separate call for it and no kind of line that is treated
+    -- differently: every line goes to the state's own record AND to the
+    -- console. A payload running in a worker was otherwise invisible - its
+    -- lines sat on a channel only a remote client drained, so an operator
+    -- watching the screen saw nothing while a run talked steadily.
+    do
+        local log = require("launcher.log")
+        local owned = log.owns_console
+
+        log.owns_console = false
+        log.lines = {}
+        H.channels[log.SINK] = nil
+        log.log("from a worker")
+        check("a state that does not draw records the line itself",
+              #log.lines == 1)
+        check("and queues it for the state that does",
+              #(H.channels[log.SINK] or {}) == 1)
+
+        log.owns_console = true
+        log.lines = {}
+        check("draining puts the queued line on the console",
+              log.drain_sink() == 1 and #log.lines == 1
+              and log.lines[1]:find("from a worker", 1, true) ~= nil)
+        check("an empty sink drains nothing", log.drain_sink() == 0)
+
+        -- The state that draws does not queue to itself.
+        H.channels[log.SINK] = nil
+        log.log("from main")
+        check("a line logged where the console lives is not queued",
+              #(H.channels[log.SINK] or {}) == 0)
+
+        -- Bounded: the thread that draws must not be held by a thread that
+        -- publishes faster than the screen redraws.
+        log.owns_console = false
+        for i = 1, 10 do log.log("line " .. i) end
+        log.owns_console = true
+        log.lines = {}
+        check("a drain takes only its budget", log.drain_sink(4) == 4)
+        check("and the rest stay queued for the next frame",
+              log.drain_sink(100) == 6)
+
+        -- A build with no channels must still log locally rather than fail.
+        local saved = love.thread
+        love.thread = nil
+        log.owns_console, log.lines = false, {}
+        log.log("nowhere to send it")
+        check("a line is still recorded when there are no channels at all",
+              #log.lines == 1)
+        check("and draining without channels drains nothing",
+              log.drain_sink() == 0)
+        love.thread = saved
+        log.owns_console = owned
+    end
 end
