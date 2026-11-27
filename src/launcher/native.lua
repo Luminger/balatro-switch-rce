@@ -15,7 +15,7 @@
 --       float/double arguments, and a void/integer/pointer/float/double
 --       return. This is the interface to use.
 --
---   love.ffi.invoke(addr, ...)                                 [COMPAT]
+--   love.ffi.invoke(addr, {args})                             [COMPAT]
 --       The old integer-argument-only shape, kept so existing scripts keep
 --       working: integer/pointer arguments in, a { raw, int32, int64 } table
 --       out. It is now backed by the same full-ABI chain (gp_invoke); the
@@ -61,11 +61,17 @@ function M.install(love_table, ffi, victim, info, backend)
     -- full-ABI chain as declare(); it is a shorthand for callers that do
     -- not want to spell out a signature, not a separate older bridge.
     ---@param target number absolute address of the callee
-    ---@param ... any up to eight integer/pointer arguments
+    ---@param args integer[] up to eight integer/pointer arguments, in order
     ---@return table? result { raw, int32, int64 }
     ---@return string? reason
-    function api.invoke(target, ...)
-        return backend(ffi, victim, info, target, {...})
+    function api.invoke(target, args)
+        -- ONE SPELLING, BOTH STATES. A worker publishes this name taking an
+        -- argument LIST, and main used to take the arguments loose. The name
+        -- was the same, so code written against one state passed a table to
+        -- the other, where it became native argument #1 and the marshaller
+        -- raised about a pointer - on a path whose caller was waiting for a
+        -- reason to be returned, not thrown.
+        return backend(ffi, victim, info, target, args or {})
     end
 
     -- Full-ABI surface. The one-time register snapshot it needs is taken

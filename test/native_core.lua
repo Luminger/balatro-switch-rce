@@ -375,7 +375,7 @@ return function(T,H)
             seen={target=target,args=args}
             return {raw=ffi.cast("uint64_t",16),int32=ffi.cast("int32_t",16)}
         end)
-    local value=facade.invoke(0x12345678,2,1,6)
+    local value=facade.invoke(0x12345678,{2,1,6})
     check("love.ffi invokes native bridge without altering regular ffi",
           value and tonumber(value.int32)==16 and seen.target==0x12345678
           and seen.args[1]==2 and seen.args[3]==6

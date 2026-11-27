@@ -271,7 +271,9 @@ return function(T, H)
               api.u64_is_zero(ffi.cast("uint64_t", 0)))
         check("preflight is callable without making a call",
               select(1, api.native_ready()) == nil)   -- stand-in image is refused
-        api.invoke(0x1234, 7)
+        -- An argument LIST, which is what a worker's invoke takes too:
+        -- the same name must not mean two shapes.
+        api.invoke(0x1234, {7})
         check("invoke still routes to the injected backend",
               backend_args and backend_args[1] == 0x1234 and backend_args[2][1] == 7)
         check("ordinary ffi still falls through", api.cast ~= nil and api.raw == ffi)
