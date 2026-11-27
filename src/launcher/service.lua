@@ -538,12 +538,12 @@ function M.open(ffi, call, info, recv_capacity)
                 copies = reply.copies, out = reply.data, recv = ""}
     end
 
-    -- opts: send (string), send_mode, recv_size, recv_mode, pid, copies,
+    -- opts: send (string), send_mode, recv_size, recv_fill, recv_mode, pid,
     --       close (close the handle after the call)
     ---@param handle integer owned session handle
     ---@param command integer
     ---@param input string? inline payload
-    ---@param opts table? {send, send_mode, recv_size, recv_mode, pid, copies, close}
+    ---@param opts table? {send, send_mode, recv_size, recv_fill, recv_mode, pid, copies, close}
     ---@return table? reply
     ---@return string? reason
     function self.call(handle, command, input, opts)
@@ -558,6 +558,12 @@ function M.open(ffi, call, info, recv_capacity)
         assert(type(send_data) == "string" and #send_data <= MAX_SEND,
                "send buffer too large")
         local recv_size = opts.recv_size or 0
+        -- Zero unless asked otherwise, so a caller that does not care is
+        -- unaffected and one that does gets what it named.
+        local recv_fill = opts.recv_fill or 0
+        assert(type(recv_fill) == "number" and recv_fill >= 0 and
+               recv_fill <= 255 and recv_fill % 1 == 0,
+               "a receive fill is one byte")
         assert(type(recv_size) == "number" and recv_size >= 0
                and recv_size <= self.capacity() and recv_size % 1 == 0,
                ("recv_size must be 0..0x%x"):format(self.capacity()))
@@ -571,7 +577,15 @@ function M.open(ffi, call, info, recv_capacity)
         if recv_size > 0 then
             local guard = ffi.cast("uint8_t*", ffi.cast("uintptr_t", self.pages.recv))
             for i = 1, GUARD do guard[-i] = GUARD_BYTE end
-            ffi.fill(ptr(self.pages.recv), recv_size + GUARD, 0)
+            -- POISONED WITH THE BYTE THE CALLER NAMES, not always zero.
+            --
+            -- A caller that wants to know how much of a window the server
+            -- actually wrote fills it with a byte the data cannot be, then
+            -- looks for where that byte resumes. Filling with zero regardless
+            -- made every such request inert: the tail looked like real zeros,
+            -- so an over-read's end could not be found and the refusals that
+            -- depend on finding it could never fire.
+            ffi.fill(ptr(self.pages.recv), recv_size + GUARD, recv_fill)
             for i = 0, GUARD - 1 do guard[recv_size + i] = GUARD_BYTE end
             packet_opts.receive = {{address = self.pages.recv, size = recv_size,
                                     mode = opts.recv_mode or 0}}

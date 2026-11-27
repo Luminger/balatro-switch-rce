@@ -167,6 +167,24 @@ return function(T, H)
     local ok_recv = assert(session.call(handle, 7, "", {recv_size = 0x40}))
     check("a well-behaved receive buffer returns its bytes",
           #ok_recv.recv == 0x40)
+
+    -- THE WINDOW IS POISONED WITH THE BYTE THE CALLER NAMES.
+    --
+    -- A caller that wants to know how much of a window the server actually
+    -- wrote fills it with a byte the data cannot be and looks for where that
+    -- byte resumes. Filled with zero regardless, every such request is inert:
+    -- the untouched tail reads as real zeros, so an over-read's end cannot be
+    -- found and the refusals that depend on finding it never fire.
+    local poisoned = assert(session.call(handle, 7, "",
+                                         {recv_size = 0x40, recv_fill = 0xA5}))
+    check("an untouched window comes back carrying the caller's byte",
+          poisoned.recv == string.rep("\xA5", 0x40))
+    local plain = assert(session.call(handle, 7, "", {recv_size = 0x10}))
+    check("and a caller that names none still gets zeros",
+          plain.recv == string.rep("\0", 0x10))
+    check("a fill that is not one byte is refused",
+          not pcall(session.call, handle, 7, "",
+                    {recv_size = 0x10, recv_fill = 256}))
     kernel.writes_recv = function()
         local past = ffi.cast("uint8_t*", ffi.cast("uintptr_t", session.pages.recv))
         past[0x40 + 4] = 0xff          -- four bytes beyond the declared size
