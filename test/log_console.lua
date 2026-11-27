@@ -371,8 +371,6 @@ return function(T,H)
     -- watching the screen saw nothing while a run talked steadily.
     do
         local log = require("launcher.log")
-        local owned = log.owns_console
-
         log.owns_console = false
         log.lines = {}
         H.channels[log.SINK] = nil
@@ -421,6 +419,5 @@ return function(T,H)
         check("and draining without channels drains nothing",
               log.drain_sink() == 0)
         love.thread = saved
-        log.owns_console = owned
     end
 end

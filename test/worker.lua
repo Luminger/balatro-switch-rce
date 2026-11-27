@@ -85,10 +85,6 @@ return function(T, H)
         -- not draw is handed to the state that does. A stub here is what made
         -- work done in a worker invisible on screen.
         local worker_log = loaded["launcher.log"]
-        -- A worker is not the state that draws. Said here rather than
-        -- inherited from whatever ran before this file.
-        local owned = worker_log.owns_console
-        worker_log.owns_console = false
         T.check("a worker is given the real log module",
                 worker_log == require("launcher.log")
                 and worker_log.SINK ~= nil)
@@ -106,7 +102,6 @@ return function(T, H)
                 and (H.log() or "") == before)
         T.check("the log still runs what it is handed",
                 worker_log.try(nil, function(x) return x * 2 end, 21) == 42)
-        worker_log.owns_console = owned
         T.check("launcher.fingerprint reports the worker build",
                 loaded["launcher.fingerprint"].compute() == "test-worker")
         T.check("shims refuse without a victim",

@@ -12,9 +12,23 @@ function T.check(name, condition, detail)
     end
 end
 
-for _,name in ipairs({"log_console", "resolution", "native_core", "native_ffi",
+-- The suite's files, and the order they run in.
+--
+-- ORDER MUST NOT MATTER. A module's state is a fact about the state that
+-- loaded it, but one interpreter runs every file here in turn, so anything
+-- left behind by one file is inherited by the next. The harness resets what
+-- it owns before each file, and BL_TEST_ORDER=reverse runs them backwards to
+-- prove it: a suite that only passes in one order is testing its own order.
+local FILES = {"log_console", "resolution", "native_core", "native_ffi",
                       "socket", "services", "worker", "rpc_host", "sync", "lock", "locked_filesystem", "cross_thread", "eval_bridge", "protocol", "app_network", "awake",
-                      "svc_survey", "savedata", "mounts", "service", "domain", "filesystem", "frames", "threads", "accounts", "save_install", "payloads"}) do
+                      "svc_survey", "savedata", "mounts", "service", "domain", "filesystem", "frames", "threads", "accounts", "save_install", "payloads"}
+if os.getenv("BL_TEST_ORDER") == "reverse" then
+    for i = 1, math.floor(#FILES / 2) do
+        FILES[i], FILES[#FILES - i + 1] = FILES[#FILES - i + 1], FILES[i]
+    end
+end
+
+for _, name in ipairs(FILES) do
     print("== "..name)
     H.install();H.reset_modules()
     require("test."..name)(T,H)

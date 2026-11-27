@@ -28,6 +28,22 @@ function H.install()
     H.identity = ".lovegame"
     H.romfs = {}
 
+    -- EVERY FILE STARTS FROM A DEFINED STATE.
+    --
+    -- On a console each state loads its own copy of a module, so whether this
+    -- state draws the console is a fact about the state. Here one interpreter
+    -- runs every test file in turn, so without this reset that fact is
+    -- inherited from whichever file ran first - and a test then passes or
+    -- fails depending on its position in the suite.
+    --
+    -- A file that stands in for main says so with log.claim_console().
+    local ok, log = pcall(require, "launcher.log")
+    if ok and log then
+        log.owns_console = false
+        log.lines = {}
+        log.set_committer(nil)
+    end
+
     H.drawn, H.printed, H.rects = 0, {}, {}
     H.canvas_blits, H.deny_canvas, H.active_canvas = 0, false, nil
     _G.love = {
