@@ -4,6 +4,9 @@ return function(T,H)
     H.files["main.lua"]="return 2"
     H.files["launcher/a.lua"]="return 3"
     local log=require("launcher.log")
+    -- This stands in for main, which claims the console at boot: a state that
+    -- draws keeps its lines and writes them to the log file.
+    log.claim_console()
     log.banner("1.0.1f-FULL")
     check("branded identity and credit in file log",H.log():find("%[BOOT%]")
           and H.log():find("github.com/luminger",1,true))
@@ -374,10 +377,16 @@ return function(T,H)
         log.lines = {}
         H.channels[log.SINK] = nil
         log.log("from a worker")
-        check("a state that does not draw records the line itself",
-              #log.lines == 1)
-        check("and queues it for the state that does",
+        check("a state that does not draw keeps no copy of its own",
+              #log.lines == 0)
+        check("it hands the line to the state that does",
               #(H.channels[log.SINK] or {}) == 1)
+        -- And above all it must not have written to the filesystem: the
+        -- states that log from a worker are the ones doing timing-sensitive
+        -- filesystem work, so a log append would perturb what is being
+        -- measured and queue behind the requests it reports on.
+        check("and it did not touch the log file",
+              (H.log() or ""):find("from a worker", 1, true) == nil)
 
         log.owns_console = true
         log.lines = {}
@@ -407,7 +416,7 @@ return function(T,H)
         love.thread = nil
         log.owns_console, log.lines = false, {}
         log.log("nowhere to send it")
-        check("a line is still recorded when there are no channels at all",
+        check("with nowhere to hand it, the line is kept locally instead",
               #log.lines == 1)
         check("and draining without channels drains nothing",
               log.drain_sink() == 0)

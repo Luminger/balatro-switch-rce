@@ -178,6 +178,7 @@ function M.drain_sink(budget)
         -- re-stamping it here would date every line by when the screen got
         -- round to it instead of when it happened.
         M.lines[#M.lines + 1] = tostring(line)
+        M.generation = M.generation + 1
         drained = drained + 1
     end
     return drained
@@ -190,16 +191,26 @@ function M.log(msg)
     local stamp = M.timestamp()
     for line in (msg .. "\n"):gmatch("(.-)\n") do
         local stamped = stamp .. "  " .. line
-        M.lines[#M.lines + 1] = stamped
-        append_file(stamped)
-        -- Not the state that draws: hand the line to the one that does.
-        -- Already stamped, so a line reads the same wherever it was written.
+        -- A state that does not draw HANDS THE LINE OVER and keeps nothing:
+        -- no local copy that nothing reads, and above all NO FILE WRITE.
+        -- Appending to the log file means a filesystem request, and the
+        -- states that log from a worker are the ones doing timing-sensitive
+        -- filesystem work - so writing a line there would both perturb what
+        -- is being measured and queue behind the very requests it is
+        -- reporting on.
+        local handed_over = false
         if not M.owns_console then
             local thread = rawget(_G, "love") and love.thread
             if thread and thread.getChannel then
                 ---@return nil
-                pcall(function() thread.getChannel(M.SINK):push(stamped) end)
+                handed_over = pcall(function()
+                    thread.getChannel(M.SINK):push(stamped)
+                end)
             end
+        end
+        if not handed_over then
+            M.lines[#M.lines + 1] = stamped
+            append_file(stamped)
         end
         M.generation = M.generation + 1
     end

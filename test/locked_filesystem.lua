@@ -126,6 +126,9 @@ return function(T, H)
         local calls = {}
         local fs = fake_fs(calls)
         log.set_filesystem(fs)
+        -- The state that draws is the one that writes the file; elsewhere a
+        -- line is handed over instead, so this says which state it is.
+        log.claim_console()
         log.log("hello")
         T.check("the log writes through the installed filesystem",
                 #calls > 0 and calls[1][1] == "append")
