@@ -80,13 +80,33 @@ return function(T, H)
                 launcher.state == "serving" and launcher.info == info
                 and launcher.ffi == ffi and globals.__LAUNCHER == launcher)
 
-        -- A worker must not write the save's log: main owns that file and a
-        -- second writer is an unresolved question.
-        T.check("launcher.log is stubbed so a worker cannot append to the save",
-                loaded["launcher.log"].log() == nil
-                and loaded["launcher.log"].stage() == nil)
-        T.check("the log stub still runs what it is handed",
-                loaded["launcher.log"].try(nil, function(x) return x * 2 end, 21) == 42)
+        -- A worker gets the REAL log module, and still does not write the
+        -- save: main owns that file, and a line logged in a state that does
+        -- not draw is handed to the state that does. A stub here is what made
+        -- work done in a worker invisible on screen.
+        local worker_log = loaded["launcher.log"]
+        -- A worker is not the state that draws. Said here rather than
+        -- inherited from whatever ran before this file.
+        local owned = worker_log.owns_console
+        worker_log.owns_console = false
+        T.check("a worker is given the real log module",
+                worker_log == require("launcher.log")
+                and worker_log.SINK ~= nil)
+        T.check("and it is not the state that draws",
+                worker_log.owns_console == false)
+        local before = H.log() or ""
+        worker_log.log("from inside a worker")
+        T.check("a line logged there is queued for the console",
+                #(H.channels[worker_log.SINK] or {}) == 1)
+        T.check("and it did not append to the save",
+                (H.log() or "") == before)
+        T.check("a stage is said but not claimed to be durable",
+                worker_log.stage("probe") == "probe"
+                and #(H.channels[worker_log.SINK] or {}) == 2
+                and (H.log() or "") == before)
+        T.check("the log still runs what it is handed",
+                worker_log.try(nil, function(x) return x * 2 end, 21) == 42)
+        worker_log.owns_console = owned
         T.check("launcher.fingerprint reports the worker build",
                 loaded["launcher.fingerprint"].compute() == "test-worker")
         T.check("shims refuse without a victim",

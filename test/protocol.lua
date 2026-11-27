@@ -538,6 +538,8 @@ return function(T,H)
         -- Durable stage records: append-only trail + injected committer
         do
             local log=require("launcher.log")
+            -- The state that draws is the one that writes these files.
+            log.claim_console()
             H.files["launcher_stage.txt"]=nil
             local committed={}
             check("stage records append and commit",

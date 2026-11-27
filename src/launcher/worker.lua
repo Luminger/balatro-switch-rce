@@ -147,21 +147,13 @@ function M.install_shims(env)
                       log = {build_id = env.build_id or "worker"}}
     env.setglobal("__LAUNCHER", launcher)
     local loaded = env.loaded or package.loaded
-    -- Nothing in a worker may append to the save's log: the main thread
-    -- owns that file, and a second writer is an open question (see the
-    -- plan's REV-4). Status goes back over a channel instead.
-    loaded["launcher.log"] = {
-        ---@return nil
-        log = function() end,
-        ---@return nil
-        phase = function() end,
-        ---@param _ any the log table the real module takes as self
-        ---@param f function
-        ---@param ... any
-        ---@return any ... whatever f returned
-        try = function(_, f, ...) return f(...) end,
-        ---@return nil
-        stage = function() end}
+    -- The REAL log module, because it is now safe here: a state that does
+    -- not own the console hands its lines to the state that does and writes
+    -- no files, so the save keeps exactly one writer.
+    --
+    -- It used to be a stub whose log() did nothing, which is why work done in
+    -- a worker was invisible on screen.
+    loaded["launcher.log"] = require("launcher.log")
     loaded["launcher.fingerprint"] = {
         ---@return string build_id
         compute = function() return env.build_id or "worker" end}

@@ -112,6 +112,15 @@ function M.stage(name, detail)
     name = tostring(name)
     local line = ("%s  STAGE %s %s"):format(M.timestamp(), name,
         detail ~= nil and tostring(detail) or "")
+    -- A state that does not own the console does not write the save's files
+    -- either: one writer, and it is the state that draws. The stage is still
+    -- SAID, so it stays visible, but it is not claimed to be durable - there
+    -- is no committer in that state to confirm it.
+    if not M.owns_console then
+        M.log("STAGE " .. name .. " " ..
+              (detail ~= nil and tostring(detail) or ""))
+        return name
+    end
     local fs = filesystem()
     if fs and fs.append then pcall(fs.append, STAGE_FILE, line .. "\n") end
     if committer then
