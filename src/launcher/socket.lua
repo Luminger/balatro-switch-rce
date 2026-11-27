@@ -241,7 +241,9 @@ function M.new(ffi, victim, info, dispatch)
     --   send -> positive byte count | nil,error; close always attempts cleanup.
     ---@return launcher.socket.transport
     function self:transport()
-        ---@type launcher.socket.transport
+        -- Not a transport yet: it becomes one as the calls below are
+        -- attached. Claiming the finished type on the empty table asserted
+        -- something untrue at that line, and the checker was right to say so.
         local io = {}
         ---@param listener number the listening descriptor
         ---@return number? fd

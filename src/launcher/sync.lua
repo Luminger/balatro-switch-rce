@@ -118,9 +118,13 @@ end
 ---@return string? reason
 local function gate(ffi, address, want_hex)
     local p = ffi.cast("const uint8_t *", ffi.cast("uintptr_t", address))
-    local got = {}
-    for i = 0, (#want_hex / 2) - 1 do got[#got + 1] = ("%02x"):format(tonumber(p[i])) end
-    got = table.concat(got)
+    local digits = {}
+    for i = 0, (#want_hex / 2) - 1 do
+        digits[#digits + 1] = ("%02x"):format(tonumber(p[i]))
+    end
+    -- The bytes read, as one string. Its own name, because the table they
+    -- were collected in is not the same thing as the text they spell.
+    local got = table.concat(digits)
     if got ~= want_hex then
         return nil, ("byte gate failed: %s, expected %s"):format(got, want_hex)
     end
@@ -206,7 +210,8 @@ function M.bind(ffi, call, info, opts)
         return ffi.cast("void *", ffi.cast("uintptr_t", address))
     end
 
-    ---@type launcher.sync.primitives
+    -- Becomes the primitive set as each call is attached below; the empty
+    -- table is not one yet.
     local self = {barrier_offset = offset}
 
     ---@return nil

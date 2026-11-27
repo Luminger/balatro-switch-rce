@@ -162,7 +162,16 @@ local function used(ring)
 end
 
 ---@return nil
-local function nop() end
+-- The stand-in for a primitive this build does not have.
+--
+-- It takes whatever its real counterparts take, because it is called in
+-- their place: a barrier takes nothing, a wake takes an address and a count.
+-- Declared as taking nothing, it reported every one of those call sites as
+-- passing too many arguments, and the honest reading of that report is that
+-- the stand-in's signature was wrong, not the calls.
+---@param ... any whatever the primitive being stood in for accepts
+---@return nil
+local function nop(...) end
 
 -- --------------------------------------------------------------- producer
 

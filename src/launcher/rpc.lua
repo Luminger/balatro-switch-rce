@@ -35,6 +35,15 @@ local DEFAULT_MAX_REPLY = 1024 * 1024
 -- it back (docs/rpc-protocol.md). An entry is recorded BEFORE the request
 -- runs: journal_begin fills seq, state and t0, and the reply fields stay
 -- absent while state is "running".
+-- WHAT A CALLER SUPPLIES, which is not a whole record: the sequence number,
+-- the state and the start time are this server's to assign, and a caller that
+-- set them would be claiming facts it cannot know. Declaring the argument as
+-- the finished record reported every correct call site as incomplete.
+---@class launcher.rpc.journal_request
+---@field method string the method name, "?" until the payload parses
+---@field digest string FNV-1a of the payload
+---@field size number? payload bytes, absent for a frame rejected before it was read
+
 ---@class launcher.rpc.journal_entry
 ---@field seq number per-server request number, 1-based and monotonic
 ---@field method string the method name, "?" until the payload parses
@@ -205,13 +214,19 @@ function M.new(io, listener, options)
         end
     end
 
-    ---@param entry launcher.rpc.journal_entry method, size and digest of a received payload
-    ---@return launcher.rpc.journal_entry entry the same table, with seq, state and t0 set
-    local function journal_begin(entry)
+    ---@param entry launcher.rpc.journal_request what the caller knows: the
+    ---       method, the payload size and its digest
+    ---@return launcher.rpc.journal_entry entry the same table, now a complete
+    ---        record with its sequence number, state and start time set here
+    local function journal_begin(request)
         self.journal_seq = self.journal_seq + 1
-        entry.seq = self.journal_seq
-        entry.state = "running"
-        entry.t0 = self.clock()
+        -- The request becomes the record here: the three facts only this
+        -- server knows are filled in, and from this line on it IS a journal
+        -- entry rather than a description of one.
+        ---@type launcher.rpc.journal_entry
+        local entry = {method = request.method, digest = request.digest,
+                       size = request.size, seq = self.journal_seq,
+                       state = "running", t0 = self.clock()}
         self.journal[#self.journal + 1] = entry
         if #self.journal > JOURNAL_MAX then table.remove(self.journal, 1) end
         if self.on_stage and (entry.size or 0) > 4096 then

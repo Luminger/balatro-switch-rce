@@ -7,7 +7,9 @@
   ],
   "diagnostics.groupFileStatus": {
     "type-check": "Any",
-    "luadoc": "Any"
+    "luadoc": "Any",
+    "unbalanced": "Any",
+    "strict": "Any"
   },
   "diagnostics.severity": {
     "assign-type-mismatch": "Error",
@@ -15,7 +17,11 @@
     "return-type-mismatch": "Error",
     "undefined-field": "Error",
     "inject-field": "Error",
-    "undefined-doc-name": "Error"
+    "undefined-doc-name": "Error",
+    "missing-parameter": "Error",
+    "redundant-parameter": "Error",
+    "missing-fields": "Error",
+    "cast-local-type": "Error"
   },
   "workspace.library": [
     "types"

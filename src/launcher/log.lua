@@ -121,13 +121,18 @@ function M.stage(name, detail)
         end
         -- A failed commit is recorded, never fatal: the launcher keeps
         -- serving and the stage trail names the durability gap.
-        why = why or committed
+        -- The committer's own words when it gave any, otherwise whatever it
+        -- returned in their place. Kept in its own name rather than written
+        -- back over the reason: the two are different types, and reusing one
+        -- variable for both made the record's type a lie about what a caller
+        -- gets back.
+        local reason = why ~= nil and why or committed
         if fs and fs.append then
             pcall(fs.append, STAGE_FILE,
                 ("%s  STAGE-COMMIT-FAILED %s %s\n")
-                    :format(M.timestamp(), name, why))
+                    :format(M.timestamp(), name, tostring(reason)))
         end
-        return nil, why
+        return nil, reason
     end
     return name
 end

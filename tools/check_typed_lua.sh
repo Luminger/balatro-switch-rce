@@ -57,12 +57,18 @@ fi
 # to a green run over correct code, so prove the difference every time.
 cp "$ROOT/test/typed/invalid_launcher.lua" "$TMP/invalid_launcher.lua"
 check
+# Counted by the codes the control actually plants, INCLUDING arity: a
+# counter with a hand-written list of codes silently ignores any mistake the
+# list predates, which is how a planted missing-parameter case read as a
+# control that had not fired.
 fired=$(jq '[.[][] | select(.code == "param-type-mismatch"
                             or .code == "undefined-field"
-                            or .code == "assign-type-mismatch")] | length' \
+                            or .code == "assign-type-mismatch"
+                            or .code == "missing-parameter"
+                            or .code == "redundant-parameter")] | length' \
   "$TMP/log/check.json")
-if [[ "${fired:-0}" -lt 3 ]]; then
-  echo "LuaLS missed the negative control (fired=${fired:-0}, expected >= 3):" >&2
+if [[ "${fired:-0}" -lt 4 ]]; then
+  echo "LuaLS missed the negative control (fired=${fired:-0}, expected >= 4):" >&2
   tail -20 "$TMP/output" >&2
   exit 1
 fi

@@ -25,6 +25,10 @@
 ---@field getCount fun(self: love.Channel): integer
 ---@field peek fun(self: love.Channel): any
 ---@field supply fun(self: love.Channel, value: any, timeout?: number): boolean
+-- Discard everything queued. A handshake that must start from an empty
+-- channel depends on it, so its absence here reported correct code as
+-- wrong - in two separate modules.
+---@field clear fun(self: love.Channel)
 
 ---@class love.Thread
 ---@field start fun(self: love.Thread, ...: any)
