@@ -28,9 +28,24 @@ local LOG_FILE, PHASE_FILE = "launcher_log.txt", "launcher_phase.txt"
 -- not for correlating with another machine's clock.
 ---@type number?, number?
 local anchor_wall, anchor_mono = nil, nil
+---@type (fun(): number)?
+local supplied_clock = nil
+
+-- A worker without love.timer must install its own verified monotonic clock.
+-- Reset this state's anchor when the clock changes; an os.clock anchor from
+-- before the worker was ready is not in the native timer's epoch.
+---@param clock (fun(): number)? nil restores the state's default clock
+---@return boolean installed
+function M.set_clock(clock)
+    assert(clock == nil or type(clock) == "function", "a clock is a function")
+    supplied_clock = clock
+    anchor_wall, anchor_mono = nil, nil
+    return supplied_clock ~= nil
+end
 
 ---@return number seconds a clock that only moves forward
 local function monotonic()
+    if supplied_clock then return supplied_clock() end
     if love and love.timer and love.timer.getTime then return love.timer.getTime() end
     return os.clock()
 end

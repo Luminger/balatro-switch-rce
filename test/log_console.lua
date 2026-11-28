@@ -34,6 +34,21 @@ return function(T,H)
         end
         return true
     end)())
+    -- A worker has no love.timer, and os.clock is fixed on the target.
+    -- Its verified native timer is injected without changing main's clock.
+    local synthetic = 10
+    ---@return number
+    local function worker_clock() return synthetic end
+    log.set_clock(worker_clock)
+    local first = log.timestamp()
+    synthetic = synthetic + 0.625
+    local second = log.timestamp()
+    synthetic = synthetic + 0.625
+    local third = log.timestamp()
+    check("injected worker clock advances seconds and milliseconds",
+          first ~= second and second ~= third and
+          second:sub(-4) == ".625" and third:sub(-4) == ".250")
+    log.set_clock(nil)
     check("no boot count or uptime",not H.files["launcher_boots.txt"]
           and not H.log():find("uptime") and not H.log():find("boot #"))
     check("manifest identifies installed Lua",#log.manifest==3 and log.build_id:match("^%x%x%x%x%x%x%x%x$"))
