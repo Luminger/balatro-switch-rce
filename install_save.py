@@ -184,7 +184,7 @@ def stage(client: BlRpcClient, verbose: bool = True) -> None:
     """Push the console side into the running VM."""
     for name in STAGED:
         source = (HERE / "src" / "launcher" / f"{name}.lua").read_text()
-        client.stage_module(f"launcher.{name}", source)
+        client.stage_module(f"launcher.{name}", source, timeout=20)
         if verbose:
             print(f"  staged launcher.{name} ({len(source)} bytes)")
 
@@ -237,7 +237,7 @@ return table.concat(out, "\\n")
 
 def survey(client: BlRpcClient) -> tuple[dict, list[dict]]:
     """Ask the console for its title identity and its accounts."""
-    reply = client.eval(SURVEY, target="main", timeout=180)
+    reply = client.eval(SURVEY, target="main", timeout=20)
     if not isinstance(reply, str) or reply.startswith("ERR"):
         raise SystemExit(f"console survey failed: {reply}")
     title: dict = {}
@@ -289,7 +289,7 @@ def write_batch(client: BlRpcClient, uid: str, running_uid: str, archive: Archiv
         'out[#out+1] = ("HANDLES\\t%d\\t%d"):format(#released.closed, #released.failed)',
         'return table.concat(out, "\\n")',
     ]
-    reply = client.eval("\n".join(pieces), target="main", timeout=300)
+    reply = client.eval("\n".join(pieces), target="main", timeout=20)
     if not isinstance(reply, str):
         raise SystemExit(f"unexpected console reply: {reply!r}")
     if reply.startswith("ERR"):
@@ -318,7 +318,7 @@ def verify(client: BlRpcClient, uid: str, running_uid: str, archive: Archive,
         "session.close_all()",
         'return table.concat(out, "\\n")',
     ]
-    reply = client.eval("\n".join(pieces), target="main", timeout=300)
+    reply = client.eval("\n".join(pieces), target="main", timeout=20)
     if not isinstance(reply, str) or reply.startswith("ERR"):
         raise SystemExit(f"verification failed: {reply}")
 
@@ -367,7 +367,7 @@ def main() -> int:
         print(f"archive {archive.path.name}: {archive.game}, identity {archive.identity!r}, "
               f"{len(archive.files)} file(s), {archive.total} bytes")
 
-    with BlRpcClient(args.host, args.port, 300) as client:
+    with BlRpcClient(args.host, args.port, 20) as client:
         build = client.attest().get("build", "?")
         print(f"console build {build}")
         print("staging the console side:")
