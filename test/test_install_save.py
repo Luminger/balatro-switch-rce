@@ -144,7 +144,7 @@ class SlotSelection(unittest.TestCase):
                          "Sample 2")
 
     def test_nickname_match_is_case_insensitive_and_exact(self):
-        self.assertEqual(install_save.choose_slot(self.records(), "Sample")["nickname"],
+        self.assertEqual(install_save.choose_slot(self.records(), "sample")["nickname"],
                          "Sample")
 
     def test_refuses_the_running_account_by_name(self):
