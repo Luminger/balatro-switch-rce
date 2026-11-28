@@ -51,31 +51,13 @@ return function(T,H)
               resolve.detection(registry.by_id("arco-v0+v1.2.0"),
                                 nil,"deadbeef") ==
               "Arco v0+v1.2.0 / launcher deadbeef")
-        check("profiles declare the identity their title sets",
+        check("save-root directory remains available for save access",
               balatro.identity==".lovegame")
-
-        H.identity=".lovegame"
-        check("the matching identity raises no conflict",
-              resolve.identity_conflict(balatro)==nil)
-
-        -- A different KNOWN game's identity means the signature collided,
-        -- and those offsets must not be used.
-        local saved=registry.profiles
-        registry.profiles={balatro,{id="other-v1",game="other",
-                                    identity=".other",present=0x1000,
-                                    expect={present_head="ab"}}}
-        H.identity=".other"
-        local conflict=resolve.identity_conflict(balatro)
-        check("another game's identity refuses the profile",
-              conflict~=nil and tostring(conflict):find("belongs to other",1,true)~=nil)
-
-        -- An unknown identity is not evidence of a mismatch: refusing on it
-        -- would strand a title the signature and MOD0 gates vouched for.
-        H.identity=".something-new"
-        check("an unrecognised identity is accepted, not refused",
-              resolve.identity_conflict(balatro)==nil)
-        registry.profiles=saved
-        H.identity=".lovegame"
+        local source=assert(io.open("src/launcher/resolve.lua")):read("*a")
+        check("game detection never consults a save identity label",
+              resolve.identity_conflict==nil
+              and not source:find("getIdentity",1,true)
+              and source:find("select_profile(ffi, anchor)",1,true)~=nil)
     end
 
     -- The resolved image has to carry everything a consumer reads off it.

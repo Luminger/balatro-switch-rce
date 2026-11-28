@@ -250,8 +250,8 @@ M.profiles = {
     {
         id = "balatro-1.0.1o",
         game = "balatro",
-        -- The save identity the title itself sets; see games.py, which build.py
-        -- cross-checks against this so the two cannot drift apart.
+        -- Save-root directory for FS access and archives, not a game detector.
+        -- build.py cross-checks it against games.py.
         identity = ".lovegame",
         -- The application id a save belongs to; build.py cross-checks it
         -- against games.py, like the identity above.
@@ -359,8 +359,8 @@ M.profiles = {
     {
         id = "balatro-1.0.1f",
         game = "balatro",
-        -- The save identity the title itself sets; see games.py, which build.py
-        -- cross-checks against this so the two cannot drift apart.
+        -- Save-root directory for FS access and archives, not a game detector.
+        -- build.py cross-checks it against games.py.
         identity = ".lovegame",
         app_id = 0x0100CD801CE5E000,
         display = "Balatro 1.0.1f",

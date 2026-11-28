@@ -86,40 +86,9 @@ local function select_profile(ffi, anchor)
         :format(actual:sub(1, 16), table.concat(tried, ", "))
 end
 
--- One payload serves every supported title, so the `present` signature is
--- what picks the image. Those signatures differ only in one adrp immediate,
--- so a future build of one game could in principle collide with another's.
---
--- The save identity is set by the title itself, which makes it independent
--- evidence. If it names a DIFFERENT known game than the profile we picked,
--- the match was a collision and these offsets must not be used. An identity
--- we do not recognise is NOT evidence of a mismatch, so it is accepted and
--- logged: refusing on it would strand a title the signature gate, the MOD0
--- checks and the memcpy gate have all vouched for.
----@param profile table the profile the code signature selected
----@return string? conflict why these offsets must not be used
-function M.identity_conflict(profile)
-    local fs = love and love.filesystem
-    local get = fs and fs.getIdentity
-    if type(get) ~= "function" then return nil end
-    local ok, identity = pcall(get)
-    if not ok or type(identity) ~= "string" or identity == "" then return nil end
-
-    local owner
-    for _, candidate in ipairs(offsets.profiles) do
-        if candidate.identity == identity then owner = candidate.game; break end
-    end
-    if owner and profile.game and owner ~= profile.game then
-        return ("save identity %q belongs to %s, but the code signature "
-                .. "selected %s (%s): refusing to use its offsets")
-            :format(identity, owner, profile.id, tostring(profile.game))
-    end
-    if not owner then
-        log.warn("GAME", ("unrecognised save identity %q; continuing on " ..
-                 "the code signature alone"):format(identity))
-    end
-    return nil
-end
+-- The executable signature selects the game. A LÖVE save-root label is a
+-- filesystem convention, not independent evidence about the code image.
+-- It must never override or second-guess the verified native profile.
 
 -- One successful detection line: game, independently read version when
 -- available, and the save build. Module bases remain in the returned image
@@ -145,7 +114,7 @@ end
 ---@field profile string      profile id, e.g. "balatro-1.0.1o"
 ---@field game string?        game key the profile names, e.g. "balatro"
 ---@field version string?     romfs version string; a hint, never a key
----@field identity string?    save identity directory the title sets
+---@field identity string?    declared save-root directory, not a game detector
 ---@field app_id integer?      application id a save belongs to
 ---@field main_base integer   resolved base of the main module
 ---@field sdk_base integer    resolved base of the nnSdk module
@@ -174,9 +143,6 @@ function M.resolve(ffi)
     if not b.present then
         return nil, ("profile %s names no present offset"):format(tostring(b.id))
     end
-
-    local mismatch = M.identity_conflict(b)
-    if mismatch then return nil, mismatch end
 
     log.phase("resolve:main")
     local main_base = anchor - b.present

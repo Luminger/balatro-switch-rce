@@ -519,13 +519,10 @@ local function start_network(ffi, info)
     M.listeners=order
     -- Each service owns its own ready event, regardless of whether it runs
     -- on main or a worker. NET names only their shared listener state.
-    log.success("RPC", ("ready %s:%d (%s)"):format(socket.ip or "?",REPL_PORT,
-        M.rpc_worker and string.format("worker, timer %.4f MHz",
-            (M.rpc_worker.timer_hz or 0)/1e6) or "main thread"))
-    log.success("FTP", ("ready %s:%d / PASV :%d (%s)"):format(
-        socket.ip or "?",FTP_PORT,PASV_PORT,
-        M.ftp_worker and "worker, filesystem lock shared" or "main thread"))
-    log.success("NET", "listeners ready, no auth")
+    log.success("RPC", ("ready %s:%d"):format(socket.ip or "?",REPL_PORT))
+    log.success("FTP", ("ready %s:%d / PASV :%d"):format(
+        socket.ip or "?",FTP_PORT,PASV_PORT))
+    log.warn("NET", "RPC and FTP have no authentication")
     M.recovering,M.net_pending_logged,M.last_retry_error,M.io_errors,M.wake_pending=
         false,false,nil,0,false
     M.next_ip_check=love.timer.getTime()+IP_CHECK_SECONDS
