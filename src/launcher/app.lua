@@ -522,7 +522,6 @@ local function start_network(ffi, info)
     log.success("RPC", ("ready %s:%d"):format(socket.ip or "?",REPL_PORT))
     log.success("FTP", ("ready %s:%d / PASV :%d"):format(
         socket.ip or "?",FTP_PORT,PASV_PORT))
-    log.warn("NET", "RPC and FTP have no authentication")
     M.recovering,M.net_pending_logged,M.last_retry_error,M.io_errors,M.wake_pending=
         false,false,nil,0,false
     M.next_ip_check=love.timer.getTime()+IP_CHECK_SECONDS
@@ -584,15 +583,13 @@ local function bring_up()
                     accessor, why = save_commit.find_save_accessor(ffi, info)
                     if not accessor then
                         state = "unavailable"
-                        log.warn("SYS", "durable stage committer unavailable: "
-                            .. tostring(why))
+                        log.warn("SYS", "Crash breadcrumbs may be lost: " ..
+                                 tostring(why))
                     else
                         commit = M.call.declare("uint32_t", {"void *"},
                             info.sdk_base + info.off.save_commit)
                         accessor_box[1] = accessor
                         state = "armed"
-                        log.info("SYS", "durable stage committer armed "
-                            .. "(save accessor via mount table)")
                     end
                 end
                 if state ~= "armed" then return nil, why or "unavailable" end
@@ -603,8 +600,7 @@ local function bring_up()
                 return true
             end)
         else
-            log.warn("SYS", "durable stage committer module missing: "
-                .. tostring(save_commit))
+            log.warn("SYS", "Crash breadcrumbs unavailable: save commit module missing")
         end
     end
     -- LÖVE's window screensaver flag is not Horizon's auto-sleep setting.

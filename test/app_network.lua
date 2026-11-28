@@ -65,15 +65,14 @@ return function(T,H)
           and not row:find("LIVE",1,true)
           and not row:find("draw")
           and not row:find("ffi"))
-    check("network warns plainly that services lack authentication",
-          H.log():find("no authentication",1,true)
+    check("network startup has no repetitive authentication banner",
+          not H.log():find("no authentication",1,true)
           and not H.log():lower():find("trusted",1,true)
           and not H.log():lower():find("any host",1,true)
           and not H.log():lower():find("full control",1,true))
-    check("network readiness keeps RPC, FTP and NET as separate facilities",
+    check("network readiness keeps RPC and FTP in their own facilities",
           H.log():find("S [RPC] ready",1,true) and
           H.log():find("S [FTP] ready",1,true) and
-          H.log():find("W [NET] RPC and FTP have no authentication",1,true) and
           not H.log():find("worker, timer",1,true) and
           not H.log():find("filesystem lock shared",1,true) and
           not H.log():find("[RPCW]",1,true) and
