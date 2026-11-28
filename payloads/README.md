@@ -29,12 +29,16 @@ return {
 | `ctx.launcher`| the launcher table (`__LAUNCHER`): state, console, services     |
 | `ctx.info`    | the resolved image: `sdk_base`, `off`, `profile`, `game`        |
 | `ctx.ffi`     | the VM's ffi module                                             |
-| `ctx.log`     | `launcher.log`, for lines that should reach the console          |
+| `ctx.log`     | `launcher.log`: `info`, `warn`, `error`, `success` (facility, text) |
 | `args`        | the CLI's positional arguments, as strings                      |
 
 `ctx.info` is `nil` when the running binary was not recognised: the console
 and RPC deliberately still serve in that state, so a payload that needs
 native calls has to say so itself.
+
+Log records include an explicit one-letter severity and a separate facility,
+for example `ctx.log.info("APP", "ready")` → `I [APP] ready`. Facilities are
+closed and `[OPERATOR]` is reserved for actionable messages.
 
 Raising is fine - the RPC layer returns the error and a traceback. Returning
 `nil, "reason"` is for conditions the payload expects and can explain.

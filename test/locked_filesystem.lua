@@ -129,7 +129,7 @@ return function(T, H)
         -- The state that draws is the one that writes the file; elsewhere a
         -- line is handed over instead, so this says which state it is.
         log.claim_console()
-        log.log("hello")
+        log.info("APP", "hello")
         T.check("the log writes through the installed filesystem",
                 #calls > 0 and calls[1][1] == "append")
         log.set_filesystem(nil)

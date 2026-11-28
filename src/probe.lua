@@ -26,7 +26,7 @@ end
 local out = {}
 ---@param s string one diagnostic line, also echoed to the launcher log
 ---@return nil
-local function w(s) out[#out+1] = s; log.log("[PROBE] " .. s) end
+local function w(s) out[#out+1] = s; log.info("PROBE", s) end
 
 local ver = love.filesystem.read("version.jkr")
 w("version_jkr = " .. tostring(ver or "nil"):gsub("\n", " | "))

@@ -18,6 +18,7 @@ the save-identity directory.
 
 ![Launcher status screen after the network came up](docs/screenshot.png)
 
+
 ## What this is
 
 - **A proof of concept, not a product.** It demonstrates that a Switch

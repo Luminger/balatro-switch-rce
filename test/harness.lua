@@ -44,7 +44,13 @@ function H.install()
         log.set_committer(nil)
     end
 
-    H.drawn, H.printed, H.rects = 0, {}, {}
+    H.drawn, H.printed, H.rects, H.color = 0, {}, {}, nil
+    ---@param r number
+    ---@param g number
+    ---@param b number
+    ---@param a number
+    ---@return nil
+    local function record_color(r,g,b,a) H.color={r,g,b,a} end
     H.canvas_blits, H.deny_canvas, H.active_canvas = 0, false, nil
     _G.love = {
         filesystem = {
@@ -151,7 +157,7 @@ function H.install()
                 for _, gl in ipairs(obj.glyphs or {}) do chars[#chars+1]=gl.ch end
                 H.printed[#H.printed+1] = {text=table.concat(chars),x=x,y=y,
                                              baked=true,glyphs=#(obj.glyphs or {}),
-                                             on_canvas=on_canvas}
+                                             on_canvas=on_canvas,color=H.color}
             end,
             setFont = function() end, setShader = function() end,
             newCanvas = function(w, h)
@@ -159,7 +165,8 @@ function H.install()
                 return { is_canvas = true, w = w, h = h }
             end,
             setCanvas = function(c) H.active_canvas = c end,
-            setBlendMode = function() end, origin = function() end, setColor = function() end,
+            setBlendMode = function() end, origin = function() end,
+            setColor = record_color,
             ---@return nil
             clear = function() end,
             -- Recorded so layout tests can assert bands and rules, not just text.
@@ -171,14 +178,14 @@ function H.install()
                 H.drawn = H.drawn + 1
                 local on_canvas = H.active_canvas ~= nil
                 H.printed[#H.printed+1] = {text=tostring(text),x=x,y=y,
-                                          on_canvas=on_canvas}
+                                          on_canvas=on_canvas,color=H.color}
             end,
             printf = function(text,x,y,limit,align)
                 H.drawn = H.drawn + 1
                 local on_canvas = H.active_canvas ~= nil
                 H.printed[#H.printed+1] = {text=tostring(text),x=x,y=y,
                                              limit=limit,align=align,
-                                             on_canvas=on_canvas}
+                                             on_canvas=on_canvas,color=H.color}
             end,
             present = function() H.presented = H.presented + 1 end,
             isActive = function() return true end,

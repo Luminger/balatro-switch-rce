@@ -62,7 +62,7 @@ function M.install(handlers)
                 local ok, err = pcall(real, dt, ...)
                 if not ok then
                     M.app_update_dead = true
-                    log.log("[bl] app update disabled after: " .. tostring(err))
+                    log.error("APP", "app update disabled after: " .. tostring(err))
                 end
             end
         end
@@ -101,7 +101,7 @@ function M.install(handlers)
                     M.console_failed = false  -- re-arm: report every failure
                 elseif not M.console_failed then
                     M.console_failed = true
-                    log.log("[ERROR] console draw: " .. tostring(err))
+                    log.error("APP", "console draw: " .. tostring(err))
                 end
             end
             return true
@@ -170,7 +170,7 @@ function M.install(handlers)
         return function(t, err)
             M.thread_errors = M.thread_errors + 1
             log.phase("thread-error")
-            log.log(("[bl] thread error (%s): %s"):format(tostring(t), tostring(err)))
+            log.error("APP", ("thread error (%s): %s"):format(tostring(t), tostring(err)))
         end
     end
 
@@ -179,8 +179,8 @@ function M.install(handlers)
         ---@param msg any the error LÖVE was about to report and exit on
         ---@return nil
         return function(msg)
-            pcall(log.log, "[bl] FATAL " .. tostring(msg))
-            pcall(log.log, tostring(debug.traceback("", 2)))
+            pcall(log.error, "APP", "FATAL " .. tostring(msg))
+            pcall(log.error, "APP", tostring(debug.traceback("", 2)))
             console.visible = true
             ---@return nil
             pcall(function()
@@ -223,7 +223,7 @@ function M.install(handlers)
                 -- own, so the hook was never recovered for the life of
                 -- the process.
                 M.ours[k], M.installed[k] = nil, false
-                log.log(("[bl] wrapping love.%s failed: %s")
+                log.error("APP", ("wrapping love.%s failed: %s")
                     :format(tostring(k), tostring(wrapped)))
             end
             return
@@ -279,7 +279,7 @@ function M.verify()
             if ok then
                 rawset(love_t, k, wrapped)
                 M.ours[k] = wrapped
-                log.log("[bl] re-wrapped love." .. k .. " (it had been replaced)")
+                log.info("APP", "re-wrapped love." .. k .. " (it had been replaced)")
             end
         end
     end

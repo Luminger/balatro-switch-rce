@@ -25,9 +25,9 @@ return function(T,H)
         love.graphics.getHeight=function() return h end
         log.lines={}
         for _,line in ipairs(stamp.manifest_lines(log.manifest,3)) do
-            log.lines[#log.lines+1]=log.timestamp().."  [HASH] "..line
+            log.lines[#log.lines+1]=log.timestamp().."  I [HASH] "..line
         end
-        for i=1,120 do log.lines[#log.lines+1]=log.timestamp().."  [RPC] event "..i end
+        for i=1,120 do log.lines[#log.lines+1]=log.timestamp().."  I [RPC] event "..i end
         H.printed={};H.rects={}
         console.draw(status)
         local L=console.layout

@@ -55,6 +55,7 @@ local C = {
     accent={0.93,0.20,0.68,1}, green={0.45,1.00,0.68,1},
     cyan={0.46,0.88,1.00,1}, pale={0.89,0.85,0.95,1},
     dim={0.62,0.57,0.70,1}, error={1.00,0.44,0.48,1},
+    warn={1.00,0.75,0.28,1}, operator={1.00,0.28,0.04,1},
 }
 ---@param g love.graphics
 ---@param c number[] rgba, as the C palette stores it
@@ -93,9 +94,6 @@ local function font(height)
     for c = 32, 126 do
         local glyph = face:getWidth(string.char(c))
         if glyph > cellw then cellw = glyph end
-    end
-    if mono.face ~= source then
-        log.log(("[UI] console font %s at %dpx, cell %dpx"):format(source, size, cellw))
     end
     M.font, M.font_size = face, size
     mono.font, mono.size, mono.cellw, mono.face = face, size, cellw, source
@@ -222,7 +220,7 @@ end
 ---@param limit integer columns available for the whole row
 ---@return integer indent in cells
 local function indent_for(line, limit)
-    local tagged = line:match("^%d%d:%d%d:%d%d%.%d%d%d%s+%[%w+%]%s")
+    local tagged = line:match("^%d%d:%d%d:%d%d%.%d%d%d%s+[IWES]%s+%[%w+%]%s")
     local indent = tagged and #tagged
         or (line:match("^%d%d:%d%d:%d%d%.%d%d%d%s+") and #line:match("^%d%d:%d%d:%d%d%.%d%d%d%s+"))
         or M.WRAP_INDENT
@@ -297,15 +295,14 @@ end
 ---@param line string
 ---@return number[] rgba
 local function event_color(line)
-    if line:find("[ERROR]",1,true) or line:find("FATAL",1,true) or
-       line:find("FAILED",1,true) or line:find("network-error",1,true) then return C.error end
-    if line:find("[HASH]",1,true) then return C.cyan end
-    if line:find("[UI]",1,true) or line:find("[IMG]",1,true) then return C.cyan end
-    if line:find("[RPC]",1,true) then return C.accent end
-    if line:find("[FTP]",1,true) then return C.cyan end
-    if line:find("[net]",1,true) or line:find("[NET]",1,true) or
-       line:find("ready",1,true) then return C.green end
-    if line:find("[BOOT]",1,true) then return C.pale end
+    -- Facility is the bracketed source; severity is the preceding single
+    -- letter. No parsing of prose such as "ready" or "FAILED" to guess an
+    -- outcome. The operator action tag alone owns its reserved color.
+    if line:find("[OPERATOR]",1,true) then return C.operator end
+    local level = line:match("^%d%d:%d%d:%d%d%.%d%d%d%s+([IWES])%s+%[%w+%]")
+    if level == "E" then return C.error end
+    if level == "W" then return C.warn end
+    if level == "S" then return C.green end
     return C.dim
 end
 

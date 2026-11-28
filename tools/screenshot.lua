@@ -136,9 +136,15 @@ package.path = ROOT .. "/src/?.lua;" .. package.path
 -- The binary image resolves to the known Switch 1 profile...
 local info = { sdk_base = 0x10000000,
                off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk }
+local detected = require("launcher.resolve").detection
 package.loaded["launcher.resolve"] = {
     version = function() return "1.0.1f-FULL" end,
-    resolve = function() return info end,
+    resolve = function()
+        local logger = require("launcher.log")
+        logger.success("GAME", detected({game="balatro",id="balatro-1.0.1f"},
+                                        "1.0.1f-FULL",logger.build_id))
+        return info
+    end,
 }
 -- ...and nifm/bsd come up immediately on a known address.
 package.loaded["launcher.socket"] = { new = function()
@@ -165,7 +171,7 @@ local function frame()
 end
 
 frame() -- first frame: status bar painted before fingerprinting
-frame() -- identifying: banner + per-file [HASH] manifest
+frame() -- identifying: build identity computed; no duplicate boot banner
 assert(app.state == "identifying", "state after frame 2: " .. tostring(app.state))
 capturing = true
 frame() -- bring_up: listeners up, serving status drawn

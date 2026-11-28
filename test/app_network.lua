@@ -70,6 +70,12 @@ return function(T,H)
           and not H.log():lower():find("trusted",1,true)
           and not H.log():lower():find("any host",1,true)
           and not H.log():lower():find("full control",1,true))
+    check("network readiness keeps RPC, FTP and NET as separate facilities",
+          H.log():find("S [RPC] ready",1,true) and
+          H.log():find("S [FTP] ready",1,true) and
+          H.log():find("S [NET] listeners ready",1,true) and
+          not H.log():find("[RPCW]",1,true) and
+          not H.log():find("[FTPW]",1,true))
     frames(2)
     check("listeners are not reopened every frame",listeners==3)
     local again=require("launcher.app").boot()

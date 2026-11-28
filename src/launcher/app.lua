@@ -101,7 +101,10 @@ local function events(tag)
     ---@return nil
     return function(kind, detail)
         if not LOUD[kind] then return end
-        log.log(("[%s] %s %s"):format(tag,kind,tostring(detail or "")))
+        local method = kind == "error" and log.error or
+                       (kind == "reject" or kind == "timeout") and log.warn or
+                       kind == "transfer" and log.success or log.info
+        method(tag, kind .. " " .. tostring(detail or ""))
     end
 end
 
@@ -113,12 +116,26 @@ local function startup_error(message)
         M.net_retry=love.timer.getTime()+1
         if message~=M.last_retry_error then
             M.last_retry_error=message
-            log.log("[NET] reconnect pending: "..message)
+            log.warn("NET", "reconnect pending: "..message)
         end
         return false
     end
-    log.log("[ERROR] "..message)
+    log.error("APP", message)
     return false
+end
+
+-- Worker status has a small protocol vocabulary. Its first word, not a
+-- substring of arbitrary prose, selects the severity; the service remains
+-- the same facility whether the event came from main or its worker.
+---@param facility string RPC or FTP
+---@param line string worker status record
+---@return nil
+local function worker_status(facility,line)
+    local kind=line:match("^(%u+)")
+    local method=(kind=="FATAL" or kind=="ERROR" or kind=="HALT")
+        and log.error or kind=="READY" and log.success or
+        kind=="STOPPED" and log.warn or log.info
+    method(facility,line)
 end
 
 -- Everything environment-specific about the RPC server lives here, so the
@@ -143,7 +160,7 @@ local function rpc_options()
         eval_env=function(out)
             ---@param ... any values the chunk printed, tab-joined into one line
             ---@return nil
-            local env={__LAUNCHER=M,log=log.log,print=function(...)
+            local env={__LAUNCHER=M,print=function(...)
                 local parts={}
                 for i=1,select("#",...) do
                     parts[#parts+1]=tostring(select(i,...))
@@ -177,10 +194,10 @@ end
 ---                        produced one
 ---@return nil
 local function report_worker_failure(tag, why, lines)
-    log.log(("[%s] worker did not start: %s"):format(tag, tostring(why)))
+    log.error(tag, "worker did not start: " .. tostring(why))
     if type(lines) == "table" then
         for _, line in ipairs(lines) do
-            log.log(("[%s]   %s"):format(tag, line))
+            log.info(tag, "startup: " .. line)
         end
     end
 end
@@ -203,7 +220,7 @@ end
 ---@return table? host rpc_host worker handle; nil means serve from this thread
 local function start_rpc(ffi, info, socket, _unused)
     if not (love.thread and love.thread.newThread) then
-        log.log("[RPC] love.thread unavailable; serving from the main thread")
+        log.warn("RPC", "love.thread unavailable; serving from the main thread")
         return nil
     end
     -- Starting a worker means READING IMAGE MEMORY: byte-gating the timer
@@ -216,8 +233,7 @@ local function start_rpc(ffi, info, socket, _unused)
     -- point the socket layer has made real calls through it on hardware;
     -- in a host-side harness with a stubbed base it never has.
     if not require("launcher.native_call").ready then
-        log.log("[RPC] native bridge unproven in this process; "
-            .. "serving from the main thread")
+        log.warn("RPC", "native bridge unproven; serving from the main thread")
         return nil
     end
     ---@return table? host
@@ -258,7 +274,7 @@ local function start_rpc(ffi, info, socket, _unused)
         })
     end)
     if not ok then
-        log.log("[RPC] worker start raised: " .. tostring(host))
+        log.error("RPC", "worker start raised: " .. tostring(host))
         return nil
     end
     if not host then
@@ -266,8 +282,7 @@ local function start_rpc(ffi, info, socket, _unused)
         -- main thread still works, but it loses the property the worker
         -- exists for, and that must never be silent.
         report_worker_failure("RPC", why or "unavailable", lines)
-        log.log("[RPC] serving from the MAIN THREAD "
-            .. "(no recovery channel if main wedges)")
+        log.warn("RPC", "serving from the main thread; no recovery if main blocks")
         return nil
     end
     log.stage("rpc-worker", ("port=%d hz=%.0f"):format(REPL_PORT,
@@ -299,8 +314,7 @@ end
 local function start_ftp(ffi, info, socket)
     if not (love.thread and love.thread.newThread) then return nil end
     if not require("launcher.native_call").ready then
-        log.log("[FTP] native bridge unproven in this process; "
-            .. "serving from the main thread")
+        log.warn("FTP", "native bridge unproven; serving from the main thread")
         return nil
     end
     ---@return table? host
@@ -334,12 +348,12 @@ local function start_ftp(ffi, info, socket)
         })
     end)
     if not ok then
-        log.log("[FTP] worker start raised: " .. tostring(host))
+        log.error("FTP", "worker start raised: " .. tostring(host))
         return nil
     end
     if not host then
         report_worker_failure("FTP", why or "unavailable", lines)
-        log.log("[FTP] serving from the MAIN THREAD")
+        log.warn("FTP", "serving from the main thread")
         return nil
     end
     -- From here main is no longer the only writer. Its log and stage
@@ -370,14 +384,18 @@ local function service_ftp_worker(host)
         local kind, detail = line:match("^EV (%S+) ?(.*)$")
         if kind then
             if LOUD[kind] then
-                log.log(("[FTP] %s %s"):format(kind, detail))
+                local method = kind == "error" and log.error or
+                               (kind == "reject" or kind == "timeout")
+                                   and log.warn or
+                               kind == "transfer" and log.success or log.info
+                method("FTP", kind .. " " .. detail)
             end
         else
-            log.log("[FTP] " .. line)
+            worker_status("FTP", line)
         end
     end)
     if host.stopped then
-        log.log("[FTP] worker stopped; no FTP until the next rebind")
+        log.warn("FTP", "worker stopped; unavailable until the next rebind")
         -- Main is the only writer again, so the lock is no longer needed
         -- and keeping it would mean blocking on a partner that is gone.
         log.set_filesystem(nil)
@@ -395,10 +413,10 @@ local function service_rpc_worker(host)
         -- RPC's own per-request events stay off the console for the same
         -- reason FTP's do: they are the busiest thing the launcher does
         -- and they say nothing an operator can act on.
-        log.log("[RPC] " .. line)
+        worker_status("RPC", line)
     end)
     if host.stopped then
-        log.log("[RPC] worker stopped; no RPC until the next rebind")
+        log.warn("RPC", "worker stopped; unavailable until the next rebind")
         M.rpc_worker = nil
         return
     end
@@ -443,14 +461,14 @@ local function start_network(ffi, info)
             socket.phase=nil
             if not M.net_pending_logged then
                 M.net_pending_logged=true
-                log.log("[NET] waiting for an IP; will continue without relaunch")
+                log.info("NET", "waiting for an IP; will continue without relaunch")
             end
             return false
         end
         socket.phase=nil
         return startup_error("network initialization: "..tostring(why))
     end
-    log.log("[NET] IP "..tostring(socket.ip).."; socket pool initialized")
+    log.info("NET", "IP "..tostring(socket.ip).."; socket pool initialized")
     -- One all-or-nothing bind: a partial bind would leak listeners, and a
     -- leaked listener holds its port until the process really restarts.
     -- No port is bound here yet. Each service binds its own in whichever
@@ -494,23 +512,20 @@ local function start_network(ffi, info)
         if M.rpc_worker then rpc_host.stop(M.rpc_worker,"startup failed") end
         M.rpc_worker=nil
         services.unbind(socket,order)
-        log.log("[ERROR] server construction: "..tostring(err))
+        log.error("NET", "server construction: "..tostring(err))
         return false
     end
     M.rpc_fd,M.ftp_fd,M.pasv_fd=fds.rpc,fds.ftp,fds.pasv
     M.listeners=order
-    -- One line each, naming the thing an operator cannot otherwise see:
-    -- which thread serves, and the timer frequency the worker measured
-    -- (its timeouts are scaled by it, so a wrong one is worth noticing).
-    if M.rpc_worker then
-        log.log(("[RPC] worker thread serving, timer %.4f MHz")
-            :format((M.rpc_worker.timer_hz or 0)/1e6))
-    end
-    if M.ftp_worker then
-        log.log(("[FTP] worker thread serving, filesystem lock shared with main"))
-    end
-    log.log(("[NET] RPC %s:%d / FTP %s:%d / PASV :%d ready, no auth")
-        :format(socket.ip or "?",REPL_PORT,socket.ip or "?",FTP_PORT,PASV_PORT))
+    -- Each service owns its own ready event, regardless of whether it runs
+    -- on main or a worker. NET names only their shared listener state.
+    log.success("RPC", ("ready %s:%d (%s)"):format(socket.ip or "?",REPL_PORT,
+        M.rpc_worker and string.format("worker, timer %.4f MHz",
+            (M.rpc_worker.timer_hz or 0)/1e6) or "main thread"))
+    log.success("FTP", ("ready %s:%d / PASV :%d (%s)"):format(
+        socket.ip or "?",FTP_PORT,PASV_PORT,
+        M.ftp_worker and "worker, filesystem lock shared" or "main thread"))
+    log.success("NET", "listeners ready, no auth")
     M.recovering,M.net_pending_logged,M.last_retry_error,M.io_errors,M.wake_pending=
         false,false,nil,0,false
     M.next_ip_check=love.timer.getTime()+IP_CHECK_SECONDS
@@ -522,7 +537,7 @@ end
 ---@return boolean serving false for ui-only, a pending network, or an error
 local function bring_up()
     local ok_ffi,ffi=pcall(require,"ffi")
-    if not ok_ffi then log.log("[ERROR] LuaJIT ffi unavailable");return false end
+    if not ok_ffi then log.error("APP", "LuaJIT ffi unavailable");return false end
     M.ffi=ffi
     -- Run a one-shot binary probe if probe.lua exists. The probe writes
     -- launcher_diag.txt with raw bytes at key addresses, then deletes itself so it
@@ -535,7 +550,7 @@ local function bring_up()
             local fn = assert(loadstring(probe_src, "@probe.lua"))
             fn(ffi, log)
         end)
-        if not probe_ok then log.log("[PROBE] error: "..tostring(probe_err)) end
+        if not probe_ok then log.error("PROBE", tostring(probe_err)) end
         pcall(love.filesystem.remove, "probe.lua")
     end
     local info,why=resolve.resolve(ffi)
@@ -544,11 +559,11 @@ local function bring_up()
         -- but do NOT crash. The save is intact, the UI renders, and an
         -- operator can still read the log. This matters for sysNAND
         -- transfers and for Switch 2 compat-mode images we haven't profiled.
-        log.log("[IMG] native path unavailable: "..tostring(why))
-        log.log("[IMG] console UI is active; RPC/FTP require a known binary image")
+        log.error("GAME", "native path unavailable: "..tostring(why))
+        log.info("GAME", "UI remains active; network services require a known image")
         -- No RPC here, so the manifest cannot be pulled with a payload: this
         -- is the one place the per-file hashes have to go to the screen.
-        log.dump_manifest("[HASH]")
+        log.dump_manifest()
         M.state = "ui-only"
         return false
     end
@@ -572,14 +587,14 @@ local function bring_up()
                     accessor, why = save_commit.find_save_accessor(ffi, info)
                     if not accessor then
                         state = "unavailable"
-                        log.log("[SYS] durable stage committer unavailable: "
+                        log.warn("SYS", "durable stage committer unavailable: "
                             .. tostring(why))
                     else
                         commit = M.call.declare("uint32_t", {"void *"},
                             info.sdk_base + info.off.save_commit)
                         accessor_box[1] = accessor
                         state = "armed"
-                        log.log("[SYS] durable stage committer armed "
+                        log.info("SYS", "durable stage committer armed "
                             .. "(save accessor via mount table)")
                     end
                 end
@@ -591,7 +606,7 @@ local function bring_up()
                 return true
             end)
         else
-            log.log("[SYS] durable stage committer module missing: "
+            log.warn("SYS", "durable stage committer module missing: "
                 .. tostring(save_commit))
         end
     end
@@ -604,10 +619,14 @@ local function bring_up()
     if bound and awake_or_why then
         M.awake=awake_or_why
         local enabled,why=M.awake:enable()
-        if enabled then log.log("[SYS] applet auto-sleep disabled (read back)")
-        else log.log("[SYS] auto-sleep remains enabled: "..tostring(why)) end
-    else
-        log.log("[SYS] auto-sleep unavailable: "..tostring(bound and awake_why or awake_or_why))
+        if not enabled then
+            log.warn("OPERATOR", "Auto-sleep is still enabled. Disable it in " ..
+                     "System Settings before a long operation. " .. tostring(why))
+        end
+    elseif info.off and info.off.auto_sleep_getter then
+        log.warn("OPERATOR", "Auto-sleep control failed. Disable it in " ..
+                 "System Settings before a long operation. " ..
+                 tostring(bound and awake_why or awake_or_why))
     end
     return start_network(ffi,info)
 end
@@ -615,7 +634,7 @@ end
 ---@param why any the failure that stopped the services, stringified
 ---@return nil
 local function halt_network(why)
-    log.log("[ERROR] network stopped: "..tostring(why))
+    log.error("NET", "network stopped: "..tostring(why))
     if M.rpc_worker then rpc_host.stop(M.rpc_worker,"server stopped") end
     if M.ftp_worker then ftp_host.stop(M.ftp_worker,"server stopped") end
     M.rpc_worker,M.ftp_worker=nil,nil
@@ -631,7 +650,7 @@ end
 ---@return nil
 local function reconnect(reason)
     if M.state~="serving" then return end
-    log.log("[NET] rebinding after "..reason)
+    log.warn("NET", "rebinding after "..reason)
     -- Stopping a worker is a REQUEST: it does not see it until its loop
     -- comes round. The new worker will try to bind the same port, so the
     -- old one must be gone first - otherwise a rebind silently costs the
@@ -640,11 +659,11 @@ local function reconnect(reason)
     M.retiring={}
     if M.rpc_worker then
         rpc_host.stop(M.rpc_worker,"network resume")
-        M.retiring[#M.retiring+1]={host=M.rpc_worker,tag="RPCW"}
+        M.retiring[#M.retiring+1]={host=M.rpc_worker,tag="RPC"}
     end
     if M.ftp_worker then
         ftp_host.stop(M.ftp_worker,"network resume")
-        M.retiring[#M.retiring+1]={host=M.ftp_worker,tag="FTPW"}
+        M.retiring[#M.retiring+1]={host=M.ftp_worker,tag="FTP"}
     end
     M.rpc_worker,M.ftp_worker=nil,nil
     -- Main is the only writer again the moment the FTP worker is told to
@@ -671,13 +690,13 @@ local function visibility_event(visible)
         M.was_hidden=true
         if M.awake then
             local ok,why=M.awake:disable()
-            if not ok then log.log("[SYS] auto-sleep release: "..tostring(why)) end
+            if not ok then log.warn("SYS", "auto-sleep release: "..tostring(why)) end
         end
     elseif M.was_hidden then
         M.was_hidden=false;M.wake_pending=true
         if M.awake then
             local ok,why=M.awake:enable()
-            if not ok then log.log("[SYS] auto-sleep restore: "..tostring(why)) end
+            if not ok then log.warn("SYS", "auto-sleep restore: "..tostring(why)) end
         end
     end
 end
@@ -686,7 +705,7 @@ end
 local function shutdown()
     if M.awake then
         local ok,why=M.awake:disable()
-        if not ok then log.log("[SYS] auto-sleep release: "..tostring(why)) end
+        if not ok then log.warn("SYS", "auto-sleep release: "..tostring(why)) end
     end
 end
 
@@ -697,7 +716,7 @@ end
 local function attempt(label,fn,...)
     local ok,result=pcall(fn,...)
     if not ok then
-        log.log("[ERROR] "..label..": "..tostring(result))
+        log.error("APP", label..": "..tostring(result))
         return false
     end
     return result == true
@@ -723,7 +742,7 @@ function M.tick(dt)
         M.wake_pending=false
         if M.awake then
             local ok,why=M.awake:on_resume()
-            if ok==nil then log.log("[SYS] auto-sleep wake check: "..tostring(why)) end
+            if ok==nil then log.warn("SYS", "auto-sleep wake check: "..tostring(why)) end
         end
         reconnect("sleep/wake or focus resume")
         return
@@ -748,8 +767,7 @@ function M.tick(dt)
     if M.state=="first-frame" then
         if M.frame_ready then
             M.state="identifying"
-            log.banner(resolve.version())
-            log.log("[SYS] image identified; preparing network services")
+            log.identify_build()
         end
         return
     end
@@ -764,18 +782,18 @@ function M.tick(dt)
             ---@param line string a status line the retiring worker left behind
             ---@return nil
             if worker_host.stopped(entry.host,function(line)
-                   log.log(("[%s] %s"):format(entry.tag,line)) end) then
+                   worker_status(entry.tag,line) end) then
                 table.remove(M.retiring,i)
             end
         end
         if #M.retiring==0 then
-            log.log("[NET] previous workers released their listeners")
+            log.info("NET", "previous workers released their listeners")
         elseif love.timer.getTime()>=(M.retire_deadline or 0) then
             -- Say so rather than rebind silently: the bind that follows
             -- may fail, and this is the reason it did.
             local tags={}
             for _,entry in ipairs(M.retiring) do tags[#tags+1]=entry.tag end
-            log.log(("[NET] %s did not confirm shutdown in %ds; rebinding anyway")
+            log.warn("NET", ("%s did not confirm shutdown in %ds; rebinding anyway")
                 :format(table.concat(tags,", "),RETIRE_SECONDS))
             M.retiring={}
         end
@@ -791,7 +809,7 @@ function M.tick(dt)
         if not rok then
             -- The worker owns its own socket; a failure on THIS side is
             -- the bridge, not the service, so RPC keeps serving.
-            log.log("[RPCW] main-side service error: "..tostring(why))
+            log.error("RPC", "main-side service error: "..tostring(why))
         end
     elseif M.rpc then
         local rok
@@ -801,7 +819,7 @@ function M.tick(dt)
     local fstatus
     if M.ftp_worker then
         local fok,why=pcall(service_ftp_worker,M.ftp_worker)
-        if not fok then log.log("[FTPW] main-side service error: "..tostring(why)) end
+        if not fok then log.error("FTP", "main-side service error: "..tostring(why)) end
     elseif M.ftp then
         local fok
         fok,fstatus=pcall(M.ftp.step,M.ftp)
@@ -811,10 +829,11 @@ function M.tick(dt)
                        (type(fstatus)=="string" and fstatus:find("^accept:"))
     M.io_errors=bad_listener and ((M.io_errors or 0)+1) or 0
     if M.io_errors>=3 then reconnect("repeated listener errors");return end
-    for _,message in ipairs({rstatus,fstatus}) do
+    for _,entry in ipairs({{"RPC",rstatus},{"FTP",fstatus}}) do
+        local facility,message=entry[1],entry[2]
         if type(message)=="string" and
            (message:find("error",1,true) or message:find("invalid",1,true)) then
-            log.log("[ERROR] "..message)
+            log.error(facility,message)
         end
     end
 end

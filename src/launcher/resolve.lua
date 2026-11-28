@@ -115,10 +115,26 @@ function M.identity_conflict(profile)
             :format(identity, owner, profile.id, tostring(profile.game))
     end
     if not owner then
-        log.log(("[IMG] unrecognised save identity %q; continuing on the "
-                .. "code signature alone"):format(identity))
+        log.warn("GAME", ("unrecognised save identity %q; continuing on " ..
+                 "the code signature alone"):format(identity))
     end
     return nil
+end
+
+-- One successful detection line: game, independently read version when
+-- available, and the save build. Module bases remain in the returned image
+-- for diagnostics; repeating them on every boot adds no useful headline.
+---@param profile table the verified code profile
+---@param version string? unshadowed title metadata
+---@param build string the launcher's savedata build identity
+---@return string line
+function M.detection(profile, version, build)
+    local key = tostring(profile.game or "unknown")
+    local game = key:gsub("%-", " "):gsub("%f[%a]%l", string.upper)
+    local found = version or (type(profile.id) == "string" and
+        profile.id:sub(#key + 2)) or tostring(profile.id)
+    if found == "" then found = tostring(profile.id) end
+    return ("%s %s / launcher %s"):format(game, found, build)
 end
 
 -- What a successful resolve hands to every native module: which image is
@@ -191,8 +207,7 @@ function M.resolve(ffi)
         return nil, ("sdk base %s failed the MOD0 check (GOT slot %s)"):format(hex(sdk_base), hex(slot))
     end
 
-    log.log(("[IMG] %s (%s) | main %s | sdk %s | MOD0 confirmed"):format(
-        b.id, tostring(version or "unknown metadata"), hex(main_base), hex(sdk_base)))
+    log.success("GAME", M.detection(b, version, log.build_id))
     return { profile = b.id, game = b.game, version = version,
              -- The application id a save belongs to. accounts.survey names
              -- each user's save by it, and its absence here is why that

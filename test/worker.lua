@@ -91,7 +91,7 @@ return function(T, H)
         T.check("and it is not the state that draws",
                 worker_log.owns_console == false)
         local before = H.log() or ""
-        worker_log.log("from inside a worker")
+        worker_log.info("APP", "from inside a worker")
         T.check("a line logged there is queued for the console",
                 #(H.channels[worker_log.SINK] or {}) == 1)
         T.check("and it did not append to the save",

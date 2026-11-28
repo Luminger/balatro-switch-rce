@@ -132,8 +132,8 @@ function M.stage(name, detail)
     -- SAID, so it stays visible, but it is not claimed to be durable - there
     -- is no committer in that state to confirm it.
     if not M.owns_console then
-        M.log("STAGE " .. name .. " " ..
-              (detail ~= nil and tostring(detail) or ""))
+        M.info("SYS", "STAGE " .. name .. " " ..
+               (detail ~= nil and tostring(detail) or ""))
         return name
     end
     local fs = filesystem()
@@ -171,7 +171,7 @@ M.generation = 0
 --
 -- Only one state owns the console. A line logged in any other one - a worker
 -- VM, a native thread - lands in that state's own copy of M.lines, which
--- nothing draws. So M.log routes it here instead, and main drains it each
+-- nothing draws. So the severity methods route it here, and main drains it each
 -- frame. There is no separate call for it and no kind of line that is
 -- treated differently: every line logged from anywhere reaches both the
 -- state's own record and the screen.
@@ -208,13 +208,26 @@ function M.drain_sink(budget)
     return drained
 end
 
----@param msg any stringified; each line of it becomes its own entry
----@return string msg the stringified text
-function M.log(msg)
+-- Facility names WHAT spoke; the one letter names its severity. Neither
+-- can be smuggled into an untyped prose prefix, and there is no generic
+-- public log() whose caller can omit the level.
+local LEVELS = {I=true, W=true, E=true, S=true}
+-- A facility is the source, never a severity or a worker suffix. New
+-- subsystems join this list deliberately; an accidental tag is refused.
+M.FACILITIES = {APP=true, GAME=true, NET=true, RPC=true, FTP=true,
+                SYS=true, HASH=true, PROBE=true, FS=true, OPERATOR=true}
+---@param level string one of I/W/E/S
+---@param facility string uppercase subsystem name
+---@param msg any stringified; each line becomes a separate event
+---@return string text the original stringified message
+local function emit(level, facility, msg)
+    assert(LEVELS[level], "unknown log level")
+    assert(M.FACILITIES[facility] == true, "unknown log facility: " ..
+           tostring(facility))
     msg = tostring(msg)
     local stamp = M.timestamp()
     for line in (msg .. "\n"):gmatch("(.-)\n") do
-        local stamped = stamp .. "  " .. line
+        local stamped = ("%s  %s [%s] %s"):format(stamp,level,facility,line)
         -- A state that does not draw HANDS THE LINE OVER and keeps nothing:
         -- no local copy that nothing reads, and above all NO FILE WRITE.
         -- Appending to the log file means a filesystem request, and the
@@ -242,6 +255,23 @@ function M.log(msg)
     return msg
 end
 
+---@param facility string
+---@param msg any
+---@return string
+function M.info(facility,msg) return emit("I",facility,msg) end
+---@param facility string
+---@param msg any
+---@return string
+function M.warn(facility,msg) return emit("W",facility,msg) end
+---@param facility string
+---@param msg any
+---@return string
+function M.error(facility,msg) return emit("E",facility,msg) end
+---@param facility string
+---@param msg any
+---@return string
+function M.success(facility,msg) return emit("S",facility,msg) end
+
 -- Call f, logging a raise instead of propagating it.
 --
 -- The return type is whatever f returns, so callers that need a shape use
@@ -253,7 +283,7 @@ end
 function M.try(what, f, ...)
     local ok, a = pcall(f, ...)
     if not ok then
-        M.log(("[ERROR] %s: %s"):format(tostring(what), tostring(a)))
+        M.error("APP", ("%s: %s"):format(tostring(what), tostring(a)))
         return nil
     end
     return a == nil and true or a
@@ -276,30 +306,28 @@ M.build = build_id
 -- Log the per-file manifest. Called where it earns its lines: when the
 -- image is unknown and an operator has to work out what is actually
 -- installed from the console alone, with no RPC to push a payload over.
----@param tag? string line prefix, default "[HASH]"
 ---@return boolean logged false when there is no manifest to show
-function M.dump_manifest(tag)
+function M.dump_manifest()
     local ok, fingerprint = pcall(require, "launcher.fingerprint")
     if not (ok and fingerprint.manifest_lines) then return false end
     if not (M.manifest and #M.manifest > 0) then return false end
     for _, line in ipairs(fingerprint.manifest_lines(M.manifest, 3)) do
-        M.log((tag or "[HASH]") .. " " .. line)
+        M.info("HASH",line)
     end
     return true
 end
 
----@param version string? the title version, stringified for the line
+-- Resolve the save's build identity before reporting the detected game.
+-- It is included in that ONE detection line, not in a second boot banner.
 ---@return string id the image fingerprint this boot is running
-function M.banner(version)
-    local id, nfiles, nbytes, manifest, stamp = build_id()
+function M.identify_build()
+    local id, _, _, manifest = build_id()
     M.build_id, M.manifest = id, manifest or {}
-    M.log(("[BOOT] %s / image %s / %d files / %dB")
-        :format(tostring(version), id, nfiles, nbytes))
     -- Credits are a permanent footer in the console, not a log event: an
     -- event scrolls away, and attribution should not.
-    append_file(M.timestamp() .. "  " .. M.CREDIT)
-    -- The per-file manifest is deliberately NOT logged here. The aggregate
-    -- identity above is what tells two boots apart; the per-file hashes
+    append_file(M.timestamp() .. "  I [APP] " .. M.CREDIT)
+    -- The per-file manifest is deliberately NOT logged here. The build
+    -- identity in the detection line tells two boots apart; per-file hashes
     -- matter only when something disagrees, and dumping them every launch
     -- put dozens of lines in front of every operator and appended them to
     -- the save's log file every time. They are a payload now:

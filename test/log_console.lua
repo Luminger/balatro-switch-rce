@@ -4,12 +4,22 @@ return function(T,H)
     H.files["main.lua"]="return 2"
     H.files["launcher/a.lua"]="return 3"
     local log=require("launcher.log")
+    check("logging API requires explicit severity and has no log method",
+          log.log==nil and type(log.info)=="function" and
+          type(log.warn)=="function" and type(log.error)=="function" and
+          type(log.success)=="function")
+    check("severity cannot masquerade as a facility or worker suffix",
+          not pcall(log.error,"ERROR","not a facility") and
+          not pcall(log.info,"RPCW","not a facility") and
+          not pcall(log.info,"FTPW","not a facility"))
     -- This stands in for main, which claims the console at boot: a state that
     -- draws keeps its lines and writes them to the log file.
     log.claim_console()
-    log.banner("1.0.1f-FULL")
-    check("branded identity and credit in file log",H.log():find("%[BOOT%]")
-          and H.log():find("github.com/luminger",1,true))
+    log.identify_build()
+    check("build identification records credit without a duplicate boot line",
+          H.log():find("github.com/luminger",1,true)
+          and not H.log():find("%[BOOT%]"))
+    log.success("GAME", "Balatro 1.0.1f-FULL / launcher " .. log.build_id)
     check("every log line carries a timestamp",(function()
         local n=0
         for line in H.log():gmatch("[^\n]+") do
@@ -19,7 +29,7 @@ return function(T,H)
         return n>0
     end)())
     check("screen log is stamped identically to the file",
-          log.lines[1]:match("^%d%d:%d%d:%d%d%.%d%d%d  %[BOOT%]")~=nil)
+          log.lines[1]:match("^%d%d:%d%d:%d%d%.%d%d%d  S %[GAME%]")~=nil)
     check("timestamps carry milliseconds, not an elapsed-seconds column",
           log.timestamp():match("^%d%d:%d%d:%d%d%.%d%d%d$")~=nil
           and not H.log():find("%d%.%ds  "))
@@ -58,8 +68,9 @@ return function(T,H)
     -- demand; log.manifest above stays in memory for the paths that have
     -- no RPC to push a payload over.
     check("boot does not dump per-file hashes",H.log():find("%[HASH%]")==nil)
-    check("the aggregate identity is still logged once",
-          H.log():find("%[BOOT%].*image %x%x%x%x%x%x%x%x")~=nil)
+    check("game and build appear in one detection line",
+          H.log():find("S %[GAME%] Balatro 1%.0%.1f%-FULL / launcher %x%x%x%x%x%x%x%x")~=nil
+          and not H.log():find("%[BOOT%]"))
     local getDirectoryItems=love.filesystem.getDirectoryItems
     love.filesystem.getDirectoryItems=function(dir)
         if dir=="workers" then error("directory does not exist") end
@@ -71,12 +82,12 @@ return function(T,H)
     log.phase("network:socket")
     check("phase breadcrumb persists",H.files["launcher_phase.txt"]=="network:socket")
     check("contained Lua errors are logged",log.try("synthetic",function()error("boom")end)==nil
-          and H.log():find("%[ERROR%] synthetic")~=nil)
+          and H.log():find("E %[APP%] synthetic")~=nil)
 
     -- When the image is unknown there is no RPC to push a payload over, so
     -- that one path still puts the manifest on screen - as ordinary log
     -- content, with no widget between the status bar and the first event.
-    check("the manifest can still be dumped on demand",log.dump_manifest("[HASH]")
+    check("the manifest can still be dumped on demand",log.dump_manifest()
           and (function()
         for _,line in ipairs(log.lines) do
             if line:find("[HASH]",1,true) then return true end
@@ -226,7 +237,7 @@ return function(T,H)
     -- Long RPC/FTP events must FOLD inside the viewport. Nothing may be
     -- drawn past the right margin, and the newest event must stay visible.
     local margin=math.max(12,math.floor(1920*0.012))
-    local long="[RPC] call #7 192.168.128.6:52464 207B local l=require(\"launcher.log\");"..
+    local long="I [RPC] call #7 192.168.128.6:52464 207B local l=require(\"launcher.log\");"..
                "local out={};for i=math.max(1,#l.lines-14),#l.lines do out[#out+1]=l.lines[i] end"
     log.lines={}
     for i=1,6 do log.lines[i]=("event %03d"):format(i) end
@@ -247,11 +258,11 @@ return function(T,H)
     check("long RPC event is wrapped, not clipped",folded_rows==1 and tail_seen)
     -- Wrapping must break AFTER the tag, never inside the timestamp/tag
     -- prefix, so continuation rows start under the message text.
-    local stamped="21:48:07.312  [RPC] call #7 192.168.128.6:52464 207B "..
+    local stamped="21:48:07.312  I [RPC] call #7 192.168.128.6:52464 207B "..
                   "local l=require(\"launcher.log\");local out={};return out"
     local tag_indent=console.indent_for(stamped,80)
     check("indent clears the timestamp and the tag",
-          tag_indent==#"21:48:07.312  [RPC] "
+          tag_indent==#"21:48:07.312  I [RPC] "
           and stamped:sub(1,tag_indent):find("%[RPC%] $")~=nil
           and stamped:sub(tag_indent+1,tag_indent+4)=="call")
     local rows=console.fold(stamped,80,tag_indent)
@@ -299,7 +310,7 @@ return function(T,H)
         check("a clock tick needs a frame again",
               console.needs_frame(status)==true)
         console.draw(status)
-        log.log("gate probe event")
+        log.info("APP", "gate probe event")
         check("a new log line needs a frame",
               console.needs_frame(status)==true)
         console.draw(status)
@@ -389,7 +400,7 @@ return function(T,H)
         log.owns_console = false
         log.lines = {}
         H.channels[log.SINK] = nil
-        log.log("from a worker")
+        log.info("APP", "from a worker")
         check("a state that does not draw keeps no copy of its own",
               #log.lines == 0)
         check("it hands the line to the state that does",
@@ -410,14 +421,14 @@ return function(T,H)
 
         -- The state that draws does not queue to itself.
         H.channels[log.SINK] = nil
-        log.log("from main")
+        log.info("APP", "from main")
         check("a line logged where the console lives is not queued",
               #(H.channels[log.SINK] or {}) == 0)
 
         -- Bounded: the thread that draws must not be held by a thread that
         -- publishes faster than the screen redraws.
         log.owns_console = false
-        for i = 1, 10 do log.log("line " .. i) end
+        for i = 1, 10 do log.info("APP", "line " .. i) end
         log.owns_console = true
         log.lines = {}
         check("a drain takes only its budget", log.drain_sink(4) == 4)
@@ -428,11 +439,45 @@ return function(T,H)
         local saved = love.thread
         love.thread = nil
         log.owns_console, log.lines = false, {}
-        log.log("nowhere to send it")
+        log.info("APP", "nowhere to send it")
         check("with nowhere to hand it, the line is kept locally instead",
               #log.lines == 1)
         check("and draining without channels drains nothing",
               log.drain_sink() == 0)
         love.thread = saved
+    end
+
+    -- The operator's requested action is neither a diagnostic failure nor
+    -- a successful outcome. Its tag and color are reserved exclusively for
+    -- it; routine status uses a quieter informational palette.
+    do
+        log.owns_console = true
+        log.lines = {
+            "12:34:56.000  I [FS] STATUS state=positiveWait",
+            "12:34:56.005  W [FS] WAITING native workers overdue",
+            "12:34:56.010  I [FS] STAGE alias installed",
+            "12:34:56.020  S [FS] DONE campaign ended",
+            "12:34:56.030  E [FS] HALT uncertain ownership",
+            "12:34:56.040  W [OPERATOR] Hold POWER for 12 seconds",
+        }
+        H.printed = {}
+        console.invalidate()
+        console.draw("RPC ready")
+        local colors = {}
+        for _, item in ipairs(H.printed) do
+            for _, tag in ipairs({"[FS] STATUS", "[FS] WAITING", "[FS] STAGE",
+                                  "[FS] DONE", "[FS] HALT", "[OPERATOR]"}) do
+                if item.text:find(tag, 1, true) and item.color then
+                    colors[tag] = table.concat(item.color, ",")
+                end
+            end
+        end
+        local unique = {}
+        for _, shade in pairs(colors) do unique[shade] = true end
+        local n = 0
+        for _ in pairs(unique) do n = n + 1 end
+        check("operator, error, warning, success and info have distinct colors",
+              n == 5 and colors["[OPERATOR]"] == "1,0.28,0.04,1" and
+              colors["[FS] STATUS"] == colors["[FS] STAGE"])
     end
 end

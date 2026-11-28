@@ -42,6 +42,15 @@ return function(T,H)
     do
         local registry=require("launcher.offsets")
         local balatro=registry.by_id("balatro-1.0.1f")
+        check("one detection line names game, version and launcher build",
+              resolve.detection(balatro,"1.0.1f-FULL","deadbeef") ==
+              "Balatro 1.0.1f-FULL / launcher deadbeef" and
+              resolve.detection(registry.by_id("gravity-circuit-v1.2.1"),
+                                nil,"deadbeef") ==
+              "Gravity Circuit v1.2.1 / launcher deadbeef" and
+              resolve.detection(registry.by_id("arco-v0+v1.2.0"),
+                                nil,"deadbeef") ==
+              "Arco v0+v1.2.0 / launcher deadbeef")
         check("profiles declare the identity their title sets",
               balatro.identity==".lovegame")
 

@@ -151,8 +151,7 @@ function M.install_shims(env)
     -- not own the console hands its lines to the state that does and writes
     -- no files, so the save keeps exactly one writer.
     --
-    -- It used to be a stub whose log() did nothing, which is why work done in
-    -- a worker was invisible on screen.
+    -- Worker events use the same severity methods and console sink as main.
     loaded["launcher.log"] = require("launcher.log")
     loaded["launcher.fingerprint"] = {
         ---@return string build_id
