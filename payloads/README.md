@@ -63,6 +63,3 @@ escaped and a syntax error is reported against the payload's own lines.
 - `tools/screenshot.lua` never touches a console. It drives this launcher's
   own UI off-target under luajit with `love` stubbed out and rasterises the
   captured draw calls on the host, to regenerate `docs/screenshot.png`.
-- `payloads/f0283/` is exploit research against `bsdsockets`, not a bundled
-  payload: it is a chain under development with its own driver scripts, and
-  it does not follow this format.

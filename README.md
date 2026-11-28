@@ -268,8 +268,8 @@ title to load replacements for already-required modules.
 If Wi-Fi is not ready, the screen stays responsive and network setup
 continues when an address arrives; a long update gap or repeated listener
 errors trigger a socket rebind after sleep/wake (that path has offline
-tests but still needs a real suspend/resume check). Startup failures show
-`ERROR` and their reason, not a false listening claim.
+tests but still needs a real suspend/resume check). Startup failures show an `E` severity with their reason, not a false
+listening claim.
 
 A broken savedata shadow can be recovered with a known-good JKSV restore
 or an external save manager; there is no in-app kill switch.
@@ -284,10 +284,3 @@ also ships inside every built save archive.
 this project is not affiliated with or endorsed by them. This is a proof
 of concept for consoles you own. The authors take no responsibility for
 what you do with it.
-
-## FS exploit research
-
-The fsp-srv race/exploit research that used to live under `payloads/fs/`
-has moved to its own repository: `balatro-fs-race`. This repository is the
-launcher only: RPC/FTP/native-call bridge, console UI, and the sleep
-helper payloads under `payloads/`.

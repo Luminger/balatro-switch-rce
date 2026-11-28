@@ -1,7 +1,7 @@
 -- Byte-gated save-data committer for durable stage records.
 --
--- The SDK keeps its mount table at sdk+0xb35870 (verified by fs-race's
--- mount census: a linked list whose nodes sit 8 bytes after their
+-- The SDK keeps its mount table at sdk+0xb35870 (verified by a
+-- live mount census: a linked list whose nodes sit 8 bytes after their
 -- FileSystemAccessor; name at accessor+24, implementation at +40). The
 -- launcher's own save is mounted under the name "save". Walking the table
 -- is pure memory reads - no native call, no bridge - so it can run in any
@@ -9,12 +9,12 @@
 --
 -- Committing that save is FileSystemAccessor::Commit(this) at sdk+0xa3e30
 -- (lock at this+0x50, tail-dispatch through this->[+0x28] vtable+0x78 -
--- the same accessor layout fs-race byte-gates). It takes one pointer
+-- the same accessor layout the mount walker byte-gates). It takes one pointer
 -- argument and returns the fsp-srv Result in x0.
 --
 -- Both offsets are pinned to the exact 1.0.1o SDK image with byte gates:
--- the Find signature at sdk+0xaaf10 proves the image build (the same gate
--- fs-race's mount census uses), the Commit prologue proves the function.
+-- the Find signature at sdk+0xaaf10 proves the image build; the Commit
+-- prologue proves the function.
 local mounts = require("launcher.mounts")
 local offsets = require("launcher.offsets")
 

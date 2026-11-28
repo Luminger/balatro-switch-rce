@@ -311,8 +311,8 @@ M.profiles = {
             -- end of a smaller mapping.
             sdk_scan_limit = 0x601a40,
 
-            -- Durable stage records: the Find signature proves the build (the
-            -- same gate fs-race's mount census uses) and Commit is the call.
+            -- Durable stage records: the Find signature proves the build;
+            -- Commit is the call on this exact image.
             save_find = 0xaaf10,
             save_commit = 0xa3e30,
             save_mount_head = 0xb35870,

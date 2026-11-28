@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 *.zip
 *.bin
+*.core
+*.dmp
 launcher_log.txt
 launcher_phase.txt
 launcher_diag.txt

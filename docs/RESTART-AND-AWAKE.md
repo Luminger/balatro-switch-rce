@@ -1,32 +1,16 @@
-# Launcher: wait for health; do not force a title exit
+# Launcher: network recovery and auto-sleep
 
-## No remote restart/relaunch mechanism
+## Network rebind is not a title restart
 
-**Do not use a host command to terminate, restart or relaunch Balatro.**
-The operator observed that the so-called restart killed the title and did
-not reliably bring it back. A title exit can drive additional fsp-srv
-activity while a corrupted cache entry is still live. The OS cmd12 wrapper,
-`BL:scheduleRelaunch()`, its reply-ack worker channel and both CLI
-`--os-relaunch` paths have therefore been **deleted**, not hidden behind
-flags. LÖVE's `love.event.quit('restart')` path is also unsupported.
+The launcher does not terminate or relaunch its title from RPC. Its workers
+may still own native resources when an operation has not returned, and a
+transport timeout does not prove they have retired. An operator decides when
+to close the title; an uncertain request is never replayed as a substitute.
 
-Earlier local traces recorded two cmd12 calls returning Result 0 and, after
-manual user selection, a new title process. Those historical observations
-do **not** establish a safe or reliable restart for this exploit's current
-heap state. They are not a reason to call cmd12 again. A transport-uncertain
-request must never be replayed or treated as permission to kill the title.
-
-When the operator has independently hard-restarted the console and launched
-Balatro, the host should **wait for health**: local JSON-RPC connectivity,
-then three consecutive small main-thread eval replies from the expected
-title/build, and a read-only ownership check. If the RPC is absent or the
-main thread is busy, continue waiting on the local endpoint; do not send a
-quit/relaunch request. The FS exploit host has a bounded, read-only helper
-for that preflight. It does not contact Nintendo servers.
-
-This is distinct from *network rebind* inside a still-running launcher:
-on an IP change or sleep/wake, `launcher.app` can stop/reopen its own RPC/FTP
-listeners without exiting the title. That path remains.
+A still-running launcher can rebind its own RPC/FTP listeners after IP
+changes or sleep/wake. Rebinding listeners does not exit the title or release
+unrelated service handles. Health is established by actual replies, not by
+waiting a fixed number of seconds.
 
 ## Keep the screen awake: applet state, not frame rendering
 

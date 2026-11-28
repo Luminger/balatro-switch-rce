@@ -16,11 +16,10 @@ import json
 from pathlib import Path
 import re
 
-# Directories whose Lua is not launcher source: historical run records, the
-# host-only type stubs (which declare no functions), exploit research that is
-# not shipped, and test/hardware - manual reproducers pushed to a console by
-# hand, pinned to one image's offsets, which no automated gate can run.
-EXCLUDED = {".git", "runs", "types", "f0283", "hardware"}
+# Directories whose Lua is not launcher source: historical run records,
+# host-only type stubs (which declare no functions), and test/hardware -
+# manual reproducers pinned to one image's offsets.
+EXCLUDED = {".git", "runs", "types", "hardware"}
 
 NAMED = re.compile(
     r"\b(?:local\s+)?function\s+([A-Za-z_][\w.:]*)\s*\(([^)]*)\)"
