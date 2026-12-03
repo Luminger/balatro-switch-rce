@@ -238,10 +238,8 @@ local ARCO_SDK = {
     -- Filesystem save discovery and commit.
     save_find = 0xdb7c0,
     save_commit = 0xa05e0,
-    -- Arco's FileSystemAccessor constructor loads the mount-table object
-    -- through this SDK global, then adds 0x10 for the list sentinel.
-    save_mount_head_ptr = 0xd4a5a0,
-    save_mount_head_bias = 0x10,
+    -- MountTable sentinel passed by the SDK's Register/Find/Unmount wrappers.
+    save_mount_head = 0xce7848,
 
     -- SDK exports used by optional launcher subsystems.
     auto_sleep_getter = 0x1b1fe0,

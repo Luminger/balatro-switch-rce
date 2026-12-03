@@ -31,11 +31,9 @@ entry points, service/account/light-event exports, and native frame/thread
 gadgets from this image. `frame_call4` reads its target at effective table
 offset `0x78` (Balatro uses `0x80`), so the frame builder uses the per-image
 slot. Every function pointer has an Arco-specific byte gate where its code
-differs from the shared signatures. The constructor at `0x9f380` loads the
-mount-table pointer through SDK global `0xd4a5a0` and advances it by `0x10`.
-The running image confirms the global value, but its linked-list fields do not
-match the walker's current node assumptions yet; save mount traversal needs a
-runtime layout correction before it is considered verified.
+differs from the shared signatures. The mount-list sentinel is at SDK RVA
+`0xce7848`, the address used by the SDK's `Register`, `Find`, and `Unmount`
+wrappers. The live list contains `save` and `rom` nodes with valid links.
 
 Worker offsets recovered from the SDK are `system_tick=0x12fc00`,
 `thread_sleep=0x12fd90`, `svc_wait=0x15f2d8`, and `svc_signal=0x15f2e0`.
