@@ -35,7 +35,7 @@ local function prepare_game_window()
     local open_ok, is_open = pcall(window.isOpen)
     if open_ok and is_open then return end
 
-    local mode_ok, result = pcall(window.setMode, 960, 540, {resizable = false})
+    local mode_ok, result = pcall(window.setMode, 0, 0, {resizable = false})
     if not mode_ok or result == false then
         pcall(fs.append, "launcher_log.txt", "[main] Gravity Circuit window setup failed: " .. tostring(result) .. "\n")
         return

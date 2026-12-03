@@ -30,7 +30,7 @@ return function(T)
                     mode_calls = mode_calls + 1
                     order[#order + 1] = "window"
                     window_open = true
-                    return w == 960 and h == 540 and flags.resizable == false
+                    return w == 0 and h == 0 and flags.resizable == false
                 end,
                 ---@return nil
                 setTitle = function() end,

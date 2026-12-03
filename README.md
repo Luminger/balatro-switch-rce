@@ -167,7 +167,7 @@ specific. Balatro and Arco use the shared `conf.lua` to request native
 resolution. Gravity Circuit loads its romfs `conf.lua` before savedata is
 mounted; that config disables the window and cannot be shadowed. Its shared
 `main.lua` therefore repairs the nil argument table and opens the known-good
-960x540 window before starting the same console renderer.
+native-size window (`setMode(0, 0)`) before starting the same console renderer.
 
 The ports rode an earlier revision of the native-call chain. They now get
 the current one, including worker threads, shared-memory transport and the
