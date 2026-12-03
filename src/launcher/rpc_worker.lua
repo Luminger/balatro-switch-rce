@@ -46,7 +46,7 @@ if not ok_boot then fatal("bootstrap: " .. tostring(worker)) return end
 
 -- ------------------------------------------------------------- configure
 local cfg, why = worker.receive_config(ctl,
-    {"sdk_base", "off", "sleep_bytes", "port", "build_id",
+    {"sdk_base", "off", "signatures", "sleep_bytes", "port", "build_id",
      "eval_request", "eval_reply", "ring_capacity", "timer_hz"})
 if not cfg then fatal("config: " .. tostring(why)) return end
 say(("config port=%d sdk=0x%x"):format(cfg.port, cfg.sdk_base))
@@ -77,7 +77,7 @@ local info = {sdk_base = cfg.sdk_base, main_base = cfg.main_base,
               profile = cfg.profile,
               version = cfg.version or "1.0.1o-FULL",
               off = assert(loadstring(cfg.off, "@worker/off"))(),
-              signatures = {thread_sleep = {cfg.sleep_bytes}}}
+              signatures = assert(loadstring(cfg.signatures, "@worker/signatures"))()}
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
                      build_id = cfg.build_id, timer_hz = cfg.timer_hz,

@@ -68,6 +68,7 @@ function M.start_worker(deps)
         config = {
             {"sdk_base", info.sdk_base},
             {"off", "return {" .. table.concat(offsets, ",") .. "}"},
+            {"signatures", worker.serialize_signatures(info.signatures)},
             {"sleep_bytes", info.signatures and info.signatures.thread_sleep
                 and info.signatures.thread_sleep[1] or worker.SLEEP.bytes},
             {"version", info.version},

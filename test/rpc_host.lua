@@ -33,7 +33,8 @@ return function(T, H)
                     return {start = function() started.ran = true end}
                 end,
             },
-            worker = {measure_hz = function() return 31250000 end},
+            worker = {measure_hz = function() return 31250000 end,
+                      serialize_signatures = require("launcher.worker").serialize_signatures},
             sync = {bind = function()
                 return {barrier = function() end, wake = function() end,
                         -- The worker can only speak AFTER it is spawned: start_worker
@@ -47,7 +48,7 @@ return function(T, H)
                        producer = function() return {kind = "tx"} end,
                        consumer = function() return {kind = "rx"} end},
             ffi = {}, info = {sdk_base = 0x400, off = {a = 1, b = 2},
-                              signatures = {thread_sleep = {"ac661214"}},
+                              signatures = {thread_sleep = {"ac661214"}, thunk_ptr = {"gc-thunk"}},
                               version = "1.0.1o-FULL"},
             call = function() end, call_api = {declare = function() end},
             clock = function() now = now + 0.01 return now end,
@@ -88,6 +89,9 @@ return function(T, H)
                 cfg.sdk_base == 0x400 and cfg.off:find("%[\"a\"%]=1"))
         T.check("the worker receives the profile's sleep signature",
                 cfg.sleep_bytes == "ac661214")
+        T.check("worker config carries all resolved profile signatures",
+                cfg.signatures and loadstring(cfg.signatures)().thread_sleep[1] == "ac661214"
+                and loadstring(cfg.signatures)().thunk_ptr ~= nil)
         T.check("the worker is told the ring addresses and size",
                 cfg.eval_request ~= nil and cfg.eval_reply ~= nil
                 and cfg.ring_capacity == rpc_host.RING_CAPACITY)
@@ -219,7 +223,8 @@ return function(T, H)
 
         local function ftp_rig(over)
             local deps = rig()
-            deps.worker = {measure_hz = function() return 31250000 end}
+            deps.worker = {measure_hz = function() return 31250000 end,
+                           serialize_signatures = require("launcher.worker").serialize_signatures}
             deps.lock = lockmod
             deps.shared_memory = {create = function(_, size)
                 local buf = ffi.new("uint8_t[?]", size + 64)
@@ -259,6 +264,10 @@ return function(T, H)
                 cfg.lock_address ~= nil)
         T.check("the worker is told both ports",
                 cfg.port == 5000 and cfg.passive_port == 5001)
+        local ftp_signatures = loadstring(cfg.signatures)()
+        T.check("ftp worker receives resolved profile signatures",
+                ftp_signatures.thread_sleep[1] == "ac661214"
+                and ftp_signatures.thunk_ptr[1] == "gc-thunk")
 
         -- Without ordering primitives there is no lock, and without a lock
         -- a second writer is the crash. Refuse rather than start.

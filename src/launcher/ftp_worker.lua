@@ -57,6 +57,7 @@ if not ok_boot then fatal("bootstrap: " .. tostring(worker)) return end
 ---@class launcher.ftp_worker.config
 ---@field sdk_base integer nnSdk's base address in this process
 ---@field off string chunk returning the offsets table, compiled in this VM
+---@field signatures string chunk returning resolved gadget signatures
 ---@field version string? nnSdk version main resolved
 ---@field port integer control port
 ---@field passive_port integer data port
@@ -69,7 +70,7 @@ if not ok_boot then fatal("bootstrap: " .. tostring(worker)) return end
 ---@field idle_sleep number? seconds to sleep when the server has no work
 
 local cfg, why = worker.receive_config(ctl,
-    {"sdk_base", "off", "sleep_bytes", "port", "passive_port", "ip", "build_id",
+    {"sdk_base", "off", "signatures", "sleep_bytes", "port", "passive_port", "ip", "build_id",
      "timer_hz", "lock_address"})
 if not cfg then fatal("config: " .. tostring(why)) return end
 ---@cast cfg launcher.ftp_worker.config
@@ -98,7 +99,7 @@ if not mods then fatal("modules: " .. tostring(mod_why)) return end
 
 local info = {sdk_base = cfg.sdk_base, version = cfg.version or "1.0.1o-FULL",
               off = assert(loadstring(cfg.off, "@worker/off"))(),
-              signatures = {thread_sleep = {cfg.sleep_bytes}}}
+              signatures = assert(loadstring(cfg.signatures, "@worker/signatures"))()}
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
                      build_id = cfg.build_id,

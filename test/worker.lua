@@ -167,6 +167,16 @@ return function(T, H)
         T.check("a non-monotonic timer refuses to bind", frozen == nil)
         T.check("a failed tick dispatch refuses to bind",
                 worker.timing(ffi, function() return nil end, base, HZ) == nil)
+        ---@param target integer
+        ---@param args table
+        ---@return nil
+        ---@return string
+        local function dispatch_failure(target, args)
+            return nil, "wrong SDK bytes at thunk_ptr"
+        end
+        local _, dispatch_why = worker.timing(ffi, dispatch_failure, base, HZ)
+        T.check("tick dispatch retains the native bridge failure",
+                tostring(dispatch_why):find("wrong SDK bytes at thunk_ptr", 1, true) ~= nil)
 
         plant(worker.SLEEP.offset, "00000000")
         T.check("a mismatched sleep gadget refuses to bind",
@@ -212,6 +222,15 @@ return function(T, H)
                 profile_timing ~= nil)
         T.check("worker ticks use the selected profile RVA",
                 profile_timing and profile_timing.ticks() > 0)
+        local gc_signatures = {
+            thunk_ptr = {"gc-thunk"}, thread_sleep = {"gc-sleep"},
+            launder = {"gc-launder-a", "gc-launder-b"},
+        }
+        local decoded = assert(loadstring(worker.serialize_signatures(gc_signatures)))()
+        T.check("worker signature serialization preserves title-specific gadgets",
+                decoded.thunk_ptr[1] == "gc-thunk"
+                and decoded.thread_sleep[1] == "gc-sleep"
+                and decoded.launder[2] == "gc-launder-b")
     end
 
     -- ---------------------------------------------------------- config

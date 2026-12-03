@@ -78,6 +78,26 @@ function M.gate(ffi, address, want_hex)
     return true
 end
 
+-- Worker VMs must receive the resolved image's gadget encodings as well as
+-- its offsets. Profiles can replace the shared signatures (notably GC's
+-- thunk_ptr); dropping them makes preflight compare against another title.
+---@param signatures table? resolved signature map
+---@return string source Lua chunk returning an equivalent signature map
+function M.serialize_signatures(signatures)
+    local entries = {}
+    for key, encodings in pairs(signatures or {}) do
+        assert(type(key) == "string", "non-string signature key")
+        assert(type(encodings) == "table", "signature encodings must be a table")
+        local values = {}
+        for i, encoding in ipairs(encodings) do
+            assert(type(encoding) == "string", "signature encoding must be a string")
+            values[#values + 1] = ("[%d]=%q"):format(i, encoding)
+        end
+        entries[#entries + 1] = ("[%q]={%s}"):format(key, table.concat(values, ","))
+    end
+    return "return {" .. table.concat(entries, ",") .. "}"
+end
+
 -- Install the shims the launcher's modules expect to find in a main state.
 --
 -- Returns the victim function. The caller passes in its own love table, so
@@ -186,8 +206,8 @@ function M.measure_hz(ffi, call, sdk_base, now, seconds, info)
     local ok, why = M.gate(ffi, sdk_base + tick_offset, M.TICK.bytes)
     if not ok then return nil, "tick gadget: " .. tostring(why) end
     local t0 = now()
-    local c0 = call(sdk_base + tick_offset, {})
-    if not c0 then return nil, "tick dispatch failed" end
+    local c0, dispatch_why = call(sdk_base + tick_offset, {})
+    if not c0 then return nil, "tick dispatch failed: " .. tostring(dispatch_why) end
     -- Bounded: a clock that does not advance would otherwise spin here
     -- forever, on the thread that also draws.
     local spins = 0
@@ -196,8 +216,9 @@ function M.measure_hz(ffi, call, sdk_base, now, seconds, info)
         if spins > 50000000 then return nil, "reference clock did not advance" end
     end
     local elapsed = now() - t0
-    local c1 = call(sdk_base + tick_offset, {})
-    if not c1 then return nil, "tick dispatch failed" end
+    local c1
+    c1, dispatch_why = call(sdk_base + tick_offset, {})
+    if not c1 then return nil, "tick dispatch failed: " .. tostring(dispatch_why) end
     local t1, t0_ticks = tonumber(c1.raw), tonumber(c0.raw)
     -- The guard below reads as if it handles an unreadable tick, but the
     -- subtraction happened first, so it never got the chance.
@@ -240,12 +261,13 @@ function M.timing(ffi, call, sdk_base, hz, info)
         return nil, "no measured timer frequency"
     end
 
-    local first = call(sdk_base + tick_offset, {})
-    if not first then return nil, "tick dispatch failed" end
-    local second = call(sdk_base + tick_offset, {})
+    local first, dispatch_why = call(sdk_base + tick_offset, {})
+    if not first then return nil, "tick dispatch failed: " .. tostring(dispatch_why) end
+    local second
+    second, dispatch_why = call(sdk_base + tick_offset, {})
     -- The first dispatch is checked and the second was not, so a failed
     -- second tick indexed nil instead of reporting.
-    if not second then return nil, "tick dispatch failed" end
+    if not second then return nil, "tick dispatch failed: " .. tostring(dispatch_why) end
     local a, b = tonumber(first.raw), tonumber(second.raw)
     if not (a and b and a > 0 and b > a) then
         return nil, ("tick not monotonic: %s %s"):format(tostring(a), tostring(b))
