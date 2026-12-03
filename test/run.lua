@@ -19,7 +19,7 @@ end
 -- left behind by one file is inherited by the next. The harness resets what
 -- it owns before each file, and BL_TEST_ORDER=reverse runs them backwards to
 -- prove it: a suite that only passes in one order is testing its own order.
-local FILES = {"log_console", "resolution", "native_core", "native_ffi",
+local FILES = {"main_boot", "log_console", "resolution", "native_core", "native_ffi",
                       "socket", "services", "worker", "rpc_host", "sync", "lock", "locked_filesystem", "cross_thread", "eval_bridge", "protocol", "app_network", "awake",
                       "svc_survey", "savedata", "mounts", "service", "domain", "filesystem", "frames", "threads", "accounts", "save_install", "payloads"}
 if os.getenv("BL_TEST_ORDER") == "reverse" then

@@ -13,10 +13,41 @@
 -- started its FTP listener, modules can instead be replaced in-place.
 -- Everything here is pcall'd.
 
+-- Gravity Circuit's romfs conf.lua runs before save data is mounted, so its
+-- `t.window = false` cannot be shadowed by our savedata conf.lua. Restore the
+-- window in love.load, as its working game-specific entry point did.
+if arg == nil then arg = {} end
+
+---@return nil
+local function prepare_game_window()
+    local fs = love.filesystem
+    local ok, identity = pcall(fs.getIdentity)
+    if not ok or type(identity) ~= "string" then return end
+    local label = identity:lower()
+    if not label:find("gravity circuit", 1, true)
+       and not label:find("gravity-circuit", 1, true) then return end
+
+    local window = love.window
+    if not window then
+        pcall(fs.append, "launcher_log.txt", "[main] Gravity Circuit has no love.window API\n")
+        return
+    end
+    local open_ok, is_open = pcall(window.isOpen)
+    if open_ok and is_open then return end
+
+    local mode_ok, result = pcall(window.setMode, 960, 540, {resizable = false})
+    if not mode_ok or result == false then
+        pcall(fs.append, "launcher_log.txt", "[main] Gravity Circuit window setup failed: " .. tostring(result) .. "\n")
+        return
+    end
+    pcall(window.setTitle, "LOVE 2D Switch RCE")
+end
+
 -- Takes no arguments: love.run below calls it with the parsed argv, which
 -- nothing here needs.
 ---@return nil
 function love.load()
+    prepare_game_window()
     -- conf.lua normally booted the launcher already; reuse it if so.
     local ok, mod = pcall(require, "launcher.app")
     if ok then
