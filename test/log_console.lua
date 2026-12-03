@@ -72,9 +72,10 @@ return function(T,H)
           H.log():find("S %[GAME%] Balatro 1%.0%.1f%-FULL / launcher %x%x%x%x%x%x%x%x")~=nil
           and not H.log():find("%[BOOT%]"))
     local app_source=assert(io.open("src/launcher/app.lua")):read("*a")
-    check("successful crash breadcrumb setup is not startup chatter",
+    check("an early unavailable save mount is deferred for retry",
           not app_source:find("durable stage committer armed",1,true)
-          and app_source:find("Crash breadcrumbs may be lost:",1,true))
+          and app_source:find("Crash breadcrumb commit deferred:",1,true)
+          and app_source:find("state ~= \"armed\"",1,true))
     local getDirectoryItems=love.filesystem.getDirectoryItems
     love.filesystem.getDirectoryItems=function(dir)
         if dir=="workers" then error("directory does not exist") end
