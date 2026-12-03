@@ -72,6 +72,16 @@ SDK_EXPORTS = {
     "thread_try_wait": (0x128530, "_ZN2nn2os13TryWaitThreadEPNS0_10ThreadTypeE"),
     "frame_longjmp": (0x5B5534, "longjmp"),
 }
+FS_WRAPPERS = {
+    0xA28F0: "_ZN2nn2fs6detail8RegisterEONSt3__110unique_ptrINS1_18FileSystemAccessorENS2_14default_deleteIS4_EEEE",
+    0xA2920: "_ZN2nn2fs6detail4FindEPPNS1_18FileSystemAccessorEPKc",
+    0xA2950: "_ZN2nn2fs6detail10UnregisterEPKc",
+}
+FS_MOUNT_METHODS = {
+    0xCEA688: "_ZN2nn2fs6detail10MountTable5MountEONSt3__110unique_ptrINS1_18FileSystemAccessorENS3_14default_deleteIS5_EEEE",
+    0xCEA690: "_ZN2nn2fs6detail10MountTable4FindEPPNS1_18FileSystemAccessorEPKc",
+    0xCEA698: "_ZN2nn2fs6detail10MountTable7UnmountEPKc",
+}
 
 SDK_GADGETS = {
     "memcpy": (0x589198, "e80301cb090940923f0102eb22040054"),
@@ -133,7 +143,14 @@ PROFILE_SIGNATURES = {
 }
 SDK_LAYOUT = {"mod0": 0x8, "launder_arg1": 0x38,
               "launder_callee": 0x48, "launder_arg0": 0x50,
-              "sdk_scan_limit": 0x5DC540}
+              "sdk_scan_limit": 0x5DC540,
+              "save_mount_head": 0xCFF8F8}
+GC_CALL_CANDIDATE = (
+    0x342EB8,
+    "280340f9083540f9e4030091a52301d1e6430091e00319aae10315aae20314aa"
+    "e30313aae7031faa00013fd6087c40921f000071e003889af44f4ea9007c4092"
+    "f6574da9f85f4ca9fa674ba9fd7b4aa9ffc30391c0035fd6",
+)
 
 
 def load_symbol_tool():
@@ -153,8 +170,8 @@ class GravityCircuitImageTests(unittest.TestCase):
         for profile in (entry["profile"] for entry in IMAGES.values()):
             tail = cls.offsets_lua.split(f'id = "{profile}"', 1)[1]
             cls.profile_blocks[profile] = tail.split("\n    },", 1)[0]
-        cls.sdk_block = cls.offsets_lua.split("local GRAVITY_CIRCUIT_SDK = {", 1)[1].split(
-            "-- ===================== per-image profiles", 1)[0]
+        cls.sdk_block = cls.offsets_lua.split(
+            "local GRAVITY_CIRCUIT_SDK = {", 1)[1].split("\n}", 1)[0]
 
     def read_image_pair(self, version):
         folder = FLAT_ROOT / version
@@ -247,6 +264,65 @@ class GravityCircuitImageTests(unittest.TestCase):
         self.assertEqual(sp_src, 0xF8)
         self.assertEqual(lr_src, 0x100)
         self.assertEqual(sdk[off + 0x80:off + 0x8C].hex(), "000440a91f020091c0035fd6")
+
+    def test_filesystem_wrappers_materialize_the_mount_table_sentinel(self):
+        _, sdk, _ = self.read_image_pair("base")
+        head = SDK_LAYOUT["save_mount_head"]
+        info = self.symbol_tool.mod0(sdk)
+        dyn = self.symbol_tool.dynamic(sdk, info["dynamic"])
+        exports = {symbol["value"]: symbol["name"]
+                   for symbol in self.symbol_tool.symbols(sdk, dyn)
+                   if symbol["defined"]}
+        for rva, symbol_name in FS_WRAPPERS.items():
+            self.assertEqual(exports.get(rva), symbol_name)
+        slots = self.symbol_tool.got_slots(sdk, dyn,
+                                           self.symbol_tool.symbols(sdk, dyn))
+        for slot, symbol_name in FS_MOUNT_METHODS.items():
+            self.assertEqual(slots.get(slot), symbol_name)
+
+        def adrp_add_target(adrp_at):
+            adrp = struct.unpack_from("<I", sdk, adrp_at)[0]
+            add = struct.unpack_from("<I", sdk, adrp_at + 4)[0]
+            self.assertEqual(adrp & 0x9F000000, 0x90000000)
+            self.assertEqual(add & 0x7F000000, 0x11000000)
+            rd = adrp & 0x1F
+            self.assertEqual(add & 0x1F, rd)
+            self.assertEqual((add >> 5) & 0x1F, rd)
+            encoded = (((adrp >> 5) & 0x7FFFF) << 2) | ((adrp >> 29) & 3)
+            if encoded & (1 << 20):
+                encoded -= 1 << 21
+            page = (adrp_at & ~0xFFF) + (encoded << 12)
+            immediate = (add >> 10) & 0xFFF
+            if (add >> 22) & 1:
+                immediate <<= 12
+            return page + immediate
+
+        # All three public wrappers pass this address as the MountTable
+        # receiver (Register/Find) or derive its list field (Unregister).
+        for at in (0xA28FC, 0xA2930, 0xA2950):
+            with self.subTest(wrapper=hex(at)):
+                self.assertEqual(adrp_add_target(at), head)
+
+        self.assertEqual(head & ~0xFFF, info["module_object"])
+        self.assertEqual(head - info["module_object"], 0x8F8)
+        # MountTable::Find treats `this` as the circular sentinel: it reads
+        # this+8 and terminates when the next link equals this.
+        self.assertEqual(sdk[0x9C308:0x9C310].hex(), "f80640f91f0317eb")
+
+    def test_friend_vtable_call_is_not_a_generic_frame_gadget(self):
+        _, sdk, _ = self.read_image_pair("base")
+        off, signature = GC_CALL_CANDIDATE
+        self.assertEqual(sdk[off:off + len(bytes.fromhex(signature))].hex(),
+                         signature)
+        words = [struct.unpack_from("<I", sdk, off + n)[0]
+                 for n in range(0, 0x44, 4)]
+        self.assertEqual(words[0:2], [0xF9400328, 0xF9403508])
+        self.assertEqual(words[5:10], [0xAA1903E0, 0xAA1503E1,
+                                       0xAA1403E2, 0xAA1303E3,
+                                       0xAA1F03E7])
+        self.assertEqual(words[10], 0xD63F0100)  # blr x8
+        self.assertIn(0x92407C08, words[11:])  # zero extend the return
+        self.assertNotRegex(self.sdk_block, r"(?m)^\s*frame_call4\s*=")
 
 
 if __name__ == "__main__":

@@ -36,21 +36,24 @@ gadget bytes plus the worker timer and sleep exports. The SDK contains the
 first `thunk_ptr` and `launder` encodings; the profile overrides now accept
 only those recovered variants. The exact `system_tick` and `thread_sleep`
 RVAs replace the previous fallback byte-gate mismatch.
+The gate also follows the SDK `Register`, `Find`, and `Unregister` wrappers
+through their GOT entries to `MountTable` methods and decodes the common
+`save_mount_head` address from all three wrappers. A live read-only check on
+Gravity Circuit 1.2.1 followed that address and found the circular `rom` and
+`save` mounts; the 48 checked SDK code ranges matched the exact dump in
+memory.
 Run it with `LAUNCHER_GC_FLAT_DIR=/path/to/gc-flat` where `base/` and `update/`
 each contain `main.flat.bin` and `sdk.flat.bin`.
 
 ## Open items
 
-- **Three offset values remain unresolved:** `save_mount_head`, `frame_call4`
-  and `frame_call_target`. The mount list uses a sentinel in SDK BSS, which is
-  absent from a flat NSO image until the title runs. The only candidate call
-  sequence found is embedded in `nn::friends::AddFacedFriendRequest`; its
-  stack adjustment and register restoration do not match `frames.lua`, so it
-  cannot safely serve as the generic call gadget. Save mount inspection and
-  frame-based native calls remain unavailable until runtime data or a
-  compatible gadget is recovered. The other recovered offsets are
-  exact-image checked; their runtime behavior still needs live Switch
-  validation.
+- **The generic `frame_call4` gadget is not available in this SDK.** The only
+  four-argument candidate is inside `nn::friends::AddFacedFriendRequest`; it
+  dispatches through the first argument's vtable and reduces the return to a
+  32-bit value. It cannot provide the generic function-pointer call contract
+  used by `frames.lua`, so that feature remains unavailable. All declared GC
+  offsets are exact-image checked, and the shared SDK code plus mount list
+  have also been verified in a live Gravity Circuit 1.2.1 process.
 
 ## Build
 

@@ -167,11 +167,11 @@ local GRAVITY_CIRCUIT_SDK = {
     system_tick = 0x128660,
     thread_sleep = 0x128520,
 
-    -- nn::fs save discovery / commit. The mount-list head is not declared
-    -- until its image global is proven; these functions stay individually
-    -- gated against their exact SDK exports.
+    -- nn::fs save discovery, commit, and MountTable sentinel. The exported
+    -- Register/Find/Unregister wrappers all materialize this BSS object.
     save_find = 0xd9340,
     save_commit = 0x9bd20,
+    save_mount_head = 0xcff8f8,
 
     -- SDK exports consumed by optional launcher subsystems.
     account_user_count = 0x192cb0,

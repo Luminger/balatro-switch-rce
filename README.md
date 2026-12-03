@@ -201,8 +201,9 @@ flat NSO dumps by their SHA256 hashes. It checks the native-call gadget bytes
 at each title's declared offsets and decodes the context-restore loads.
 Gravity Circuit's gate also resolves every declared NIFM/socket function RVA
 through the SDK dynamic symbol table, confirms the main `memcpy` GOT import,
-checks its worker timer/sleep exports, and checks its two main-image
-signatures. Balatro's gate checks its missing
+checks its worker timer/sleep exports, resolves the save-mount wrappers to
+their `MountTable` GOT entries, and checks its two main-image signatures.
+Balatro's gate checks its missing
 `lj_vm_ffi_call` stub; Arco uses a different path, so that Balatro-specific
 assertion is skipped for Arco. The image tests skip unless you point them at
 your own dumps:
