@@ -39,8 +39,20 @@ FLAT_DIR = pathlib.Path(os.environ.get("LAUNCHER_FLAT_DIR", HERE / "dumps"))
 SDK_F = FLAT_DIR / "sdk.flat.bin"
 MAIN_F = FLAT_DIR / "main.flat.bin"
 
-SDK_F_SHA = "fb425c806154ad79d244a9b6022e5c10263706a128a1876feaa1c63998e6f2e4"
-MAIN_F_SHA = "8e3a5e6c1a37f7eee4f3ee9a85dbe4f5144689754c0707a0e592765716cb9674"
+IMAGE_HASHES = {
+    "balatro": (
+        "fb425c806154ad79d244a9b6022e5c10263706a128a1876feaa1c63998e6f2e4",
+        "8e3a5e6c1a37f7eee4f3ee9a85dbe4f5144689754c0707a0e592765716cb9674",
+    ),
+    "arco": (
+        "a4be7b377d2db2a7addfe5be5901b187b31eea17f941e1cb66890c031733a2f1",
+        "75a710023a1ab851067741748bf9f66b270964c7a728e7c9b4a61d3b556d24a1",
+    ),
+}
+ARCO_GADGETS = {"ctx_restore": 0x56EE74, "ctx_save": 0x56EF00,
+                "fp_capture": 0x56AEE8, "fiber_capture": 0x32D3C,
+                "fiber_switch": 0x135CD4, "fiber_pop_gp": 0x3ABA24,
+                "launder": 0x76410, "thunk_ptr": 0x8B1AC}
 
 # Offsets per build, as launcher/offsets.lua declares them.
 GADGETS = {
@@ -198,10 +210,15 @@ class ExactImageTests(unittest.TestCase):
             self.skipTest("exact flat dumps unavailable")
         self.sdk = SDK_F.read_bytes()
         self.main = MAIN_F.read_bytes()
-        self.assertEqual(hashlib.sha256(self.sdk).hexdigest(), SDK_F_SHA)
-        self.assertEqual(hashlib.sha256(self.main).hexdigest(), MAIN_F_SHA)
+        sdk_sha, main_sha = hashlib.sha256(self.sdk).hexdigest(), hashlib.sha256(self.main).hexdigest()
+        self.image = next((name for name, hashes in IMAGE_HASHES.items()
+                           if hashes == (sdk_sha, main_sha)), None)
+        self.assertIsNotNone(self.image, f"unrecognized exact images: SDK={sdk_sha}, main={main_sha}")
+        self.gadgets = ARCO_GADGETS if self.image == "arco" else GADGETS["1.0.1f-FULL"]
 
     def test_missing_dispatch_stub_is_zero_padding(self):
+        if self.image == "arco":
+            self.skipTest("Arco does not use Balatro's lj_vm_ffi_call stub path")
         # The gap this bridge exists for: the bl target is 8 zero bytes, and
         # the instruction before it is a ret, the one after a prologue.
         self.assertEqual(self.main[VM_FFI_CALL_STUB:VM_FFI_CALL_STUB + 8], b"\0" * 8)
@@ -218,7 +235,8 @@ class ExactImageTests(unittest.TestCase):
     def test_gadget_bytes_in_both_builds_and_offsets_table(self):
         offsets_lua = (HERE / "src/launcher/offsets.lua").read_text()
         lua = (HERE / "src/launcher/native_call.lua").read_text()
-        for build, table in GADGETS.items():
+        tables = {"Arco": ARCO_GADGETS} if self.image == "arco" else GADGETS
+        for build, table in tables.items():
             for name, off in table.items():
                 if name in VARIANTS:          # checked one-of, below
                     self.assertRegex(offsets_lua,
@@ -226,7 +244,7 @@ class ExactImageTests(unittest.TestCase):
                                      f"{build}/{name} missing from offsets.lua")
                     continue
                 expected = bytes.fromhex(SIGNATURES[name])
-                if build == "1.0.1f-FULL":
+                if build == "Arco" or build == "1.0.1f-FULL":
                     self.assertEqual(self.sdk[off:off + len(expected)], expected,
                                      f"{build}/{name}")
                 # offsets.lua must name the same number for this build
@@ -243,7 +261,7 @@ class ExactImageTests(unittest.TestCase):
             for sig in options:
                 self.assertIn(sig, offsets_lua, f"{name} variant missing from offsets.lua")
             self.assertRegex(lua, rf'"{name}"', f"{name} missing from native_call CHAIN")
-            off = GADGETS["1.0.1f-FULL"][name]
+            off = self.gadgets[name]
             got = self.sdk[off:off + len(bytes.fromhex(options[0]))].hex()
             self.assertIn(got, options, f"{name} matches no known variant")
         # exactly one native-call implementation: every module that performs a
@@ -252,13 +270,13 @@ class ExactImageTests(unittest.TestCase):
         modules = sorted((HERE / "src/launcher").glob("*.lua"))
         owners = [m.name for m in modules
                   if SIGNATURES["fiber_switch"] in m.read_text()]
-        self.assertEqual(owners, ["native_call.lua"], "chain bytes must live in one module")
+        self.assertEqual(owners, ["offsets.lua"], "chain bytes must live in one signature registry")
         for consumer in ("native.lua", "socket.lua", "app.lua"):
             text = (HERE / "src/launcher" / consumer).read_text()
             self.assertNotIn("jank_ffi", text, f"{consumer} must not drive the VM directly")
         # both capture variants share frame 0x30, which the pop-window layout
         # in construct() depends on
-        cap = _hexbytes(self.sdk, GADGETS["1.0.1f-FULL"]["fiber_capture"], 0x18)
+        cap = _hexbytes(self.sdk, self.gadgets["fiber_capture"], 0x18)
         self.assertEqual(cap, "c0023fd6600a00f9f44f42a9f65741a9fd7bc3a8c0035fd6")
         self.assertIn("fd7bc3a8", cap)          # ldp x29,x30,[sp],#0x30
         self.assertIn("fd7bc3a8", SIGNATURES["fp_capture"])
@@ -266,7 +284,7 @@ class ExactImageTests(unittest.TestCase):
     def test_restore_gadget_loads_every_argument_register(self):
         # Decode the restore gadget's loads rather than trusting the comment:
         # every ldp/ldr must cover x0..x7 and d0..d7, plus SP and LR.
-        off = GADGETS["1.0.1f-FULL"]["ctx_restore"]
+        off = self.gadgets["ctx_restore"]
         covered_gp, covered_fp, sp_src, lr_src = set(), set(), None, None
         for i in range(0, len(bytes.fromhex(SIGNATURES["ctx_restore"])), 4):
             w = struct.unpack_from("<I", self.sdk, off + i)[0]
