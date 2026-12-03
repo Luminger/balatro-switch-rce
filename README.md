@@ -162,17 +162,16 @@ launcher, so the ports now run the same code as Balatro rather than a copy
 of an earlier revision of it. Per-image notes are in
 [`docs/ports/`](docs/ports/).
 
-Two consequences of the convergence are deliberately **untested on
-hardware** and will be verified before release:
+The renderer and launcher are shared, while window startup remains title
+specific. Balatro and Arco use the shared `conf.lua` to request native
+resolution. Gravity Circuit loads its romfs `conf.lua` before savedata is
+mounted; that config disables the window and cannot be shadowed. Its shared
+`main.lua` therefore repairs the nil argument table and opens the known-good
+960x540 window before starting the same console renderer.
 
-- The shared launcher shadows `conf.lua` as well as `main.lua` on every
-  title. The ports shadowed only `main.lua` and created a window at a
-  guessed size; the shared `conf.lua` requests window 0x0, which is what
-  makes LÖVE pick the console's native resolution. Whether `conf.lua`
-  is shadowable is known for Balatro and unverified on the other two.
-- The ports rode an earlier revision of the native-call chain. They now
-  get the current one, including the worker threads, shared-memory
-  transport and the metamethod guard their fork had dropped.
+The ports rode an earlier revision of the native-call chain. They now get
+the current one, including worker threads, shared-memory transport and the
+metamethod guard their forks had dropped.
 
 ## Building
 
