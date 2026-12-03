@@ -66,6 +66,9 @@ M.signatures = {
     svc_wait = { "810600d4c0035fd6" },
     -- `svc #0x35; ret` - svcSignalToAddress
     svc_signal = { "a10600d4c0035fd6" },
+    -- Arco nnSdk 14.3.1.0 exports compile these SDK functions differently
+    -- from the Balatro image. These are exact prefixes at the exported RVA.
+    -- Per-profile overrides below keep these encodings out of other gates.
     -- the Find prologue that proves the SDK build
     save_find = { "e20301aae10300aa405400f000c0219134f41414" },
     -- the Commit prologue that proves the function
@@ -218,10 +221,55 @@ local ARCO_SDK = {
     fiber_pop_gp = 0x3aba24,
     fiber_capture = 0x32d3c,
 
+    -- nn::os timing entries in the Arco 14.3.1.0 SDK.
+    thread_sleep = 0x12fd90,
+    system_tick = 0x12fc00,
+
+    -- Cross-thread address-arbiter stubs and the bounded barrier scan.
+    svc_wait = 0x15f2d8,
+    svc_signal = 0x15f2e0,
+    sdk_scan_limit = 0x5e78e0,
+
     -- Full-ABI gadgets for ffi_call.lua.
     ctx_restore = 0x56ee74,
     ctx_save = 0x56ef00,
     fp_capture = 0x56aee8,
+
+    -- Filesystem save discovery and commit.
+    save_find = 0xdb7c0,
+    save_commit = 0xa05e0,
+    -- Arco's FileSystemAccessor constructor loads the mount-table object
+    -- through this SDK global, then adds 0x10 for the list sentinel.
+    save_mount_head_ptr = 0xd4a5a0,
+    save_mount_head_bias = 0x10,
+
+    -- SDK exports used by optional launcher subsystems.
+    auto_sleep_getter = 0x1b1fe0,
+    svc_get_service = 0x146ed0,
+    svc_send_sync = 0x145cc0,
+    svc_close_handle = 0x15f1a0,
+    light_event_init = 0x12ae80,
+    light_event_wait = 0x12b020,
+    light_event_signal = 0x12aec0,
+    light_event_clear = 0x12afe0,
+    light_event_finalize = 0x12aeb0,
+    account_user_count = 0x199740,
+    account_list_users = 0x1997d0,
+
+    -- Thread entry points are Arco's nn::os wrappers / nnos veneers.
+    thread_create = 0x12f6e0,
+    thread_join = 0x12faf0,
+    thread_try_wait = 0x12fad0,
+
+    -- Frame chain gadgets verified by exact SDK byte search.
+    frame_longjmp = 0x5c4534,
+    frame_load_table = 0x4bbc8,
+    frame_call4 = 0x343df8,
+    frame_call_target = 0x78,
+    frame_save_result = 0x1922c0,
+    -- SVC ExitThread; the frame's final x0 is safely ignored by this
+    -- non-returning kernel exit primitive.
+    thread_exit = 0x15f0e0,
 }
 
 -- One recovered image. `sdk`, `expect` and `signatures` are this image's own
@@ -490,6 +538,33 @@ M.profiles = {
         mod0 = 0x8,
         got_memcpy = 0x550c18,
         sdk = ARCO_SDK,
+        signatures = {
+            -- Arco's nnosSleepThread entry is a branch thunk with this
+            -- image-specific encoding; the shared Balatro/GC encoding is
+            -- different.
+            thread_sleep = { "ac661214" },
+            save_find = { "ffc302d1fd7b08a9f54b00f9f44f0aa9fd030291c00500b4a8630091f40302aa" },
+            save_commit = { "fd7bbda9f65701a9f44f02a9fd03009114400191f30300aae00314aa8d9b1494" },
+            auto_sleep_getter = { "fd7bbea9f30b00f9fd030091c85c00b0086945f913f941f9330100b4680240f9" },
+            svc_get_service = { "fd7bbea9f44f01a9fd030091f30300aa020100b4280040395f0400f181050054" },
+            svc_send_sync = { "fd7bbfa9fd030091e80302aa027c409269d03bd53f0101eba0000054e00301aa" },
+            svc_close_handle = { "c10200d4c0035fd6e10200d4c0035fd6" },
+            light_event_init = { "280080525f04007108040039e8179f1a3f000072080000394800805208119f1a" },
+            light_event_wait = { "ff0301d1fd7b01a9f65702a9f44f03a9fd430091f30300aa6846403848050034" },
+            light_event_signal = { "ff0301d1fd7b01a9f65702a9f44f03a9fd430091f30300aa68464038e8020034" },
+            light_event_clear = { "08100091bf3903d51f2003d51f2003d509fd5f883f090071a10000541ffd0988" },
+            light_event_finalize = { "1f040039c0035fd6" },
+            account_user_count = { "fd7bbea9f30b00f9fd030091f30300aad0db1094080040f9a1730091081140f9" },
+            account_list_users = { "ff0303d1fd7b09a9f55300f9f44f0ba9fd430291f503022af40301aaf30300aaa8db1094e8030091" },
+            thread_create = { "c86000f0e703062a08c543f9e603052ae50304aae40303aae30302aae20301aa" },
+            thread_join = { "c86000f0e10300aa08c543f90081039130741214" },
+            thread_exit = { "e10000d4c0035fd6" },
+            thread_try_wait = { "c86000f0e10300aa08c543f90081039134741214" },
+            frame_longjmp = { "135040a9155841a9176042a9196843a91b7044a91d7845a9023440f95f000091" },
+            frame_load_table = { "a80240f90041348bf44f42a9f50b40f9fd7bc3a8c0035fd6" },
+            frame_call4 = { "e00319aae10315aae20314aae30313aae7031faa083540f900013fd6f44f4ea9f6574da9f85f4ca9fa674ba9fd7b4aa9ffc30391c0035fd6" },
+            frame_save_result = { "600200f9f30b40f9fd7bc2a8c0035fd6" },
+        },
         expect = {
             present_head = "fd7bbea9f44f01a9fd030091281400d0",
             memcpy_head = "e80301cb0a0940925f0102eb62040054",

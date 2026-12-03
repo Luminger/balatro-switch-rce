@@ -47,6 +47,7 @@ return function(T, H)
                        producer = function() return {kind = "tx"} end,
                        consumer = function() return {kind = "rx"} end},
             ffi = {}, info = {sdk_base = 0x400, off = {a = 1, b = 2},
+                              signatures = {thread_sleep = {"ac661214"}},
                               version = "1.0.1o-FULL"},
             call = function() end, call_api = {declare = function() end},
             clock = function() now = now + 0.01 return now end,
@@ -85,6 +86,8 @@ return function(T, H)
         T.check("config terminates with go", ctl[#ctl] == "go")
         T.check("the worker is told where the image is",
                 cfg.sdk_base == 0x400 and cfg.off:find("%[\"a\"%]=1"))
+        T.check("the worker receives the profile's sleep signature",
+                cfg.sleep_bytes == "ac661214")
         T.check("the worker is told the ring addresses and size",
                 cfg.eval_request ~= nil and cfg.eval_reply ~= nil
                 and cfg.ring_capacity == rpc_host.RING_CAPACITY)

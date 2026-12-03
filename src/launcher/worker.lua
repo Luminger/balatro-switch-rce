@@ -175,17 +175,18 @@ end
 ---@param seconds number? measurement window; 0.25 by default
 ---@return number? hz measured ticks per second
 ---@return string? reason
-function M.measure_hz(ffi, call, sdk_base, now, seconds)
+function M.measure_hz(ffi, call, sdk_base, now, seconds, info)
     seconds = seconds or 0.25
+    local tick_offset = info and info.off and info.off.system_tick or M.TICK.offset
     -- Gate the gadget BEFORE executing it. Measuring used to jump
     -- straight to the address, so a base that was not this image - a
     -- stubbed one in the offline harness, or an unprofiled build on
     -- hardware - executed whatever happened to be there. That is a crash,
     -- not an error, and pcall does not catch it.
-    local ok, why = M.gate(ffi, sdk_base + M.TICK.offset, M.TICK.bytes)
+    local ok, why = M.gate(ffi, sdk_base + tick_offset, M.TICK.bytes)
     if not ok then return nil, "tick gadget: " .. tostring(why) end
     local t0 = now()
-    local c0 = call(sdk_base + M.TICK.offset, {})
+    local c0 = call(sdk_base + tick_offset, {})
     if not c0 then return nil, "tick dispatch failed" end
     -- Bounded: a clock that does not advance would otherwise spin here
     -- forever, on the thread that also draws.
@@ -195,7 +196,7 @@ function M.measure_hz(ffi, call, sdk_base, now, seconds)
         if spins > 50000000 then return nil, "reference clock did not advance" end
     end
     local elapsed = now() - t0
-    local c1 = call(sdk_base + M.TICK.offset, {})
+    local c1 = call(sdk_base + tick_offset, {})
     if not c1 then return nil, "tick dispatch failed" end
     local t1, t0_ticks = tonumber(c1.raw), tonumber(c0.raw)
     -- The guard below reads as if it handles an unreadable tick, but the
@@ -225,18 +226,23 @@ end
 ---@param hz number measured by main; a worker has no reference clock
 ---@return launcher.worker.timing? timing
 ---@return string? reason
-function M.timing(ffi, call, sdk_base, hz)
-    local ok, why = M.gate(ffi, sdk_base + M.TICK.offset, M.TICK.bytes)
+function M.timing(ffi, call, sdk_base, hz, info)
+    local off = info and info.off or {}
+    local tick_offset = off.system_tick or M.TICK.offset
+    local sleep_offset = off.thread_sleep or M.SLEEP.offset
+    local sleep_bytes = info and info.signatures and info.signatures.thread_sleep
+        and info.signatures.thread_sleep[1] or M.SLEEP.bytes
+    local ok, why = M.gate(ffi, sdk_base + tick_offset, M.TICK.bytes)
     if not ok then return nil, "tick gadget: " .. tostring(why) end
-    ok, why = M.gate(ffi, sdk_base + M.SLEEP.offset, M.SLEEP.bytes)
+    ok, why = M.gate(ffi, sdk_base + sleep_offset, sleep_bytes)
     if not ok then return nil, "sleep gadget: " .. tostring(why) end
     if not (type(hz) == "number" and hz > 0) then
         return nil, "no measured timer frequency"
     end
 
-    local first = call(sdk_base + M.TICK.offset, {})
+    local first = call(sdk_base + tick_offset, {})
     if not first then return nil, "tick dispatch failed" end
-    local second = call(sdk_base + M.TICK.offset, {})
+    local second = call(sdk_base + tick_offset, {})
     -- The first dispatch is checked and the second was not, so a failed
     -- second tick indexed nil instead of reporting.
     if not second then return nil, "tick dispatch failed" end
@@ -249,7 +255,7 @@ function M.timing(ffi, call, sdk_base, hz)
         -- Seconds since bootstrap, as love.timer.getTime would give.
         ---@return number
         now = function()
-            local t = call(sdk_base + M.TICK.offset, {})
+            local t = call(sdk_base + tick_offset, {})
             if not t then return 0 end
             local ticks = tonumber(t.raw)
             if not ticks then return 0 end
@@ -260,7 +266,7 @@ function M.timing(ffi, call, sdk_base, hz)
         ---@param seconds number
         ---@return nil
         sleep = function(seconds)
-            call(sdk_base + M.SLEEP.offset, {math.floor(seconds * 1e9)})
+            call(sdk_base + sleep_offset, {math.floor(seconds * 1e9)})
         end,
         ---@return number ticks 0 when the dispatch failed
         ticks = function()

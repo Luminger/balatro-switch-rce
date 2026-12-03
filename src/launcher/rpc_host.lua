@@ -48,7 +48,7 @@ function M.start_worker(deps)
     -- 31.25 MHz on Switch 2) and a worker has no reference clock of its
     -- own. Measuring it here is what keeps the worker's timeouts honest;
     -- assuming it silently scaled every one of them by 1.6.
-    local hz, hz_why = worker.measure_hz(ffi, call, info.sdk_base, deps.clock, 0.25)
+    local hz, hz_why = worker.measure_hz(ffi, call, info.sdk_base, deps.clock, 0.25, info)
     if not hz then return nil, "timer calibration: " .. tostring(hz_why) end
 
     -- Ordering primitives for the eval rings. The rings ARE the worker's
@@ -110,6 +110,8 @@ function M.start_worker(deps)
             {"identity", info.identity},
             {"profile", info.profile},
             {"off", "return {" .. table.concat(offsets, ",") .. "}"},
+            {"sleep_bytes", info.signatures and info.signatures.thread_sleep
+                and info.signatures.thread_sleep[1] or worker.SLEEP.bytes},
             {"version", info.version},
             {"port", deps.port},
             {"ip", deps.ip},

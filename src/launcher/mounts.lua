@@ -1,6 +1,8 @@
--- The SDK's filesystem mount table, read directly out of the image.
+-- The SDK's filesystem mount table, reached through the image profile.
 --
--- nn::fs keeps its mounts as a linked list whose nodes sit 8 bytes after
+-- Some images store the sentinel directly; others store a pointer to the
+-- mount-table object. Profiles describe either form. nn::fs keeps its mounts
+-- as a linked list whose nodes sit 8 bytes after
 -- their FileSystemAccessor: the name is 16 bytes at accessor+24 and the
 -- implementation pointer is at accessor+40. Walking it costs nothing but
 -- aligned reads - no native call, no service session, no handle - so this
@@ -45,7 +47,11 @@ local PROXY_AT, MANAGER_AT, OBJECT_AT, HANDLE_AT = 0x10, 0x10, 0x18, 0x10
 ---@return string? reason
 function M.available(info)
     for _, key in ipairs(M.OFFSET_KEYS) do
-        if not (info and info.off and info.off[key]) then
+        local direct = key == "save_mount_head" and info and info.off
+            and info.off.save_mount_head
+        local indirect = key == "save_mount_head" and info and info.off
+            and info.off.save_mount_head_ptr
+        if not (direct or indirect) then
             return false, ("this image declares no %s offset"):format(key)
         end
     end
@@ -90,7 +96,16 @@ function M.list(ffi, info, is_valid)
         return tonumber(ffi.cast("uint64_t*", ffi.cast("uintptr_t", address))[0]) or 0
     end
 
-    local head = info.sdk_base + info.off.save_mount_head
+    local head
+    if info.off.save_mount_head then
+        head = info.sdk_base + info.off.save_mount_head
+    else
+        local slot = info.sdk_base + info.off.save_mount_head_ptr
+        if not is_valid(slot) then return nil, "invalid mount table pointer slot" end
+        local object = u64(slot)
+        if not is_valid(object) then return nil, "invalid mount table object" end
+        head = object + (info.off.save_mount_head_bias or 0)
+    end
     if not is_valid(head) then return nil, "invalid mount table head" end
 
     local entries, seen = {}, {}

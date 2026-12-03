@@ -69,7 +69,7 @@ if not ok_boot then fatal("bootstrap: " .. tostring(worker)) return end
 ---@field idle_sleep number? seconds to sleep when the server has no work
 
 local cfg, why = worker.receive_config(ctl,
-    {"sdk_base", "off", "port", "passive_port", "ip", "build_id",
+    {"sdk_base", "off", "sleep_bytes", "port", "passive_port", "ip", "build_id",
      "timer_hz", "lock_address"})
 if not cfg then fatal("config: " .. tostring(why)) return end
 ---@cast cfg launcher.ftp_worker.config
@@ -97,7 +97,8 @@ local mods, mod_why = worker.load_modules(read_module, {
 if not mods then fatal("modules: " .. tostring(mod_why)) return end
 
 local info = {sdk_base = cfg.sdk_base, version = cfg.version or "1.0.1o-FULL",
-              off = assert(loadstring(cfg.off, "@worker/off"))()}
+              off = assert(loadstring(cfg.off, "@worker/off"))(),
+              signatures = {thread_sleep = {cfg.sleep_bytes}}}
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
                      build_id = cfg.build_id,
@@ -116,7 +117,7 @@ local function call(target, args)
     return ffi_call.gp_invoke(ffi, victim, info, target, args or {})
 end
 
-local timing, timing_why = worker.timing(ffi, call, cfg.sdk_base, cfg.timer_hz)
+local timing, timing_why = worker.timing(ffi, call, cfg.sdk_base, cfg.timer_hz, info)
 if not timing then fatal("timing: " .. tostring(timing_why)) return end
 say(("bridge ok: generic timer advances through this VM at %.4f MHz")
     :format(cfg.timer_hz / 1e6))

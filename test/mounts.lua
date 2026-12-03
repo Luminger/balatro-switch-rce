@@ -85,6 +85,22 @@ return function(T, H)
     check("describe says so rather than printing nothing",
           mounts.describe(empty):find("no mounts", 1, true) ~= nil)
 
+    -- Arco stores a pointer to the mount-table object in SDK data; the
+    -- circular sentinel is at object+0x10 rather than at an SDK RVA.
+    local object, slot = base + 0x1200, base + 0x1100
+    local indirect_head = object + 0x10
+    u64(slot, object)
+    u64(indirect_head + 8, indirect_head)
+    local indirect_info = {sdk_base = base, off = {
+        save_mount_head_ptr = 0x1100, save_mount_head_bias = 0x10}}
+    local indirect = assert(mounts.list(ffi, indirect_info, host_ok))
+    check("an indirect mount sentinel resolves through the SDK global",
+          #indirect == 0)
+    u64(slot, 0x4)
+    local bad_indirect, bad_indirect_why = mounts.list(ffi, indirect_info, host_ok)
+    check("an invalid mount-table object is rejected before use",
+          bad_indirect == nil and tostring(bad_indirect_why):find("object", 1, true))
+
     -- ------------------------------------------------- malformed tables
     -- A cycle must terminate the walk. Without the visited set this loops
     -- until the limit and reports a plausible-looking list.

@@ -171,6 +171,45 @@ return function(T, H)
         plant(worker.SLEEP.offset, "00000000")
         T.check("a mismatched sleep gadget refuses to bind",
                 worker.timing(ffi, call, base, HZ) == nil)
+
+        -- Arco uses a different, image-verified timer and sleep RVA/encoding.
+        local profile_img = ffi.new("uint8_t[64]")
+        local profile_base = tonumber(ffi.cast("uintptr_t", profile_img))
+        local tick_offset, sleep_offset = 16, 32
+        local profile_info = {
+            off = {system_tick = tick_offset, thread_sleep = sleep_offset},
+            signatures = {thread_sleep = {"ac661214"}},
+        }
+        for i = 1, #worker.TICK.bytes / 2 do
+            profile_img[tick_offset + i - 1] = tonumber(worker.TICK.bytes:sub(i*2-1, i*2), 16)
+        end
+        for i = 1, 4 do
+            profile_img[sleep_offset + i - 1] = tonumber(("ac661214"):sub(i*2-1, i*2), 16)
+        end
+        local profile_ticks = 1000000
+        local profile_clock_now = 0
+        ---@param target integer
+        ---@param args table
+        ---@return table
+        local function profile_call(target, args)
+            if target == profile_base + tick_offset then
+                profile_ticks = profile_ticks + 19200
+                return {raw = profile_ticks}
+            end
+            return {raw = 0}
+        end
+        ---@return number
+        local function profile_clock()
+            profile_clock_now = profile_clock_now + 0.001
+            return profile_clock_now
+        end
+        local profile_hz = worker.measure_hz(ffi, profile_call, profile_base,
+            profile_clock, 0.01, profile_info)
+        T.check("timer calibration uses the selected profile RVA", profile_hz ~= nil)
+        local profile_timing = worker.timing(ffi, profile_call, profile_base,
+                                               HZ, profile_info)
+        T.check("worker timing accepts the profile sleep encoding and RVAs",
+                profile_timing ~= nil)
     end
 
     -- ---------------------------------------------------------- config
