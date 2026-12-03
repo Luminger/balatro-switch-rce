@@ -196,16 +196,22 @@ the image profiles that claim the title. A manifest is written next to the
 archive so a pulled log's per-file hashes can be matched to the exact tree
 that produced it.
 
-The exact-image gate recognizes the checked Balatro and Arco flat NSO dumps
-by their SHA256 hashes. It checks the native-call gadget bytes at each title's
-declared offsets and decodes the context-restore loads. Balatro's gate also
-checks its missing `lj_vm_ffi_call` stub; Arco uses a different path, so that
-Balatro-specific assertion is skipped for Arco. The image tests skip unless
-you point them at your own dumps:
+The exact-image gate recognizes the checked Balatro, Arco, and Gravity Circuit
+flat NSO dumps by their SHA256 hashes. It checks the native-call gadget bytes
+at each title's declared offsets and decodes the context-restore loads.
+Gravity Circuit's gate also resolves every declared NIFM/socket function RVA
+through the SDK dynamic symbol table, confirms the main `memcpy` GOT import,
+checks its worker timer/sleep exports, and checks its two main-image
+signatures. Balatro's gate checks its missing
+`lj_vm_ffi_call` stub; Arco uses a different path, so that Balatro-specific
+assertion is skipped for Arco. The image tests skip unless you point them at
+your own dumps:
 `LAUNCHER_FLAT_DIR=/path/to/dumps` containing `main.flat.bin` and
 `sdk.flat.bin` (file offset == virtual address). No dumps are redistributed
-here. Gravity Circuit still rests on its porter's recovery until its images
-are checked through this gate.
+here. Gravity Circuit uses a separate root containing `base/` and `update/`,
+each with `main.flat.bin` and `sdk.flat.bin`; point `LAUNCHER_GC_FLAT_DIR` at
+that root. The exact Gravity Circuit images were extracted from the base and
+1.2.1 update NSPs and are checked as separate profiles.
 
 The archive contains no game profiles or settings: only launcher files, the
 bundled font license, and generated JKSV metadata with a **zero account

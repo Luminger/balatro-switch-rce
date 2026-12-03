@@ -210,6 +210,8 @@ return function(T, H)
                                                HZ, profile_info)
         T.check("worker timing accepts the profile sleep encoding and RVAs",
                 profile_timing ~= nil)
+        T.check("worker ticks use the selected profile RVA",
+                profile_timing and profile_timing.ticks() > 0)
     end
 
     -- ---------------------------------------------------------- config

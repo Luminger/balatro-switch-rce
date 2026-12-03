@@ -270,7 +270,7 @@ function M.timing(ffi, call, sdk_base, hz, info)
         end,
         ---@return number ticks 0 when the dispatch failed
         ticks = function()
-            local t = call(sdk_base + M.TICK.offset, {})
+            local t = call(sdk_base + tick_offset, {})
             return t and tonumber(t.raw) or 0
         end,
         hz = hz,

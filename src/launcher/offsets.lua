@@ -163,6 +163,43 @@ local GRAVITY_CIRCUIT_SDK = {
     fcntl = 0x141090,
     sock_error = 0x1412c0,
 
+    -- nn::os worker timing primitives
+    system_tick = 0x128660,
+    thread_sleep = 0x128520,
+
+    -- nn::fs save discovery / commit. The mount-list head is not declared
+    -- until its image global is proven; these functions stay individually
+    -- gated against their exact SDK exports.
+    save_find = 0xd9340,
+    save_commit = 0x9bd20,
+
+    -- SDK exports consumed by optional launcher subsystems.
+    account_user_count = 0x192cb0,
+    account_list_users = 0x192d40,
+    svc_get_service = 0x140700,
+    svc_send_sync = 0x13f2b0,
+    svc_close_handle = 0x158ab8,
+    svc_wait = 0x158bf0,
+    svc_signal = 0x158bf8,
+    light_event_init = 0x123800,
+    light_event_signal = 0x123840,
+    light_event_wait = 0x1239d0,
+    light_event_clear = 0x1239a0,
+    light_event_finalize = 0x123830,
+    auto_sleep_getter = 0x1acb00,
+
+    -- Image-matched thread lifecycle entries and reusable frame helpers.
+    thread_create = 0x128140,
+    thread_join = 0x128550,
+    thread_try_wait = 0x128530,
+    thread_exit = 0x1589f8,
+    frame_longjmp = 0x5b5534,
+    frame_load_table = 0x4adec,
+    frame_save_result = 0x18b8b0,
+
+    -- The profile's SDK text size bounds the light-event service scan.
+    sdk_scan_limit = 0x5dc540,
+
     -- JankFFI gadgets (from SDK .text)
     thunk_ptr = 0x8962c,
     launder = 0x75500,
@@ -483,15 +520,27 @@ M.profiles = {
         mod0 = 0x8,
         got_memcpy = 0x51a6e8,
         sdk = GRAVITY_CIRCUIT_SDK,
-        -- One SDK image has one byte sequence at thunk_ptr, but the port
-        -- shipped two encodings for it. Both are kept HERE, per profile, so
-        -- the guess cannot widen any other image's gate; narrowing this to
-        -- the one that is really there needs the GC SDK image.
+        -- Exact-image checked against both Gravity Circuit SDK dumps.
         signatures = {
-            thunk_ptr = {
-                "000c40f902078052080040f9040d40f90301805280001fd6",
-                "000c40f9020b8052080040f9040d40f90301805280001fd6",
-            },
+            thunk_ptr = { "000c40f902078052080040f9040d40f90301805280001fd6" },
+            launder = { "fd7bbea9f30b00f9fd030091a00100b4011c40f9f30300aa410100b4682640f9080100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd6" },
+            thread_sleep = { "3c621214" },
+            save_find = { "ffc302d1fd7b08a9fd030291f54b00f9f44f0aa9e00200b4a8630091f40302aaf503012af30300aa" },
+            save_commit = { "fd7bbda9f65701a9fd030091f44f02a914400191f30300aae00314aa05821494e00313aa41008052" },
+            account_user_count = { "fd7bbea9f30b00f9fd030091f30300aaa8c71094080040f9a1730091081140f9" },
+            account_list_users = { "ff0303d1fd7b09a9fd430291f55300f9f44f0ba9f503022af40301aaf30300aa" },
+            svc_get_service = { "fd7bbea9f44f01a9fd030091f30300aa420100b4280040395f0400f1" },
+            svc_send_sync = { "fd7bbfa9fd030091e80302aa027c409269d03bd53f0101eba0000054" },
+            svc_close_handle = { "c10200d4c0035fd6" },
+            light_event_signal = { "ff0301d1fd7b01a9fd430091f65702a9f44f03a9f30300aa684640384803003454008052" },
+            light_event_wait = { "ff0301d1fd7b01a9fd430091f65702a9f44f03a9f30300aa684640388804003435008052" },
+            light_event_clear = { "08100091bf3903d509fd5f883f090071a10000541ffd0988" },
+            auto_sleep_getter = { "fd7bbea9f30b00f9fd030091685a00d008b145f913f941f9330100b4680240f9e00313aa080140f9" },
+            thread_create = { "fd7bbfa9fd030091885e00d008cd41f9e603052ae50304aae40303aae30302aa" },
+            thread_join = { "885e00d008cd41f9e10300aa0081039134621214" },
+            thread_try_wait = { "885e00d008cd41f9e10300aa0081039138621214" },
+            thread_exit = { "e10000d4c0035fd6" },
+            frame_longjmp = { "135040a9155841a9176042a9196843a91b7044a91d7845a9023440f95f0000910824476d0a2c486d0c34496d0e3c4a6de00301aa410000b5200080d2c0031fd6" },
         },
         expect = {
             present_head = "fd7bbea9f44f01a9fd030091081700d0",
@@ -510,10 +559,25 @@ M.profiles = {
         got_memcpy = 0x54d9e0,
         sdk = GRAVITY_CIRCUIT_SDK,
         signatures = {
-            thunk_ptr = {
-                "000c40f902078052080040f9040d40f90301805280001fd6",
-                "000c40f9020b8052080040f9040d40f90301805280001fd6",
-            },
+            thunk_ptr = { "000c40f902078052080040f9040d40f90301805280001fd6" },
+            launder = { "fd7bbea9f30b00f9fd030091a00100b4011c40f9f30300aa410100b4682640f9080100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd6" },
+            thread_sleep = { "3c621214" },
+            save_find = { "ffc302d1fd7b08a9fd030291f54b00f9f44f0aa9e00200b4a8630091f40302aaf503012af30300aa" },
+            save_commit = { "fd7bbda9f65701a9fd030091f44f02a914400191f30300aae00314aa05821494e00313aa41008052" },
+            account_user_count = { "fd7bbea9f30b00f9fd030091f30300aaa8c71094080040f9a1730091081140f9" },
+            account_list_users = { "ff0303d1fd7b09a9fd430291f55300f9f44f0ba9f503022af40301aaf30300aa" },
+            svc_get_service = { "fd7bbea9f44f01a9fd030091f30300aa420100b4280040395f0400f1" },
+            svc_send_sync = { "fd7bbfa9fd030091e80302aa027c409269d03bd53f0101eba0000054" },
+            svc_close_handle = { "c10200d4c0035fd6" },
+            light_event_signal = { "ff0301d1fd7b01a9fd430091f65702a9f44f03a9f30300aa684640384803003454008052" },
+            light_event_wait = { "ff0301d1fd7b01a9fd430091f65702a9f44f03a9f30300aa684640388804003435008052" },
+            light_event_clear = { "08100091bf3903d509fd5f883f090071a10000541ffd0988" },
+            auto_sleep_getter = { "fd7bbea9f30b00f9fd030091685a00d008b145f913f941f9330100b4680240f9e00313aa080140f9" },
+            thread_create = { "fd7bbfa9fd030091885e00d008cd41f9e603052ae50304aae40303aae30302aa" },
+            thread_join = { "885e00d008cd41f9e10300aa0081039134621214" },
+            thread_try_wait = { "885e00d008cd41f9e10300aa0081039138621214" },
+            thread_exit = { "e10000d4c0035fd6" },
+            frame_longjmp = { "135040a9155841a9176042a9196843a91b7044a91d7845a9023440f95f0000910824476d0a2c486d0c34496d0e3c4a6de00301aa410000b5200080d2c0031fd6" },
         },
         expect = {
             present_head = "fd7bbea9f44f01a9fd030091481600d0",
