@@ -522,6 +522,7 @@ M.profiles = {
         sdk = GRAVITY_CIRCUIT_SDK,
         -- Exact-image checked against both Gravity Circuit SDK dumps.
         signatures = {
+            memcpy = { "e80301cb090940923f0102eb22040054" },
             thunk_ptr = { "000c40f902078052080040f9040d40f90301805280001fd6" },
             launder = { "fd7bbea9f30b00f9fd030091a00100b4011c40f9f30300aa410100b4682640f9080100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd6" },
             thread_sleep = { "3c621214" },
@@ -559,6 +560,7 @@ M.profiles = {
         got_memcpy = 0x54d9e0,
         sdk = GRAVITY_CIRCUIT_SDK,
         signatures = {
+            memcpy = { "e80301cb090940923f0102eb22040054" },
             thunk_ptr = { "000c40f902078052080040f9040d40f90301805280001fd6" },
             launder = { "fd7bbea9f30b00f9fd030091a00100b4011c40f9f30300aa410100b4682640f9080100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd6" },
             thread_sleep = { "3c621214" },

@@ -121,6 +121,7 @@ SDK_GADGETS = {
     "frame_save_result": (0x18B8B0, "600200f9f30b40f9fd7bc2a8c0035fd6"),
 }
 PROFILE_SIGNATURES = {
+    "memcpy": SDK_GADGETS["memcpy"][1],
     "thunk_ptr": "000c40f902078052080040f9040d40f90301805280001fd6",
     "launder": "fd7bbea9f30b00f9fd030091a00100b4011c40f9f30300aa410100b4682640f9080100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd6",
     "thread_sleep": "3c621214",
