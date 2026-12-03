@@ -33,7 +33,7 @@ function M.start_worker(deps)
     local worker, sync = deps.worker, deps.sync
 
     local hz, hz_why = worker.measure_hz(ffi, deps.call, info.sdk_base,
-                                         deps.clock, 0.25)
+                                         deps.clock, 0.25, info)
     if not hz then return nil, "timer calibration: " .. tostring(hz_why) end
 
     -- The ordering primitives are not optional here: they ARE the lock.
@@ -68,6 +68,9 @@ function M.start_worker(deps)
         config = {
             {"sdk_base", info.sdk_base},
             {"off", "return {" .. table.concat(offsets, ",") .. "}"},
+            {"signatures", worker.serialize_signatures(info.signatures)},
+            {"sleep_bytes", info.signatures and info.signatures.thread_sleep
+                and info.signatures.thread_sleep[1] or worker.SLEEP.bytes},
             {"version", info.version},
             {"port", deps.port},
             {"passive_port", deps.passive_port},

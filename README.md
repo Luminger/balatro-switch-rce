@@ -162,17 +162,16 @@ launcher, so the ports now run the same code as Balatro rather than a copy
 of an earlier revision of it. Per-image notes are in
 [`docs/ports/`](docs/ports/).
 
-Two consequences of the convergence are deliberately **untested on
-hardware** and will be verified before release:
+The renderer and launcher are shared, while window startup remains title
+specific. Balatro and Arco use the shared `conf.lua` to request native
+resolution. Gravity Circuit loads its romfs `conf.lua` before savedata is
+mounted; that config disables the window and cannot be shadowed. Its shared
+`main.lua` therefore repairs the nil argument table and opens the known-good
+native-size window (`setMode(0, 0)`) before starting the same console renderer.
 
-- The shared launcher shadows `conf.lua` as well as `main.lua` on every
-  title. The ports shadowed only `main.lua` and created a window at a
-  guessed size; the shared `conf.lua` requests window 0x0, which is what
-  makes LÖVE pick the console's native resolution. Whether `conf.lua`
-  is shadowable is known for Balatro and unverified on the other two.
-- The ports rode an earlier revision of the native-call chain. They now
-  get the current one, including the worker threads, shared-memory
-  transport and the metamethod guard their fork had dropped.
+The ports rode an earlier revision of the native-call chain. They now get
+the current one, including worker threads, shared-memory transport and the
+metamethod guard their forks had dropped.
 
 ## Building
 
@@ -197,13 +196,23 @@ the image profiles that claim the title. A manifest is written next to the
 archive so a pulled log's per-file hashes can be matched to the exact tree
 that produced it.
 
-Three tests compare the native-call gadgets against the title's own code
-and skip unless you point them at your own flat NSO dumps:
+The exact-image gate recognizes the checked Balatro, Arco, and Gravity Circuit
+flat NSO dumps by their SHA256 hashes. It checks the native-call gadget bytes
+at each title's declared offsets and decodes the context-restore loads.
+Gravity Circuit's gate also resolves every declared NIFM/socket function RVA
+through the SDK dynamic symbol table, confirms the main `memcpy` GOT import,
+checks its worker timer/sleep exports, resolves the save-mount wrappers to
+their `MountTable` GOT entries, and checks its two main-image signatures.
+Balatro's gate checks its missing
+`lj_vm_ffi_call` stub; Arco uses a different path, so that Balatro-specific
+assertion is skipped for Arco. The image tests skip unless you point them at
+your own dumps:
 `LAUNCHER_FLAT_DIR=/path/to/dumps` containing `main.flat.bin` and
 `sdk.flat.bin` (file offset == virtual address). No dumps are redistributed
-here, and only Balatro's images have been checked this way so far; the
-Gravity Circuit and Arco profiles rest on their porters' recovery until
-their images are run through the same gate.
+here. Gravity Circuit uses a separate root containing `base/` and `update/`,
+each with `main.flat.bin` and `sdk.flat.bin`; point `LAUNCHER_GC_FLAT_DIR` at
+that root. The exact Gravity Circuit images were extracted from the base and
+1.2.1 update NSPs and are checked as separate profiles.
 
 The archive contains no game profiles or settings: only launcher files, the
 bundled font license, and generated JKSV metadata with a **zero account

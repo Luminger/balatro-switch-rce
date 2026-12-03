@@ -574,22 +574,35 @@ local function bring_up()
         local okc, save_commit = pcall(require, "launcher.save_commit")
         if okc then
             local state, commit, why = "unresolved", nil, nil
+            local last_mount_failure
             local accessor_box = {}
             ---@return boolean? committed nil when there is nothing to commit through
             ---@return string? reason why the stage was not committed
             log.set_committer(function()
-                if state == "unresolved" then
+                if state ~= "armed" then
                     local accessor
                     accessor, why = save_commit.find_save_accessor(ffi, info)
                     if not accessor then
-                        state = "unavailable"
-                        log.warn("SYS", "Crash breadcrumbs may be lost: " ..
-                                 tostring(why))
+                        -- Arco's save mount table is not initialized at the
+                        -- first launcher stages. Keep the resolver pending
+                        -- and try again on the next stage instead of
+                        -- permanently caching that early state.
+                        local reason = tostring(why)
+                        if reason ~= last_mount_failure then
+                            log.info("SYS", "Crash breadcrumb commit deferred: " ..
+                                     reason .. "; will retry")
+                            last_mount_failure = reason
+                        end
+                        return nil, why
                     else
                         commit = M.call.declare("uint32_t", {"void *"},
                             info.sdk_base + info.off.save_commit)
                         accessor_box[1] = accessor
                         state = "armed"
+                        if last_mount_failure then
+                            log.info("SYS", "Crash breadcrumb commit is ready")
+                            last_mount_failure = nil
+                        end
                     end
                 end
                 if state ~= "armed" then return nil, why or "unavailable" end

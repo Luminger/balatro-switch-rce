@@ -27,26 +27,33 @@ share one SDK offset table and only the main module's two RVAs differ. One
 archive therefore boots both; `resolve.lua` picks the profile whose
 `present` prologue is actually in memory.
 
+The exact-image regression gate now checks both main image SHA256 hashes and
+the shared SDK hash. It verifies both `present` heads, confirms each
+`got_memcpy` RVA is the main image's `memcpy` relocation, resolves every
+declared NIFM/socket, account, service, filesystem, applet, light-event and
+thread function RVA to its SDK export, and checks all declared native-call
+gadget bytes plus the worker timer and sleep exports. The SDK contains the
+first `thunk_ptr` and `launder` encodings; the profile overrides now accept
+only those recovered variants. The exact `system_tick` and `thread_sleep`
+RVAs replace the previous fallback byte-gate mismatch.
+The gate also follows the SDK `Register`, `Find`, and `Unregister` wrappers
+through their GOT entries to `MountTable` methods and decodes the common
+`save_mount_head` address from all three wrappers. A live read-only check on
+Gravity Circuit 1.2.1 followed that address and found the circular `rom` and
+`save` mounts; the 48 checked SDK code ranges matched the exact dump in
+memory.
+Run it with `LAUNCHER_GC_FLAT_DIR=/path/to/gc-flat` where `base/` and `update/`
+each contain `main.flat.bin` and `sdk.flat.bin`.
+
 ## Open items
 
-- **`thunk_ptr` has two declared encodings.** The port shipped two accepted
-  byte strings for this gadget, but a byte-identical SDK has exactly one
-  sequence at one address, so at most one of them is real. Both are kept as
-  a per-profile `signatures` override, which means the guess cannot widen
-  the gate any other image is held to. Narrowing it to the true encoding
-  needs the GC SDK image run through `test/test_ffi_call.py`
-  (`LAUNCHER_FLAT_DIR`).
-- **`conf.lua` shadowing is unverified here.** The port shadowed only
-  `main.lua`, on the assumption that `conf.lua` loads before the save is
-  mounted, and created a window at a guessed 960x540. The shared launcher
-  ships both entry points and requests window 0x0, which is what makes LÖVE
-  use the console's native resolution. This is proven on Balatro and needs
-  confirming on this title.
-- **The current launcher has never run on this title.** Worker threads, the
-  shared-memory transport and the locked filesystem all postdate the port.
-  Note that this image declares no `svc_wait`/`svc_signal` offsets, so the
-  cross-thread primitives are simply unavailable on it rather than guessed
-  at; recovering them is what would enable the threaded services here.
+- **The generic `frame_call4` gadget is not available in this SDK.** The only
+  four-argument candidate is inside `nn::friends::AddFacedFriendRequest`; it
+  dispatches through the first argument's vtable and reduces the return to a
+  32-bit value. It cannot provide the generic function-pointer call contract
+  used by `frames.lua`, so that feature remains unavailable. All declared GC
+  offsets are exact-image checked, and the shared SDK code plus mount list
+  have also been verified in a live Gravity Circuit 1.2.1 process.
 
 ## Build
 

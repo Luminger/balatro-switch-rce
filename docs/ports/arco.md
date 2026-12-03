@@ -25,6 +25,21 @@ the *pre-convergence* code.
 The base and the update ship byte-identical `main` and `sdk` NSOs, so one
 profile (`arco-v0+v1.2.0`) covers both.
 
+Both SDK images were flattened and compared directly and are byte-identical.
+The profile records the timer and cross-thread primitives, filesystem save
+entry points, service/account/light-event exports, and native frame/thread
+gadgets from this image. `frame_call4` reads its target at effective table
+offset `0x78` (Balatro uses `0x80`), so the frame builder uses the per-image
+slot. Every function pointer has an Arco-specific byte gate where its code
+differs from the shared signatures. The mount-list sentinel is at SDK RVA
+`0xce7848`, the address used by the SDK's `Register`, `Find`, and `Unmount`
+wrappers. The live list contains `save` and `rom` nodes with valid links.
+
+Worker offsets recovered from the SDK are `system_tick=0x12fc00`,
+`thread_sleep=0x12fd90`, `svc_wait=0x15f2d8`, and `svc_signal=0x15f2e0`.
+The first barrier candidate is `0x12b004`; the scan limit is the text segment
+size, `0x5e78e0`.
+
 ## The nnSdk is close to Balatro 1.0.1f's, but not identical
 
 The port's note claimed byte-identity with Balatro 1.0.1f's nnSdk, with
@@ -54,9 +69,11 @@ already proves Balatro's two profiles byte-for-byte.
   `main.lua` and created a window at a guessed 1280x720. The shared
   launcher ships both entry points and requests window 0x0, which is what
   makes LÖVE use the console's native resolution.
-- **The current launcher has never run on this title**, and this image
-  declares no `svc_wait`/`svc_signal` offsets, so the cross-thread
-  primitives are unavailable on it rather than guessed at.
+- **The unified worker path still needs a hardware pass on this profile.**
+  The prior archive reached the status screen and served RPC/FTP on the main
+  thread, but its shared timer offset was wrong for Arco. The image-specific
+  timer, sleep and synchronization entries are now recorded from the matching
+  NSOs.
 - Arco's save is **4 MiB data / 1 MiB journal**, the smallest of the
   supported titles. The payload is ~320 KB, so there is room, but the
   append-only log lives in that budget too.

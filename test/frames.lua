@@ -46,6 +46,15 @@ return function(T, H)
           word(one, table_at + frames.CALL_TARGET) == 0x9000
           and frames.CALL_TARGET == 0x80)
 
+    local arco_gadgets = {}
+    for key, value in pairs(G) do arco_gadgets[key] = value end
+    arco_gadgets.call_target = 0x78
+    local arco = frames.build{base = BASE, gadgets = arco_gadgets,
+                              calls = {{fn = 0x9100, args = {1, 2, 3, 4}}}}
+    check("an image-specific call4 target slot is honored",
+          word(arco, arco.tables_offset + arco_gadgets.call_target) == 0x9100
+          and word(arco, arco.tables_offset + frames.CALL_TARGET) == nil)
+
     local sp = one.stack_offset
     check("arguments 2..4 land in the register frame",
           word(one, sp + frames.SP.arg1) == 2

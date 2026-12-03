@@ -126,7 +126,7 @@ return function(T,H)
         local shared=registry.signature("thunk_ptr")
         local gc_list=registry.signature("thunk_ptr",gc)
         check("the shared thunk_ptr list stays single-encoding",#shared==1)
-        check("an overriding profile gets its own list",#gc_list==2
+        check("an overriding profile gets its recovered single encoding",#gc_list==1
               and gc_list[1]~=shared[1])
         check("the override does not leak into the shared gate",
               registry.accepts("thunk_ptr",shared[1])

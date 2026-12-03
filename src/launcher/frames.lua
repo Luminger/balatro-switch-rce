@@ -118,6 +118,10 @@ function M.gadgets(ffi, info)
         if not ok then return nil, why end
         out[key] = info.sdk_base + info.off[key]
     end
+    -- Some SDK builds load the dispatch target from a different slot in
+    -- the table. The profile stores the effective offset after the table's
+    -- self pointer, so frames can keep one layout builder for every image.
+    out.call_target = info.off.frame_call_target or M.CALL_TARGET
     -- memcpy is only needed for dynamic arguments, so its absence is not
     -- fatal here; build() refuses those calls specifically.
     if info.off.memcpy then
@@ -261,11 +265,10 @@ function M.build(opts)
     for index, step in ipairs(steps) do
         local table_at = tables + (index - 1) * M.TABLE_STRIDE
         local sp = stack + (index - 1) * M.STEP
-        -- load_table does x8 = *table; call4 then fetches the target at
-        -- x8 + 0x70, so the table holds a pointer to itself + 0x10 and the
-        -- target sits 0x80 in.
+        -- load_table sets x8 from the table's self pointer; call4's target
+        -- slot is image-specific because SDK builds use different LDR offsets.
         put(table_at, base + table_at + 0x10)
-        put(table_at + M.CALL_TARGET, step.fn)
+        put(table_at + (gadgets.call_target or M.CALL_TARGET), step.fn)
         put(M.RESULT + (index - 1) * 8, M.SENTINEL)
 
         put(sp + M.SP.call4, gadgets.frame_call4)

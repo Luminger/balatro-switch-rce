@@ -1,10 +1,10 @@
 -- Byte-gated save-data committer for durable stage records.
 --
--- The SDK keeps its mount table at sdk+0xb35870 (verified by a
--- live mount census: a linked list whose nodes sit 8 bytes after their
--- FileSystemAccessor; name at accessor+24, implementation at +40). The
--- launcher's own save is mounted under the name "save". Walking the table
--- is pure memory reads - no native call, no bridge - so it can run in any
+-- The SDK keeps its mount table at a profile-specific location, reached
+-- either directly or through an image global (Arco uses the latter). The
+-- linked-list nodes sit 8 bytes after their FileSystemAccessor; name is at
+-- accessor+24 and implementation at +40. The launcher's own save is mounted
+-- under "save". Walking the table is pure memory reads, so it can run in any
 -- state that can read memory.
 --
 -- Committing that save is FileSystemAccessor::Commit(this) at sdk+0xa3e30
@@ -12,9 +12,8 @@
 -- the same accessor layout the mount walker byte-gates). It takes one pointer
 -- argument and returns the fsp-srv Result in x0.
 --
--- Both offsets are pinned to the exact 1.0.1o SDK image with byte gates:
--- the Find signature at sdk+0xaaf10 proves the image build; the Commit
--- prologue proves the function.
+-- Each image profile provides byte-gated Find and Commit RVAs; the selected
+-- profile's signatures prove the image build and function entry.
 local mounts = require("launcher.mounts")
 local offsets = require("launcher.offsets")
 
