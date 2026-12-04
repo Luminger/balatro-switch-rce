@@ -28,6 +28,7 @@ local worker_host=require("launcher.worker_host")
 ---@field console launcher.console
 ---@field log launcher.log
 local M = {state="first-frame", log=log, console=console, hooks=hooks}
+local uptime_start = love.timer.getTime()
 local REPL_PORT, FTP_PORT, PASV_PORT = 9026, 5000, 5001
 local IP_CHECK_SECONDS = 2
 -- How long to wait for a retiring worker to release its listener before
@@ -41,16 +42,26 @@ local LABEL = {["first-frame"]="BOOTING", identifying="SCANNING",
                connecting="CONNECTING", ["network-error"]="ERROR",
                ["ui-only"]="UI ONLY"}
 
--- The clock is rendered separately, right-aligned by the console.
----@return string stamp "YYYY-MM-DD HH:MM:SS ZZZ", or dashes if os.date refused
+-- The Switch C runtime may count seconds from title start instead of Unix
+-- epoch. A host RPC client supplies UTC once; the monotonic timer advances it.
+---@param epoch number whole Unix seconds supplied by a connected host
+---@return string result
+function M.sync_clock(epoch)
+    epoch = tonumber(epoch)
+    assert(epoch and epoch % 1 == 0 and epoch >= 1577836800
+           and epoch < 4102444800, "implausible UTC epoch")
+    log.set_wall_time(epoch)
+    log.info("SYS", "UTC clock synced from host")
+    return "UTC synced"
+end
+
+---@return string elapsed launcher time as UPTIME HH:MM:SS
 function M.clock()
-    -- Date and timezone beside the time: the process environment reports
-    -- UTC (the console's user timezone is not exported to the C locale),
-    -- so the label is the honest process-local zone, not a guess.
-    local ok, now = pcall(os.date, "%Y-%m-%d %H:%M:%S %Z")
-    -- A format without "*t" always answers with a string; pcall erases that.
-    ---@cast now string
-    return ok and now or "----.--.-- --:--:-- ---"
+    local elapsed = math.max(0, math.floor(love.timer.getTime() - uptime_start))
+    local hours = math.floor(elapsed / 3600)
+    local minutes = math.floor(elapsed / 60) % 60
+    local seconds = elapsed % 60
+    return ("UPTIME %02d:%02d:%02d"):format(hours, minutes, seconds)
 end
 
 -- Serving: each service is shown as the address a client actually types,
@@ -91,7 +102,7 @@ end
 -- between, which the peer already knows and which says nothing an
 -- operator could act on.
 local LOUD = {connect=true, disconnect=true, transfer=true,
-              error=true, reject=true, timeout=true}
+              command=true, reply=true, error=true, reject=true, timeout=true}
 
 ---@param tag string service prefix the lines are logged under, e.g. "FTP"
 ---@return fun(kind: string, detail: any) sink an on_event sink for launcher.services
@@ -101,12 +112,26 @@ local function events(tag)
     ---@return nil
     return function(kind, detail)
         if not LOUD[kind] then return end
+        -- A PER-REQUEST RPC EVENT IS SHOWN, NOT WRITTEN. Each append to the
+        -- log file is a write to the save, and a client polling a run makes
+        -- the launcher append two lines per poll. The worker threads are
+        -- kept off this file for that reason (see launcher.log); these
+        -- events escaped it. Lifecycle events, errors and the other
+        -- services' events still reach the file.
+        if tag == "RPC" and (kind == "command" or kind == "reply") then
+            log.shown(tag, kind .. " " .. tostring(detail or ""))
+            return
+        end
         local method = kind == "error" and log.error or
                        (kind == "reject" or kind == "timeout") and log.warn or
                        kind == "transfer" and log.success or log.info
         method(tag, kind .. " " .. tostring(detail or ""))
     end
 end
+
+-- The sink itself, published so that what it writes - and what it must not
+-- write - is checkable without booting the network layer.
+M.event_sink = events
 
 ---@param message string why startup could not finish
 ---@return boolean ok always false; it is the caller's return value
@@ -410,10 +435,12 @@ local function service_rpc_worker(host)
     ---@param line string one status line the worker pushed
     ---@return nil
     rpc_host.drain_status(host, function(line)
-        -- RPC's own per-request events stay off the console for the same
-        -- reason FTP's do: they are the busiest thing the launcher does
-        -- and they say nothing an operator can act on.
-        worker_status("RPC", line)
+        local kind, detail = line:match("^EV (%S+) ?(.*)$")
+        if kind then
+            events("RPC")(kind, detail)
+        else
+            worker_status("RPC", line)
+        end
     end)
     if host.stopped then
         log.warn("RPC", "worker stopped; unavailable until the next rebind")

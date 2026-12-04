@@ -116,7 +116,7 @@ local function call(target, args)
     return ffi_call.gp_invoke(ffi, victim, info, target, args or {})
 end
 
-local timing, timing_why = worker.timing(ffi, call, cfg.sdk_base, cfg.timer_hz)
+local timing, timing_why = worker.timing(ffi, call, cfg.sdk_base, cfg.timer_hz, cfg.version)
 if not timing then fatal("timing: " .. tostring(timing_why)) return end
 say(("bridge ok: generic timer advances through this VM at %.4f MHz")
     :format(cfg.timer_hz / 1e6))

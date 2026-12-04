@@ -33,7 +33,7 @@ function M.start_worker(deps)
     local worker, sync = deps.worker, deps.sync
 
     local hz, hz_why = worker.measure_hz(ffi, deps.call, info.sdk_base,
-                                         deps.clock, 0.25)
+                                        deps.clock, 0.25, info.version)
     if not hz then return nil, "timer calibration: " .. tostring(hz_why) end
 
     -- The ordering primitives are not optional here: they ARE the lock.

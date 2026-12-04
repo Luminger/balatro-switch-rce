@@ -372,8 +372,15 @@ return function(T,H)
             send=function(_,text) sent=sent..text;return #text end,
             close=function() end,
         }
+        local rpc_events={}
         local srv=require("launcher.rpc").new(jio,99,
             {clock=function() return 0 end,
+             ---@param kind string
+             ---@param detail any
+             ---@return nil
+             on_event=function(kind,detail)
+                 rpc_events[#rpc_events+1]=kind.." "..detail
+             end,
              dispatch={attest=function()
                  return {result={identity="test-attest"}} end}})
         local magic_sent=false
@@ -398,6 +405,11 @@ return function(T,H)
         check("jsonrpc eval returns the marshalled value",
               #r==1 and r[1].id==1 and r[1].result==42
               and r[1].error==nil)
+        local trace=table.concat(rpc_events," | ")
+        check("RPC trace names the command and result without eval source",
+              trace:find("command #1 eval target=main",1,true) ~= nil
+              and trace:find("reply #1",1,true) ~= nil
+              and trace:find("return 41+1",1,true) == nil)
 
         r=drive({{jsonrpc="2.0",id=2,method="eval",
                   params={chunk='return {a=1,b="x",c={true,false}}'}}})

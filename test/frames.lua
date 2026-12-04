@@ -14,7 +14,8 @@ return function(T, H)
     local BASE = 0x40000000
     local G = {frame_longjmp = 0x5000, frame_load_table = 0x5100,
                frame_call4 = 0x5200, frame_save_result = 0x5300,
-               thread_exit = 0x5400, memcpy = 0x5500}
+               thread_exit = 0x5400, memcpy = 0x5500,
+               call_target = 0x80}
 
     ---@param built launcher.frames.built
     ---@param offset integer
@@ -43,8 +44,15 @@ return function(T, H)
     check("the table points at itself + 0x10",
           word(one, table_at) == BASE + table_at + 0x10)
     check("the call target sits at table + 0x80",
-          word(one, table_at + frames.CALL_TARGET) == 0x9000
-          and frames.CALL_TARGET == 0x80)
+          word(one, table_at + G.call_target) == 0x9000)
+    local f_gadgets = {}
+    for key, value in pairs(G) do f_gadgets[key] = value end
+    f_gadgets.call_target = 0x78
+    local f_one = frames.build{base = BASE, gadgets = f_gadgets,
+        calls = {{fn = 0x9000, args = {1, 2, 3, 4}}}}
+    check("the 1.0.1f target sits at table + 0x78",
+          word(f_one, f_one.tables_offset + 0x78) == 0x9000
+          and word(f_one, f_one.tables_offset + 0x80) == nil)
 
     local sp = one.stack_offset
     check("arguments 2..4 land in the register frame",
@@ -189,7 +197,7 @@ return function(T, H)
     -- than a chain built from another image's addresses.
     local ffi = require("ffi")
     local registry = require("launcher.offsets")
-    local bare = {sdk_base = 0x1000, off = registry.by_id("balatro-1.0.1f").sdk}
+    local bare = {sdk_base = 0x1000, off = {}}
     local none, none_why = frames.gadgets(ffi, bare)
     check("an image without the frame gadgets is refused",
           none == nil and tostring(none_why):find("frame_longjmp", 1, true))

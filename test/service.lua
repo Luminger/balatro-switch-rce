@@ -100,13 +100,32 @@ return function(T, H)
     -- ------------------------------------------------------ availability
     check("an image declaring the SVC wrappers has service IPC",
           service.available(info) == true)
-    local bare = {sdk_base = sdk_base, off = offsets.by_id("balatro-1.0.1f").sdk}
+    local bare = {sdk_base = sdk_base, off = {}}
     local absent, absent_why = service.available(bare)
     check("an image without them has none, and says which",
           absent == false and tostring(absent_why):find("svc_get_service", 1, true))
     local refused, refused_why = service.open(ffi, call, bare)
     check("open refuses such an image instead of borrowing addresses",
           refused == nil and tostring(refused_why):find("declares no", 1, true))
+
+    -- The 1.0.1f service path was recovered independently. Its two larger
+    -- wrappers have image-specific encodings and must pass only that profile's
+    -- gates. A changed byte must refuse before a native call is declared.
+    local f_profile = offsets.by_id("balatro-1.0.1f")
+    for _, key in ipairs(service.OFFSET_KEYS) do
+        local code = service.unhex(offsets.signature(key, f_profile)[1])
+        ffi.copy(image + f_profile.sdk[key], code, #code)
+    end
+    local f_info = {sdk_base = sdk_base, off = f_profile.sdk,
+                    signatures = f_profile.signatures}
+    check("1.0.1f service path is available and byte-gated",
+          service.available(f_info) == true
+          and offsets.verify_all(ffi, f_info, service.OFFSET_KEYS) == true)
+    local f_saved = image[f_profile.sdk.svc_send_sync]
+    image[f_profile.sdk.svc_send_sync] = 0
+    check("1.0.1f service gate refuses a changed dispatcher byte",
+          offsets.verify_all(ffi, f_info, service.OFFSET_KEYS) == false)
+    image[f_profile.sdk.svc_send_sync] = f_saved
 
     -- A byte gate failure must refuse: the address is right but the code is
     -- not the code the profile was written against.

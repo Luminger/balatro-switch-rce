@@ -28,6 +28,7 @@ local LOG_FILE, PHASE_FILE = "launcher_log.txt", "launcher_phase.txt"
 -- not for correlating with another machine's clock.
 ---@type number?, number?
 local anchor_wall, anchor_mono = nil, nil
+local supplied_wall = nil
 ---@type (fun(): number)?
 local supplied_clock = nil
 
@@ -50,14 +51,25 @@ local function monotonic()
     return os.clock()
 end
 
+-- Main can replace the broken Switch C wall time with a UTC host sample.
+---@param epoch number whole Unix seconds
+---@return nil
+function M.set_wall_time(epoch)
+    assert(type(epoch) == "number" and epoch >= 1577836800
+           and epoch < 4102444800 and epoch % 1 == 0,
+           "implausible UTC epoch")
+    supplied_wall = epoch
+    anchor_wall, anchor_mono = epoch, monotonic()
+end
+
 ---@return string stamp "HH:MM:SS.mmm", or "--:--:--.mmm" if os.date refused
 function M.timestamp()
     local mono = monotonic()
-    if not anchor_wall then anchor_wall, anchor_mono = os.time(), mono end
+    if not anchor_wall then anchor_wall, anchor_mono = supplied_wall or os.time(), mono end
     local wall = anchor_wall + (mono - anchor_mono)
     local whole = math.floor(wall)
     local ms = math.floor((wall - whole) * 1000)
-    local ok, clock = pcall(os.date, "%H:%M:%S", whole)
+    local ok, clock = pcall(os.date, supplied_wall and "!%H:%M:%S" or "%H:%M:%S", whole)
     return ("%s.%03d"):format(ok and clock or "--:--:--", ms)
 end
 
@@ -219,8 +231,9 @@ M.FACILITIES = {APP=true, GAME=true, NET=true, RPC=true, FTP=true,
 ---@param level string one of I/W/E/S
 ---@param facility string uppercase subsystem name
 ---@param msg any stringified; each line becomes a separate event
+---@param to_file boolean? false to show the line without writing it
 ---@return string text the original stringified message
-local function emit(level, facility, msg)
+local function emit(level, facility, msg, to_file)
     assert(LEVELS[level], "unknown log level")
     assert(M.FACILITIES[facility] == true, "unknown log facility: " ..
            tostring(facility))
@@ -247,7 +260,7 @@ local function emit(level, facility, msg)
         end
         if not handed_over then
             M.lines[#M.lines + 1] = stamped
-            append_file(stamped)
+            if to_file ~= false then append_file(stamped) end
         end
         M.generation = M.generation + 1
     end
@@ -271,6 +284,17 @@ function M.error(facility,msg) return emit("E",facility,msg) end
 ---@param msg any
 ---@return string
 function M.success(facility,msg) return emit("S",facility,msg) end
+
+-- A line that is shown but not written. For the state that draws the console
+-- the file write is a filesystem request, and one per request lands in the
+-- filesystem heap of whatever the console is measuring. Measured on a
+-- 1.0.1f console: sixty RPC requests, two appended lines each, left 32 KiB,
+-- then 16 KiB, then 240 bytes transient in fsp-srv's exp heap - the sizes
+-- its placement accounting was rejecting as "drift".
+---@param facility string
+---@param msg any
+---@return string
+function M.shown(facility,msg) return emit("I",facility,msg,false) end
 
 -- Call f, logging a raise instead of propagating it.
 --

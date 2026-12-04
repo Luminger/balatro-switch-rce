@@ -286,16 +286,27 @@ return function(T,H)
     local same=console.fold(stamped,80,tag_indent)
     check("folding is cached per width",same==rows)
 
-    -- The real app clock carries the date and the process timezone
-    check("app clock shows date, time and timezone",
-          (function()
-              local app=require("launcher.app")
-              local c=app.clock()
-              -- %Z is the process-local zone (UTC on console, the host's
-              -- zone in tests); only require that SOMETHING is reported
-              return c:match("^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d ")
-                  and #c>19 and not c:find("%%")
-          end)())
+    local app=require("launcher.app")
+    ---@param value string the launcher's UPTIME line
+    ---@return number? seconds
+    local function uptime_seconds(value)
+        local h,m,sec=value:match("^UPTIME (%d+):(%d%d):(%d%d)$")
+        return h and (tonumber(h)*3600 + tonumber(m)*60 + tonumber(sec))
+    end
+    local first=uptime_seconds(app.clock())
+    local old_time=love.timer.getTime
+    ---@return number
+    love.timer.getTime=function() return old_time()+3 end
+    local later=uptime_seconds(app.clock())
+    love.timer.getTime=old_time
+    check("app clock shows advancing launcher uptime",
+          first and later and later-first>=2 and later-first<=4)
+    check("an invalid host epoch cannot set the log clock",
+          not pcall(app.sync_clock, 0))
+    check("host UTC sync changes log stamps but not uptime display",
+          app.sync_clock(1796339088) == "UTC synced"
+          and app.clock():match("^UPTIME %d+:%d%d:%d%d$") ~= nil
+          and log.timestamp():find("23:04:48", 1, true) ~= nil)
 
     -- Frame gating: an unchanged frame neither draws nor presents (the
     -- custom love.run skips present for gated frames); a change draws

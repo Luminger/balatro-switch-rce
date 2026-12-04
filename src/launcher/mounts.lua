@@ -92,11 +92,19 @@ function M.list(ffi, info, is_valid)
 
     local head = info.sdk_base + info.off.save_mount_head
     if not is_valid(head) then return nil, "invalid mount table head" end
+    -- 1.0.1o links back to the head; 1.0.1f links back to head+8.
+    -- The selected image profile declares the latter explicitly.
+    local delta = info.off.save_mount_sentinel or 0
+    if delta ~= 0 and delta ~= 8 then
+        return nil, "unsupported mount table sentinel"
+    end
+    local sentinel = head + delta
+    if not is_valid(sentinel) then return nil, "invalid mount table sentinel" end
 
     local entries, seen = {}, {}
     local node = u64(head + 8)
     for _ = 1, M.TABLE_LIMIT do
-        if node == head then return entries end       -- list closed cleanly
+        if node == sentinel then return entries end       -- list closed cleanly
         if not is_valid(node) or seen[node] then
             return nil, "invalid or cyclic mount table"
         end

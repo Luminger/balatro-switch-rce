@@ -28,6 +28,21 @@ M.TICK = {offset = 1274432, bytes = "20e03bd5c0035fd6"} -- ARM generic timer
 ---@type launcher.worker.gadget
 M.SLEEP = {offset = 1274112, bytes = "b0cf1214"}        -- nn::os::SleepThread
 
+-- The 1.0.1f SDK has different timer and sleep addresses from 1.0.1o.
+-- Keep the byte gates pinned to each image; a mismatch must stop startup.
+local F_TICK = {offset = 1244160, bytes = "20e03bd5c0035fd6"}
+local F_SLEEP = {offset = 1243840, bytes = "38741214"}
+
+---@param version string? the romfs version string of the running image
+---@return launcher.worker.gadget tick
+---@return launcher.worker.gadget sleep
+local function timing_gadgets(version)
+    if version == "1.0.1f-FULL" or version == "0.9.2i-FULL" then
+        return F_TICK, F_SLEEP
+    end
+    return M.TICK, M.SLEEP
+end
+
 -- Read a set of modules out of the save and register them.
 --
 -- A worker cannot require() launcher.* - its package.path does not include the
@@ -175,17 +190,18 @@ end
 ---@param seconds number? measurement window; 0.25 by default
 ---@return number? hz measured ticks per second
 ---@return string? reason
-function M.measure_hz(ffi, call, sdk_base, now, seconds)
+function M.measure_hz(ffi, call, sdk_base, now, seconds, version)
     seconds = seconds or 0.25
+    local tick = timing_gadgets(version)
     -- Gate the gadget BEFORE executing it. Measuring used to jump
     -- straight to the address, so a base that was not this image - a
     -- stubbed one in the offline harness, or an unprofiled build on
     -- hardware - executed whatever happened to be there. That is a crash,
     -- not an error, and pcall does not catch it.
-    local ok, why = M.gate(ffi, sdk_base + M.TICK.offset, M.TICK.bytes)
+    local ok, why = M.gate(ffi, sdk_base + tick.offset, tick.bytes)
     if not ok then return nil, "tick gadget: " .. tostring(why) end
     local t0 = now()
-    local c0 = call(sdk_base + M.TICK.offset, {})
+    local c0 = call(sdk_base + tick.offset, {})
     if not c0 then return nil, "tick dispatch failed" end
     -- Bounded: a clock that does not advance would otherwise spin here
     -- forever, on the thread that also draws.
@@ -195,7 +211,7 @@ function M.measure_hz(ffi, call, sdk_base, now, seconds)
         if spins > 50000000 then return nil, "reference clock did not advance" end
     end
     local elapsed = now() - t0
-    local c1 = call(sdk_base + M.TICK.offset, {})
+    local c1 = call(sdk_base + tick.offset, {})
     if not c1 then return nil, "tick dispatch failed" end
     local t1, t0_ticks = tonumber(c1.raw), tonumber(c0.raw)
     -- The guard below reads as if it handles an unreadable tick, but the
@@ -225,18 +241,19 @@ end
 ---@param hz number measured by main; a worker has no reference clock
 ---@return launcher.worker.timing? timing
 ---@return string? reason
-function M.timing(ffi, call, sdk_base, hz)
-    local ok, why = M.gate(ffi, sdk_base + M.TICK.offset, M.TICK.bytes)
+function M.timing(ffi, call, sdk_base, hz, version)
+    local tick, sleep = timing_gadgets(version)
+    local ok, why = M.gate(ffi, sdk_base + tick.offset, tick.bytes)
     if not ok then return nil, "tick gadget: " .. tostring(why) end
-    ok, why = M.gate(ffi, sdk_base + M.SLEEP.offset, M.SLEEP.bytes)
+    ok, why = M.gate(ffi, sdk_base + sleep.offset, sleep.bytes)
     if not ok then return nil, "sleep gadget: " .. tostring(why) end
     if not (type(hz) == "number" and hz > 0) then
         return nil, "no measured timer frequency"
     end
 
-    local first = call(sdk_base + M.TICK.offset, {})
+    local first = call(sdk_base + tick.offset, {})
     if not first then return nil, "tick dispatch failed" end
-    local second = call(sdk_base + M.TICK.offset, {})
+    local second = call(sdk_base + tick.offset, {})
     -- The first dispatch is checked and the second was not, so a failed
     -- second tick indexed nil instead of reporting.
     if not second then return nil, "tick dispatch failed" end
@@ -249,7 +266,7 @@ function M.timing(ffi, call, sdk_base, hz)
         -- Seconds since bootstrap, as love.timer.getTime would give.
         ---@return number
         now = function()
-            local t = call(sdk_base + M.TICK.offset, {})
+            local t = call(sdk_base + tick.offset, {})
             if not t then return 0 end
             local ticks = tonumber(t.raw)
             if not ticks then return 0 end
@@ -260,11 +277,11 @@ function M.timing(ffi, call, sdk_base, hz)
         ---@param seconds number
         ---@return nil
         sleep = function(seconds)
-            call(sdk_base + M.SLEEP.offset, {math.floor(seconds * 1e9)})
+            call(sdk_base + sleep.offset, {math.floor(seconds * 1e9)})
         end,
         ---@return number ticks 0 when the dispatch failed
         ticks = function()
-            local t = call(sdk_base + M.TICK.offset, {})
+            local t = call(sdk_base + tick.offset, {})
             return t and tonumber(t.raw) or 0
         end,
         hz = hz,

@@ -32,30 +32,37 @@ return function(T, H)
     -- A stand-in for the two SDK wrappers. `plan` decides what they report.
     local plan = {count = 2, listed = 2, uids = {UID_A, UID_B},
                   count_result = 0, list_result = 0, overrun = false}
-    local call = {declare = function(_, _, address)
-        if address == sdk_base + sdk_off.account_user_count then
-            return function(out)
-                if plan.count == nil then return nil end
-                out[0] = plan.count
-                return plan.count_result
-            end
-        elseif address == sdk_base + sdk_off.account_list_users then
-            return function(out, buffer, capacity)
-                out[0] = plan.listed
-                for i, uid in ipairs(plan.uids) do
-                    if i <= capacity then
-                        ffi.copy(buffer + (i - 1) * 16, uid, 16)
+    -- A stand-in for the two SDK wrappers. `plan` decides what they report,
+    -- and the offsets say where the image under test keeps them.
+    ---@param off table an image's offsets, by key
+    ---@return table call a native-call surface answering only at those two
+    local function wrappers_at(off)
+        return {declare = function(_, _, address)
+            if address == sdk_base + off.account_user_count then
+                return function(out)
+                    if plan.count == nil then return nil end
+                    out[0] = plan.count
+                    return plan.count_result
+                end
+            elseif address == sdk_base + off.account_list_users then
+                return function(out, buffer, capacity)
+                    out[0] = plan.listed
+                    for i, uid in ipairs(plan.uids) do
+                        if i <= capacity then
+                            ffi.copy(buffer + (i - 1) * 16, uid, 16)
+                        end
                     end
+                    if plan.overrun then
+                        -- one byte past the eight-UID window
+                        ffi.cast("uint8_t*", buffer)[8 * 16] = 0x01
+                    end
+                    return plan.list_result
                 end
-                if plan.overrun then
-                    -- one byte past the eight-UID window
-                    ffi.cast("uint8_t*", buffer)[8 * 16] = 0x01
-                end
-                return plan.list_result
             end
-        end
-        error("unexpected declare")
-    end}
+            error("unexpected declare")
+        end}
+    end
+    local call = wrappers_at(sdk_off)
 
     -- ---------------------------------------------------------- listing
     local users = assert(accounts.list(ffi, call, info))
@@ -103,7 +110,10 @@ return function(T, H)
     check("an uncertain native call is not replayed", uncertain == nil
           and tostring(uncertain_why):find("not replayed", 1, true))
 
-    local absent = {sdk_base = sdk_base, off = offsets.by_id("balatro-1.0.1f").sdk}
+    -- An image that declares no account wrappers has no listing at all. A
+    -- title that never had them is the example: 1.0.1f used to stand in
+    -- here, and passed only while its own wrappers were missing.
+    local absent = {sdk_base = sdk_base, off = offsets.by_id("gravity-circuit-v1.0").sdk}
     local none, none_why = accounts.list(ffi, call, absent)
     check("an image declaring no account offsets has no account listing",
           none == nil and tostring(none_why):find("account_user_count", 1, true))
@@ -114,6 +124,50 @@ return function(T, H)
     image[sdk_off.account_list_users] = saved
     check("an image whose account code differs is refused",
           gated == nil and tostring(gated_why):find("account_list_users code", 1, true))
+
+    -- 1.0.1f has its own wrappers, each 1.0.1o's in every instruction but
+    -- one `bl`. So the f profile is held to its own encodings: o's bytes at
+    -- the f offsets are refused, f's bytes under the shared list are
+    -- refused, and f's bytes under f's list are the listing.
+    ---@param a string one encoding, hex
+    ---@param b string another encoding, hex
+    ---@return integer how many four-byte instructions differ
+    local function differing_instructions(a, b)
+        local n = math.floor(math.abs(#a - #b) / 8)
+        for i = 1, math.min(#a, #b), 8 do
+            if a:sub(i, i + 7) ~= b:sub(i, i + 7) then n = n + 1 end
+        end
+        return n
+    end
+    local f = offsets.by_id("balatro-1.0.1f")
+    local f_call = wrappers_at(f.sdk)
+    local f_info = {sdk_base = sdk_base, off = f.sdk, signatures = f.signatures}
+    local apart = {}
+    for _, key in ipairs(accounts.OFFSET_KEYS) do
+        apart[#apart + 1] = differing_instructions(
+            offsets.signature(key, f)[1], offsets.signature(key)[1])
+        local shared = service.unhex(offsets.signature(key)[1])
+        ffi.copy(image + f.sdk[key], shared, #shared)
+    end
+    check("each f wrapper is 1.0.1o's in every instruction but one",
+          apart[1] == 1 and apart[2] == 1)
+    local foreign, foreign_why = accounts.list(ffi, f_call, f_info)
+    check("the f gate refuses 1.0.1o's wrapper bytes at the f offsets",
+          foreign == nil
+          and tostring(foreign_why):find("account_user_count code", 1, true))
+    for _, key in ipairs(accounts.OFFSET_KEYS) do
+        local own = service.unhex(offsets.signature(key, f)[1])
+        ffi.copy(image + f.sdk[key], own, #own)
+    end
+    local borrowed, borrowed_why =
+        accounts.list(ffi, f_call, {sdk_base = sdk_base, off = f.sdk})
+    check("the shared encodings do not admit f's wrapper bytes",
+          borrowed == nil
+          and tostring(borrowed_why):find("account_user_count code", 1, true))
+    local f_users = assert(accounts.list(ffi, f_call, f_info))
+    check("the f wrappers list every user under their own encodings",
+          #f_users == 2 and f_users[1].uid == string.rep("a1", 16)
+          and f_users[2].raw == UID_B)
 
     -- --------------------------------------------------- the save survey
     -- A scripted session: it records what was asked and hands back what the
