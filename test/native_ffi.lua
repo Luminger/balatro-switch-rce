@@ -73,7 +73,7 @@ return function(T, H)
                            args = { "int", "double", "uint64_t", "float" } })
     local gp, fp = fc.marshal(ffi, p, -1, 2.5, ffi.cast("uint64_t", -1), 1.5)
     check("a narrow signed integer is sign-extended to 64 bits",
-          fc.u64_eq(ffi, gp[0], ffi.cast("uint64_t", -1)))
+          fc.u64_eq(ffi, gp[0], ffi.cast("uint64_t", ffi.cast("int64_t", -1))))
     check("a 64-bit unsigned argument passes verbatim",
           fc.u64_eq(ffi, gp[1], ffi.cast("uint64_t", -1)))
     check("a double argument is its IEEE-754 bit pattern",

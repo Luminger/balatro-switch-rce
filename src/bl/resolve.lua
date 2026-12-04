@@ -41,27 +41,42 @@ function M.table_for(version)
     return t
 end
 
-function M.resolve(ffi)
-    local version = M.version()
-    local b = M.table_for(version)
-    -- A Switch 1 title in Switch 2 compatibility mode can report different
-    -- metadata while still loading the EXACT original main/nnSdk image.
-    -- Try every known profile by its real function bytes, not the version
-    -- string: the storefront name or OS string can change independently.
-    if not b then
-        for _, candidate in pairs(offsets) do
-            if type(candidate) == "table" and candidate.present then
-                b = candidate; break
+-- Unknown version metadata is not an image identity. Match the actual
+-- present() bytes to exactly one supported image before deriving any base.
+function M.profile_for_anchor(ffi, anchor, version)
+    local known = M.table_for(version)
+    if known then return known end
+    local matched
+    for _, candidate in pairs(offsets) do
+        if type(candidate) == "table" and candidate.expect and
+           candidate.expect.present_head then
+            local signature = candidate.expect.present_head
+            if code_hex(ffi, anchor, #signature / 2) == signature then
+                if matched and matched ~= candidate then
+                    return nil, "ambiguous present code image"
+                end
+                matched = candidate
             end
         end
     end
-    if not b or not b.present then return nil, "no known native image profile" end
+    if not matched then
+        return nil, "unsupported present code image (different build or platform)"
+    end
+    return matched
+end
 
+function M.resolve(ffi)
+    local version = M.version()
     local ok_util, util = pcall(require, "jit.util")
     if not ok_util then return nil, "jit.util unavailable" end
     local info = util.funcinfo(love.graphics.present)
     if not (info and info.addr) then return nil, "no present anchor" end
     local anchor = tonumber(info.addr)
+    -- A Switch 1 title in Switch 2 compatibility mode can report different
+    -- metadata while loading the original code. Match its bytes, not table
+    -- iteration order, and reject absent or ambiguous matches.
+    local b, profile_error = M.profile_for_anchor(ffi, anchor, version)
+    if not b then return nil, profile_error end
     local signature = b.expect and b.expect.present_head
     if signature and code_hex(ffi,anchor,#signature/2) ~= signature then
         return nil, "unsupported present code image (different build or platform)"

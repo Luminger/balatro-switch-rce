@@ -13,6 +13,24 @@ return function(T,H)
     local previous=package.loaded["jit.util"]
     package.loaded["jit.util"]={funcinfo=function()return {
         addr=tonumber(ffi.cast("uintptr_t",candidate))}end}
+    local anchor=tonumber(ffi.cast("uintptr_t",candidate))
+    local function place_signature(hex)
+        ffi.fill(candidate,32,0)
+        for i=1,#hex/2 do
+            candidate[i-1]=tonumber(hex:sub(2*i-1,2*i),16)
+        end
+    end
+    place_signature(off.expect.present_head)
+    check("unknown metadata selects the f image by real bytes",
+          resolve.profile_for_anchor(ffi,anchor,"unfamiliar")==off)
+    local o=resolve.table_for("1.0.1o-FULL")
+    place_signature(o.expect.present_head)
+    check("unknown metadata selects the o image by real bytes",
+          resolve.profile_for_anchor(ffi,anchor,"unfamiliar")==o)
+    ffi.fill(candidate,32,0)
+    local none,why=resolve.profile_for_anchor(ffi,anchor,"unfamiliar")
+    check("unknown metadata rejects foreign image bytes",
+          none==nil and tostring(why):find("unsupported present code image"))
     local ok,result,reason=pcall(resolve.resolve,ffi)
     package.loaded["jit.util"]=previous
     check("unknown metadata still rejects foreign code before base reads",

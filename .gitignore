@@ -8,6 +8,7 @@ bl_diag.txt
 runs/
 payloads/
 test/fixtures/
+work/
 # Local-only console tooling, not part of the public tree:
 deploy.py
 stage_rpc.py

@@ -18,9 +18,11 @@ same save completely replaces the game there as well.
   title's savedata can shadow its executable's own LÖVE entry points, and
   that a save alone is enough to run attacker-authored code inside the
   game's process.
-- **Userland only.** Everything runs inside the title's own process: no
-  kernel, no sysmodule, no backup loading, no piracy. It does not bypass
-  Nintendo's DRM and cannot run commercial games.
+- **Userland launcher by default.** The existing REPL and FTP server run
+  inside the title's own process; they do not bypass Nintendo's DRM or run
+  commercial games. This branch also contains an optional, dormant and
+  **hardware-untested FS acquisition port**. Its presence is not evidence
+  of elevated FS permissions. See [FS_PORT.md](docs/FS_PORT.md).
 - **A research and instrumentation tool.** What you get on a supported
   console is an on-screen status console, a Lua REPL reachable over TCP
   (`rpc.py`, port 9026) and an FTP server for the launcher's own files

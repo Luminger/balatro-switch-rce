@@ -37,7 +37,10 @@ IDENTITY = ".lovegame"
 META = ".nx_save_meta.bin"
 # Shipped but not fingerprinted: the font license must accompany the bundled
 # subset, but it is not Lua/asset code and stays out of stamp.lua's identity.
-LICENSE_FILES = {"bl/assets/OFL.txt": SRC / "bl" / "assets" / "OFL.txt"}
+LICENSE_FILES = {
+    "bl/assets/OFL.txt": SRC / "bl" / "assets" / "OFL.txt",
+    "bl/CivSwitchFS-MIT.txt": HERE / "licenses" / "CivSwitchFS-MIT.txt",
+}
 
 
 def luajit() -> str | None:
@@ -66,6 +69,16 @@ def run_tests() -> None:
         print(f"  tests: {tail[0]}")
         if p.returncode != 0:
             raise SystemExit("tests failed; refusing to build\n" + p.stdout)
+        for name, command in (
+            ("FS port parity", [lj, "test/fs_port_host.lua"]),
+            ("FS boot hook", [lj, "test/fs_port_boot.lua", "src"]),
+        ):
+            checked = subprocess.run(command, cwd=HERE, capture_output=True,
+                                     text=True)
+            if checked.returncode != 0:
+                raise SystemExit(f"{name} failed; refusing to build\n" +
+                                 checked.stdout + checked.stderr)
+            print(f"  {name}: {checked.stdout.strip().splitlines()[-1]}")
     p = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "test", "-p", "test_*.py"],
                        cwd=HERE, capture_output=True, text=True)
     if p.returncode != 0:

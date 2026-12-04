@@ -114,7 +114,7 @@ for name, c in pairs(cases) do
     local plan = fc.compile({ ret = c.ret, args = c.args })
     local vals = {}
     for i, v in ipairs(c.vals) do
-        if type(v) == "string" then vals[i] = ffi.cast("uint64_t", -1)
+        if type(v) == "string" then vals[i] = ffi.cast("uint64_t", ffi.cast("int64_t", -1))
         else vals[i] = v end
     end
     local gp, fp = fc.marshal(ffi, plan, unpack(vals, 1, #c.args))
@@ -162,7 +162,7 @@ emit("dec.int_neg", tostring(dec("int", ffi.cast("uint64_t", ffi.cast("int64_t",
 emit("dec.u32", tostring(dec("uint32_t", 0xfffffffe)))
 emit("dec.bool0", tostring(dec("bool", 0)))
 emit("dec.bool1", tostring(dec("bool", 7)))
-emit("dec.u64", tostring(dec("uint64_t", ffi.cast("uint64_t", -1))))
+emit("dec.u64", tostring(dec("uint64_t", ffi.cast("uint64_t", ffi.cast("int64_t", -1)))))
 local dbox = ffi.new("double[1]"); dbox[0] = -2.75
 emit("dec.double", tostring(dec("double", ffi.cast("uint64_t*", dbox)[0])))
 local fbox = ffi.new("float[1]"); fbox[0] = 1.25
