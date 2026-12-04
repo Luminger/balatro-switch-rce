@@ -163,28 +163,42 @@ return function(T, H)
             not sync.normal_wait_result(0x1234))
 
 
-    -- An image whose profile names no SVC stubs has no cross-thread
-    -- primitives; bind must say so rather than reach for another image's
-    -- addresses. 1.0.1f is exactly this case.
+    -- The 1.0.1f stubs and bounded barrier were read from the live SDK.
     do
         local registry = require("launcher.offsets")
         local f_off = registry.by_id("balatro-1.0.1f").sdk
-        T.check("1.0.1f declares no SVC stubs",
-                f_off.svc_wait == nil and f_off.svc_signal == nil)
+        T.check("1.0.1f declares its byte-verified SVC stubs",
+                f_off.svc_wait == 0x15f2d8 and f_off.svc_signal == 0x15f2e0)
         -- An unbounded scan is how the removed MOD0 page walk used to crash;
         -- the limit must come from the image's own profile.
         T.check("a scan without an explicit limit is refused",
                 select(1, pcall(sync.find_barrier, ffi, 0x1000)) == false)
-        T.check("1.0.1o declares its scan limit",
-                registry.by_id("balatro-1.0.1o").sdk.sdk_scan_limit ~= nil)
+        T.check("1.0.1f declares its SDK text extent as the scan limit",
+                f_off.sdk_scan_limit == 0x5e78e0)
+        -- The limit is the SDK module's text extent, so every entry point a
+        -- wave emits has to sit inside it. It used to be the barrier scan's
+        -- bound (0x160000), which left memcpy and the frame gadgets out.
+        T.check("1.0.1f's text extent covers memcpy and the frame gadgets",
+                f_off.memcpy < f_off.sdk_scan_limit and
+                f_off.frame_longjmp + 60 <= f_off.sdk_scan_limit and
+                f_off.memcpy > 0x160000,
+                ("memcpy=%s frame_longjmp=%s"):format(
+                    tostring(f_off.memcpy), tostring(f_off.frame_longjmp)))
         local stubs, why = sync.stubs_for({sdk_base = 0x1000, off = f_off})
-        T.check("an image without stubs resolves none", stubs == nil
-                and tostring(why):find("declares no", 1, true) ~= nil)
+        T.check("1.0.1f resolves its own SVC stubs", stubs ~= nil, why)
+        local big = ffi.new("uint8_t[?]", f_off.sdk_scan_limit + 16)
+        local base = tonumber(ffi.cast("uintptr_t", big))
+        put_hex(big, 0x12b004, "bf3b03d5c0035fd6")
+        put_hex(big, f_off.svc_wait, registry.signature("svc_wait")[1])
+        put_hex(big, f_off.svc_signal, registry.signature("svc_signal")[1])
         local record = {}
-        local s, bind_why = sync.bind(ffi, fake_call(record), {sdk_base = 0x1000, off = f_off},
-                                     {barrier_offset = 0x1000})
-        T.check("and the bind is refused without any declaration",
-                s == nil and tostring(bind_why):find("declares no", 1, true) ~= nil
-                and #record == 0)
+        local s, bind_why = sync.bind(ffi, fake_call(record), {sdk_base = base, off = f_off})
+        T.check("1.0.1f binds only gated local primitives",
+                s ~= nil and s.barrier_offset == 0x12b004 and #record == 3,
+                bind_why)
+        put_hex(big, f_off.svc_signal, "0000000000000000")
+        local bad = sync.bind(ffi, fake_call({}), {sdk_base = base, off = f_off},
+                              {barrier_offset = 0x12b004})
+        T.check("1.0.1f still refuses a mismatched signal stub", bad == nil)
     end
 end

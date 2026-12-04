@@ -173,6 +173,50 @@ return function(T, H)
                 worker.timing(ffi, call, base, HZ) == nil)
     end
 
+    -- The f SDK uses different addresses and a different SleepThread branch.
+    do
+        local tick, sleep = 1244160, 1243840
+        local img = ffi.new("uint8_t[?]", tick + 16)
+        local base = tonumber(ffi.cast("uintptr_t", img))
+        ---@param off integer byte offset into the image
+        ---@param hex string lowercase hex to write there
+        ---@return nil
+        local function plant(off, hex)
+            for i = 1, #hex / 2 do
+                img[off + i - 1] = tonumber(hex:sub(i*2-1, i*2), 16)
+            end
+        end
+        plant(tick, "20e03bd5c0035fd6")
+        plant(sleep, "38741214")
+        local ticks, calls = 0, {}
+        ---@param target integer address the worker asked for
+        ---@return table reply shaped as a measured call returns it
+        local function call(target)
+            calls[#calls + 1] = target
+            if target == base + tick then
+                ticks = ticks + 31250
+                return {raw = ticks}
+            end
+            return {raw = 0}
+        end
+        local clock = 0
+        ---@return number a clock that advances one millisecond per call
+        local function clock_source()
+            clock = clock + 0.001
+            return clock
+        end
+        local hz = worker.measure_hz(ffi, call, base, clock_source,
+            0.01, "1.0.1f-FULL")
+        T.check("f timer calibration uses its byte-gated SDK tick", hz and hz > 0)
+        local timing = worker.timing(ffi, call, base, hz, "1.0.1f-FULL")
+        T.check("f worker binds its byte-gated SDK timing", timing ~= nil)
+        timing.sleep(0.001)
+        T.check("f sleep uses its own SDK address", calls[#calls] == base + sleep)
+        plant(sleep, "00000000")
+        T.check("f worker refuses a mismatched sleep branch",
+                worker.timing(ffi, call, base, hz, "1.0.1f-FULL") == nil)
+    end
+
     -- ---------------------------------------------------------- config
     do
         local q = {}

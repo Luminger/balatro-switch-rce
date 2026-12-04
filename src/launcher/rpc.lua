@@ -513,6 +513,16 @@ function M.new(io, listener, options)
                          error = rpc_error(-32602, "params must be an object")})
         end
         if params == json.null then params = nil end
+        -- Only protocol metadata reaches the console. Eval source, load
+        -- bodies and returned values can carry secrets and stay in RPC.
+        local safe_method = ({ping=true, eval=true, load=true,
+                              journal=true, attest=true})[method]
+                              and method or "unknown"
+        local target = method == "eval" and
+            (params and params.target == "main" and "main"
+             or self.eval_target) or "-"
+        emit("command", ("#%d %s target=%s %dB"):format(
+            entry.seq, safe_method, target, #payload))
         local is_notification = value.id == nil
         local id = value.id
         local handler = BUILTINS[method]

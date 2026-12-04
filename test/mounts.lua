@@ -71,6 +71,22 @@ return function(T, H)
           entries[1].accessor == entries[1].node - 8
           and entries[1].implementation == base + 0x8000 + 8)
 
+    local f_off=require("launcher.offsets").by_id("balatro-1.0.1f").sdk
+    check("f profile declares its own mount head and sentinel",
+          f_off.save_mount_head==0xce7840 and f_off.save_mount_sentinel==8)
+    local f_info={sdk_base=base,
+                  off={save_mount_head=HEAD,save_mount_sentinel=8}}
+    local f_nodes=build{"save", "romfs"}
+    u64(f_nodes[2]+8,head+8)
+    local f_entries=assert(mounts.list(ffi,f_info,host_ok))
+    check("f sentinel at head+8 closes the mount list",
+          #f_entries==2 and f_entries[1].name=="save"
+          and f_entries[2].name=="romfs")
+    local f_save=assert(mounts.find(ffi,f_info,"save",host_ok))
+    check("f mount lookup returns the save accessor",
+          f_save.accessor==f_nodes[1]-8)
+    build{"save", "romfs", "content"}
+
     local found = assert(mounts.find(ffi, info, "romfs", host_ok))
     check("find returns the named mount", found.name == "romfs")
     local missing, missing_why = mounts.find(ffi, info, "absent", host_ok)

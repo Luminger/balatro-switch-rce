@@ -46,7 +46,7 @@ if not ok_boot then fatal("bootstrap: " .. tostring(worker)) return end
 
 -- ------------------------------------------------------------- configure
 local cfg, why = worker.receive_config(ctl,
-    {"sdk_base", "off", "port", "build_id",
+    {"sdk_base", "off", "signatures", "port", "build_id",
      "eval_request", "eval_reply", "ring_capacity", "timer_hz"})
 if not cfg then fatal("config: " .. tostring(why)) return end
 say(("config port=%d sdk=0x%x"):format(cfg.port, cfg.sdk_base))
@@ -76,7 +76,9 @@ local info = {sdk_base = cfg.sdk_base, main_base = cfg.main_base,
               app_id = cfg.app_id, identity = cfg.identity,
               profile = cfg.profile,
               version = cfg.version or "1.0.1o-FULL",
-              off = assert(loadstring(cfg.off, "@worker/off"))()}
+              off = assert(loadstring(cfg.off, "@worker/off"))(),
+              signatures = assert(loadstring(cfg.signatures,
+                                             "@worker/signatures"))()}
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
                      build_id = cfg.build_id, timer_hz = cfg.timer_hz,
@@ -101,7 +103,7 @@ end
 -- The timer frequency is measured by main and passed in: it differs
 -- between consoles (19.2 MHz on Switch 1, 31.25 MHz here) and a wrong
 -- value silently scales every timeout this worker enforces.
-local timing, timing_why = worker.timing(ffi, call, cfg.sdk_base, cfg.timer_hz)
+local timing, timing_why = worker.timing(ffi, call, cfg.sdk_base, cfg.timer_hz, cfg.version)
 if not timing then fatal("timing: " .. tostring(timing_why)) return end
 say(("bridge ok: generic timer advances through this VM at %.4f MHz")
     :format(cfg.timer_hz / 1e6))
@@ -169,6 +171,14 @@ local server = services.rpc({io = adapter:transport(), rpc = mods["launcher.rpc"
     -- target="main" goes over the rings.
     eval_target = "worker",
     eval_forward = forwarder,
+    ---@param kind string event name
+    ---@param detail any stringified onto the line
+    ---@return nil
+    on_event = function(kind, detail)
+        if kind == "command" or kind == "reply" or kind == "reject" then
+            say(("EV %s %s"):format(kind, tostring(detail or "")))
+        end
+    end,
     dispatch = {
         ---@return table reply what this worker reports about itself
         attest = function()

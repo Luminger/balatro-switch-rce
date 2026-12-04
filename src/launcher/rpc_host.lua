@@ -18,6 +18,31 @@ local worker_host = require("launcher.worker_host")
 
 local M = {}
 
+-- The RPC worker cannot resolve the image from its shimmed present function.
+-- Carry the selected profile's exact byte gates alongside its offsets.
+---@param signatures table<string, string[]>? accepted encodings by gadget key
+---@return string chunk the table as Lua source
+local function signature_chunk(signatures)
+    local entries = {}
+    for key, encodings in pairs(signatures or {}) do
+        if type(key) ~= "string" or type(encodings) ~= "table" then
+            return nil, "invalid signature entry"
+        end
+        local values = {}
+        for index, hex in ipairs(encodings) do
+            if type(hex) ~= "string" or #hex == 0 or #hex % 2 ~= 0
+               or not hex:match("^[0-9a-f]+$") then
+                return nil, "invalid signature encoding for " .. key
+            end
+            values[index] = ("%q"):format(hex)
+        end
+        if #values == 0 then return nil, "empty signature list for " .. key end
+        entries[#entries + 1] = ("[%q]={%s}"):format(key, table.concat(values, ","))
+    end
+    table.sort(entries)
+    return "return {" .. table.concat(entries, ",") .. "}"
+end
+
 M.CTL_CHANNEL = "launcher_rpc_ctl"
 M.STATUS_CHANNEL = "launcher_rpc_status"
 M.WORKER_PROGRAM = "launcher/rpc_worker.lua"
@@ -48,7 +73,7 @@ function M.start_worker(deps)
     -- 31.25 MHz on Switch 2) and a worker has no reference clock of its
     -- own. Measuring it here is what keeps the worker's timeouts honest;
     -- assuming it silently scaled every one of them by 1.6.
-    local hz, hz_why = worker.measure_hz(ffi, call, info.sdk_base, deps.clock, 0.25)
+    local hz, hz_why = worker.measure_hz(ffi, call, info.sdk_base, deps.clock, 0.25, info.version)
     if not hz then return nil, "timer calibration: " .. tostring(hz_why) end
 
     -- Ordering primitives for the eval rings. The rings ARE the worker's
@@ -88,6 +113,8 @@ function M.start_worker(deps)
         if type(v) ~= "number" then return nil, "non-numeric offset " .. tostring(k) end
         offsets[#offsets + 1] = ("[%q]=%d"):format(k, v)
     end
+    local signatures, sig_why = signature_chunk(info.signatures)
+    if not signatures then return nil, sig_why end
 
     local host, why, lines = worker_host.start(deps, {
         program = M.WORKER_PROGRAM,
@@ -110,6 +137,7 @@ function M.start_worker(deps)
             {"identity", info.identity},
             {"profile", info.profile},
             {"off", "return {" .. table.concat(offsets, ",") .. "}"},
+            {"signatures", signatures},
             {"version", info.version},
             {"port", deps.port},
             {"ip", deps.ip},

@@ -334,6 +334,17 @@ M.profiles = {
             light_event_clear = 0x132640,
             light_event_finalize = 0x132510,
 
+            -- What one of those LightEvents occupies, and where the three
+            -- bytes a wave judges a gate on sit. This SDK's event is a
+            -- lock-free eight-byte record: Init writes the marker at +1 and
+            -- the auto-clear flag at +0, and the signal state is a word at
+            -- +4 that holds 0 until signalled, then 1 or 2. Sixteen is the
+            -- stride a wave has always reserved for it.
+            light_event_stride = 16,
+            light_event_auto_clear = 0,
+            light_event_initialized = 1,
+            light_event_state = 4,
+
             account_user_count = 0x1a3330,
             account_list_users = 0x1a33c0,
 
@@ -348,6 +359,7 @@ M.profiles = {
             frame_save_result = 0x19bcc0,
             thread_try_wait = 0x137110,
             thread_sleep = 0x137100,
+            frame_call_target = 0x80, -- call4 reads x8+0x70; table pointer is +0x10
             system_tick = 0x137240,
         },
         expect = {
@@ -418,6 +430,97 @@ M.profiles = {
             ctx_restore = 0x56ee64,
             ctx_save = 0x56eef0,
             fp_capture = 0x56aed8,
+
+            -- Live-read on 1.0.1f: svc #0x34; ret and svc #0x35; ret.
+            -- sync.bind still gates all three byte sequences before
+            -- declaring a native call.
+            svc_wait = 0x15f2d8,
+            svc_signal = 0x15f2e0,
+            -- The image's own text extent, as on 1.0.1o: the SDK module's
+            -- text segment is 0x5e78e0 bytes, so that is the last offset a
+            -- call target may have. It was 0x160000, a barrier-scan bound,
+            -- which put the wave's memcpy (+0x5947b0) and the frame gadgets
+            -- (+0x5c4534) "outside the qualified SDK text". The barrier
+            -- scan stops at its first match (+0x12b004, among four inside
+            -- the old bound), so widening this moves nothing there.
+            sdk_scan_limit = 0x5e78e0,
+
+            -- Read-only 1.0.1f mount census found one save mount at this
+            -- head. This image's circular list closes at head+8.
+            save_mount_head = 0xce7840,
+            save_mount_sentinel = 8,
+
+            -- Live byte-verified 1.0.1f service IPC path. The GetService
+            -- wrapper and user-buffer dispatcher have this image's own
+            -- encodings; service.open checks all three before any call.
+            svc_get_service = 0x146ed0,
+            svc_send_sync = 0x145cc0,
+            svc_close_handle = 0x15f1a0,
+
+            -- Byte-verified 1.0.1f native frame and thread entries.
+            -- call4 reads x8+0x68, so its table target is +0x78.
+            frame_longjmp = 0x5c4534,
+            frame_load_table = 0x4bbc8,
+            frame_call4 = 0x343df8,
+            frame_save_result = 0x1922c0,
+            thread_create = 0x13a9b0,
+            thread_join = 0x13acc0,
+            thread_exit = 0x13ac50,
+            thread_try_wait = 0x12fad0,
+            thread_sleep = 0x12fac0,
+            system_tick = 0x12fc00, -- live byte-verified GetSystemTick
+            frame_call_target = 0x78,
+
+            -- Captured 1.0.1f LightEvent entries, byte-gated at attach.
+            light_event_init = 0x12ab70,
+            light_event_wait = 0x12acb0,
+            light_event_signal = 0x12abe0,
+            light_event_finalize = 0x12abd0,
+            light_event_clear = 0x12ac80,
+
+            -- The f LightEvent is another structure, not the o one moved: a
+            -- lock-based record. Decoded from the encodings gated above -
+            -- Init sets up what sits at +0x1c and +0x20, Signal and Clear
+            -- take the +0x1c one as a mutex and signal the +0x20 one as a
+            -- condvar, state is a byte at +0x10 and auto-clear a byte at
+            -- +0x12, and Finalize clears the marker at +0x13. So an event
+            -- needs at least 0x28 bytes, and the o stride of 16 put every
+            -- event's mutex and condvar inside its neighbour's state. 0x40
+            -- is the stride the earlier f port ran its waves with.
+            light_event_stride = 0x40,
+            light_event_auto_clear = 0x12,
+            light_event_initialized = 0x13,
+            light_event_state = 0x10,
+
+            -- nn::account, for the per-user save survey. Captured from the
+            -- live 1.0.1f SDK; each wrapper is 1.0.1o's in every instruction
+            -- but its one `bl`, so each is held to this image's own encoding
+            -- below rather than to the shared list.
+            account_user_count = 0x199740,
+            account_list_users = 0x1997d0,
+        },
+        signatures = {
+            light_event_init = { "fd7bbda9f50b00f9f44f02a9fd030091f50300aa00700091f303022af403012a30861294a0820091" },
+            light_event_wait = { "fd7bbda9f65701a9f44f02a9fd03009113700091f40300aae00313aaf18512948842403968010035964241f895820091884241f8df0208ebc1000054e00315aae10313aaeb8512948842403928ffff34884a40391f050071410000549f420039e00313aaf44f42a9f65741a9fd7bc3a8e4851214000000000000000000000000fd7bbea9f44f01a9fd03009113700091f40300aae00313aad2851294894a40393f05007188424039410000549f4200391f010071e00313aaf4079f1ad1851294e003142af44f41a9fd7bc2a8c0035fd6ff0301d1fd7b01a9f65702a9f44f03a9fd430091f30300aa810100b434e03bd50861009008c543f900810f91d98512948802008b0a00f092090500913f010aeb4825889a02000014e8031faa74720091e80700f9e00314aaae851294764241f8758200916842403968010035684241f8df0208eb01010054e2230091e00315aae10314aac7851294e0feff35f3031f2a" },
+            light_event_signal = { "fd7bbda9f50b00f9f44f02a9fd03009113700091f40300aae00313aa2586129488424039480300352800805288420039884a4039a80000348082009135861294950640f910000014881640b908050031881600b983000054881a40b908050011881a00b9808200911e861294950640f905000014a00a40f9a16200d135861294b50640f9bf0214eb61ffff54e00313aaf44f42a9f50b40f9fd7bc3a80d861214fd7bbea9f44f01a9fd03009114700091f30300aae00314aafe8512947f420039e00314aaf44f41a9fd7bc2a801861214fd7bbda9f65701a9f44f02a9fd03009113700091f40300aae00313aaf18512948842403968010035964241f895820091884241f8df0208ebc1000054e00315aae10313aaeb851294" },
+            light_event_finalize = { "1f4c0039c0035fd6" },
+            light_event_clear = { "fd7bbea9f44f01a9fd03009114700091f30300aae00314aafe8512947f420039e00314aaf44f41a9fd7bc2a801861214fd7bbda9f65701a9" },
+            -- The f account wrappers: 1.0.1o's bytes with this image's own
+            -- `bl` targets, which the shared encodings must not admit.
+            account_user_count = { "fd7bbea9f30b00f9fd030091f30300aad0db1094080040f9a1730091081140f900013fd680000034f30b40f9fd7bc2a8c0035fd6a81f40b9680200b9f30b40f9fd7bc2a8c0035fd6" },
+            account_list_users = { "ff0303d1fd7b09a9f55300f9f44f0ba9fd430291f503022af40301aaf30300aaa8db1094e803009109018052a14300d1a8273fa9080040f9081940f900013fd6c0000034f44f4ba9f55340f9fd7b49a9ff030391c0035fd6e82740a9080109aabf7f3fa9880400b4e82741a9080109aac80200b4e82742a9080109aaa80200b4e82743a9080109aa880200b4e82744a9080109aa680200b4e82745a9080109aa480200b4e82746a9080109aa280200b4e82747a9080109aa1f0100f1e80080520805881a0c000014280080520a000014480080520800001468008052060000148800805204000014a800805202000014c8008052bf060071cb0400541f01156bea03152a09b1951abf06007161000054eb031faa15000014eb031faa4c797f928d420091ee030091af4300d11f2003d57f0109eb70050091d1410091d2318f9a1f0209eb6b09009130328f9a514a40a9ce810091b1493fa9114240a97f010cebb14182a861feff544a0100366aed7cd3ec0300917f0109eb8c010a8ba94300d18a020a8b8931899a2b2540a94b2500a9e0031f2a680200b9f44f4ba9f55340f9fd7b49a9ff030391c0035fd6" },
+            -- Full live code windows; only this image accepts these encodings.
+            frame_longjmp = { "135040a9155841a9176042a9196843a91b7044a91d7845a9023440f95f0000910824476d0a2c486d0c34496d0e3c4a6d3f00007120149f1ac0031fd6" },
+            frame_load_table = { "a80240f90041348bf44f42a9f50b40f9fd7bc3a8c0035fd6" },
+            frame_call4 = { "e00319aae10315aae20314aae30313aae7031faa083540f900013fd6f44f4ea9f6574da9f85f4ca9fa674ba9fd7b4aa9ffc30391c0035fd6" },
+            frame_save_result = { "600200f9f30b40f9fd7bc2a8c0035fd6" },
+            thread_create = { "ff8302d1fd7b04a9fb2b00f9fa6706a9f85f07a9f65708a9f44f09a9fd030191f40303aaf50302aaf70301aaf30300aa410400b4e81e40b9a80400341f050071a1060054e82240b9d90280521f05007148060054e82640b9091500513f7d0071c8050054890480523601084be81a40b9880300353b008052f80240f9fa0a40f9da0300b4d90280525f2f40f2610400541f0740f123040054082f4092e80300b501648152000180527a4a1294400b00b4f70300aa2a000014e0230091f7230091d4000094e81e40b9a8fbff357d37129438481294f603002ae81a40b9c8fcff341f05007181010054fb031f2af80240f9fa0a40f99afcffb5380200b4d90280521f0740f1a3000054082f4092c80100b402000014d9028052e003192af44f49a9f65748a9fb2b40f9f85f47a9fa6746a9fd7b44a9ff830291c0035fd6180088523800a0720107409100008252514a1294200600b4f70300aa1a044091e0820c91e1031f2aff22067902008152ff4a0c39ff620c390f2812941f2003d5a1050010ffea00f9e00317aae20317aae3031aaae40318aaff7e1ca9e503162a0d341294e0030035080a8052f5521ca9e8460c3928008052e8420c397b010037e00317aadc01009400010034f903002ae00317aaff420c39f3331294e00317aa7d2c1294ceffff17e00317aaf4420c9181030094ac020094e84e208be00317aa144100f9f8331294e80a40b2f9031f2a680200f9c2ffff1779018052c0ffff1779018052" },
+            thread_join = { "fd7bbea9f44f01a9fd030091f40300aae803342a1f0940f221050054f30301aa1cffff971f0014eba100005460048052f44f41a9fd7bc2a8c0035fd680f27d924a00805208400c911f2003d51f2003d5097d5f083f050071c10000540a7d0b088bffff352a008052aa0000360e000014ea031f2a5f3f03d57f0100373f110071e1010054a90080521f2003d51f2003d50a7d5f085f110071a1010054097d0a088affff35e10313aafa020094e0031f2af44f41a9fd7bc2a8c0035fd6c0028052f44f41a9fd7bc2a8" },
+            thread_exit = { "fd7bbea9f30b00f9fd030091f30300aa0437129468d03bd5a94c00d029810a9108f140f91f0100f1041149fac000005408054039090840b2081d00121f4101712001809ae803202a1f0940f28100005408f07d9209494c394900003591271294006107912100805213e900f9712b1294" },
+            thread_try_wait = { "c86000f0e10300aa08c543f90081039134741214" },
+            thread_sleep = { "38741214" },
+            svc_get_service = { "fd7bbea9f44f01a9fd030091f30300aa020100b4280040395f0400f181050054ed031faaeb031faaea031faa05000014ed031faaeb031faaea031faae8031f2ae9031faaec031faaee031faaef031faa6b010daae803082a74d03bd56a010aaa490109aa280108aa290280d208010caa4900c0f208010eaa08010faa892200a9a86000b0005d45b9ac600094a0000034680200b9f44f41a9fd7bc2a8c0035fd6280280d22800c0f20800f0f2880200f908048052880a00b988824129680200b9f44f41a9fd7bc2a8c0035fd6290440395f0c00f129dd78d3030100542a0840395f0c00f14abd70d301010054ed031faaeb031faad4ffff17ed031faaeb031faaea031faad0ffff172b0c40395f1400f16c9d68d3e30000542b1040395f1400f16b7d60d3c1000054ed031faac7ffff17ed031faaeb031faac4ffff172d1440395f1c00f1ae5d58d3030100542d1840395f1c00f1ad3d50d3a0f7ff542f1c4039ef1d48d3bbffff17ed031faab8ffff17" },
+            svc_send_sync = { "fd7bbfa9fd030091e80302aa027c409269d03bd53f0101eba0000054e00301aae10308aa4b65009403000014e00302aa466500940854001229c09e521f01096b68418b524800a0720801801a1f000071e003881a" },
         },
         expect = {
             -- The valid function pointer is checked BEFORE subtracting
