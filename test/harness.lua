@@ -371,7 +371,7 @@ function H.reset_modules()
                             "launcher.frames", "launcher.frames_ctx", "launcher.threads",
                             "launcher.mem", "launcher.thread_demo", "launcher.passthrough",
                             "launcher.save_commit", "launcher.wallclock", "launcher.stdtime",
-                            "launcher.stdrequire",
+                            "launcher.stdrequire", "launcher.setup",
                             "launcher.socket", "launcher.offsets", "launcher.resolve", "launcher.awake" }) do
         package.loaded[name] = nil
     end

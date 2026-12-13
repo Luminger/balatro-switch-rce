@@ -191,6 +191,8 @@ return function(T, H)
         check("a missing module is an error here, not a search through libc",
               package.path == "" and package.cpath == ""
               and not pcall(require, "no.such.module"))
+        check("the title cannot be quit from Lua once the launcher has booted",
+              love.event.quit == nil)
         check("os.time() and os.clock() answer from the launcher's clock",
               os.time() == math.floor(assert(log.wall())) and os.clock() == log.uptime())
     end

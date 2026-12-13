@@ -130,11 +130,6 @@ function love.draw()
     love.graphics.clear(0, 0, 0, 1)
 end
 
----@param key string
----@return nil
-function love.keypressed(key)
-    if key == "escape" then love.event.quit() end
-end
 
 ---@param msg string the error message LÖVE caught
 ---@return nil never returns while a window and events remain

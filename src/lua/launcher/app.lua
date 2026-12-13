@@ -775,12 +775,9 @@ function M.boot()
     log.claim_console()
     if rawget(_G,"__LAUNCHER") then return rawget(_G,"__LAUNCHER") end
     rawset(_G,"__LAUNCHER",M)
-    -- os.time, os.date and os.clock answer from the launcher's clock from
-    -- here on, so they mean the same on every title (see launcher.stdtime).
-    require("launcher.stdtime").install(os,log)
-    -- And a module that does not exist is an error rather than an abort
-    -- (see launcher.stdrequire).
-    require("launcher.stdrequire").install(package)
+    -- From here on this state behaves the same on every title: the clock
+    -- functions, a missing module, and no quitting from Lua (launcher.setup).
+    require("launcher.setup").install(package,os,love,log)
     console.clock = M.clock
     hooks.install({update=M.tick,status=status,focus=visibility_event,
                    visible=visibility_event,quit=shutdown,

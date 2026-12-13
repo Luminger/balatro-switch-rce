@@ -56,20 +56,17 @@ end
 -- where main counts uptime from, everything here tells the same time as
 -- main with nothing to synchronise: log lines are captured on main's
 -- timeline, and os.time(), os.date() and os.clock() answer what they answer
--- there (see launcher.stdtime). A state that cannot load love.timer keeps
--- no clock: its log lines carry no time and main dates them on arrival.
+-- there (launcher.setup does that part). A state that cannot load love.timer
+-- keeps no clock: its log lines carry no time and main dates them on arrival.
 ---@param zero number main's love.timer reading at uptime zero
 ---@param epoch number? wall seconds at uptime zero, when main knows it
----@param os_table table? this state's `os` table; the real one by default
 ---@return boolean adopted false when this state has no love.timer
-function M.adopt_clock(zero, epoch, os_table)
+function M.adopt_clock(zero, epoch)
     local global_love = rawget(_G, "love")
     local has_timer = (global_love and global_love.timer ~= nil)
         or pcall(require, "love.timer")
     if not has_timer then return false end
-    local log = require("launcher.log")
-    log.adopt_clock(zero, epoch)
-    require("launcher.stdtime").install(os_table or os, log)
+    require("launcher.log").adopt_clock(zero, epoch)
     return true
 end
 
@@ -291,15 +288,14 @@ function M.receive_config(channel, required, limit)
                     return nil, "incomplete config: missing " .. name
                 end
             end
-            -- Before any of this worker's own code runs, the two things
-            -- that differ per title are made the same as on main. A missing
-            -- module is an error, not an abort (see launcher.stdrequire).
-            require("launcher.stdrequire").install(package)
-            -- And every worker gets main's clock with its config, whatever
-            -- it is for (see launcher.worker_host), and takes it over here.
-            if type(cfg.uptime_zero) == "number" then
-                M.adopt_clock(cfg.uptime_zero, cfg.wall_epoch)
-            end
+            -- Before any of this worker's own code runs, this state is
+            -- set up the way main's is (launcher.setup). Every worker gets
+            -- main's clock with its config, whatever it is for (see
+            -- launcher.worker_host), and takes it over here first.
+            local adopted = type(cfg.uptime_zero) == "number"
+                and M.adopt_clock(cfg.uptime_zero, cfg.wall_epoch)
+            require("launcher.setup").install(package, os, rawget(_G, "love"),
+                adopted and require("launcher.log") or nil)
             return cfg
         end
         cfg[key] = channel:pop()

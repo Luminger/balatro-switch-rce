@@ -51,6 +51,6 @@ return function(T, H)
 
     -- And main does it at boot, in the same breath as the clock.
     local source = assert(io.open("src/lua/launcher/app.lua")):read("*a")
-    check("the launcher installs it when it boots",
-          source:find('require("launcher.stdrequire").install(package)', 1, true) ~= nil)
+    check("the launcher sets its state up when it boots",
+          source:find('require("launcher.setup").install(package,os,love,log)', 1, true) ~= nil)
 end
