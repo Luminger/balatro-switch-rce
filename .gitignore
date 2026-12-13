@@ -8,3 +8,19 @@ launcher_log.txt
 launcher_phase.txt
 launcher_diag.txt
 runs/
+.emulator-local/
+# Never stage locally provisioned title content, emulator state or credentials.
+*.nsp
+*.xci
+*.nca
+*.nacp
+*.tik
+*.cert
+*.rar
+*.nso
+*.nro
+*.keys
+*.key
+*.jksv
+*.sqlite*
+*.log
