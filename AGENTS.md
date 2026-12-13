@@ -35,6 +35,14 @@ on `love.timer`), wall time from one SDK reading (`launcher.wallclock`, a
 profile offset), and `launcher.stdtime` replaces Lua's own clock functions
 with ones built on those. `test/timekeeping.lua` enforces this.
 
+## What every Lua state is given
+
+`launcher.setup` runs once in main (at boot) and in every worker (when it
+takes its config): the clock functions above, `require` of a missing module
+as an error instead of an abort, and no `love.event.quit` (it crashes the
+title on hardware; the title is closed from the HOME menu). Put anything
+else that must hold in every state there, not in one program.
+
 ## Layout
 
 - `src/lua/` - the launcher payload that ships in the save (`launcher.*`).

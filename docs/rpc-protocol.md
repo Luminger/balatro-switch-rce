@@ -96,6 +96,31 @@ network. `loverce_rpc.LauncherClient.timed()` returns both.
 `attest` is registered by the worker that serves and reports
 `{state, host, build, port, sdk, forwards}`.
 
+## The earlier protocol (releases v1.0.0 and v1.1.0)
+
+Those two releases speak a different protocol on the same port. A connection
+carries **one** Lua chunk: the client sends it and closes its sending side,
+the launcher evaluates it in its main state, and answers in text, then
+closes.
+
+```
+client ->   <Lua source>, then shutdown(write)      at most 32768 bytes
+server ->   <anything the chunk printed, one line each>
+            "-> " .. tostring(result)               or  "error: " .. message
+```
+
+A chunk that does not compile is answered `compile error: ...`. There are
+no methods, no targets and no journal: only the main state, and only what
+`tostring` makes of one return value.
+
+`loverce` speaks both. It finds out which by sending a probe chunk on a
+first connection: a JSON-RPC launcher answers anything that is not its
+opener with the line `JSONRPC/1 expected`, and an earlier one evaluates the
+probe. Against an earlier launcher, `status`, `run` (a chunk or a file),
+`stage`, `slots` and `install` work; a payload, `--on worker`, `--time`
+and the journal need the newer protocol and say so. The Python client
+speaks only JSONRPC/1.
+
 ## Error codes
 
 JSON-RPC spec codes for protocol faults (`-32700` parse, `-32600`

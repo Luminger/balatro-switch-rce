@@ -1,9 +1,24 @@
 //! `loverce status`: what is running on the console.
 
 use clap::Args;
+use loverce_proto::Session;
 use serde_json::{json, Map, Value};
 
-use crate::{Connection, Outcome};
+use crate::{legacy_only_runs_chunks, Connection, Outcome};
+
+/// What a release from before JSON-RPC can say about itself: it has no
+/// `ping` or `attest`, but it evaluates this.
+const LEGACY_STATUS: &str = r#"
+local launcher = rawget(_G, "__BL") or {}
+local found, stamp = pcall(require, "bl.stamp")
+local build = "?"
+if found then
+  local computed, id = pcall(stamp.compute)
+  if computed then build = tostring(id) end
+end
+return table.concat({tostring(launcher.state), build,
+                     tostring(launcher.info and launcher.info.version)}, "\t")
+"#;
 
 #[derive(Args)]
 pub struct StatusArgs {
@@ -60,7 +75,28 @@ pub fn lines(attest: &Value, ping: &Value) -> Vec<String> {
 }
 
 pub fn status(args: StatusArgs) -> Outcome {
-    let mut client = args.connection.client();
+    let mut session = args.connection.session(0.0)?;
+    let Session::JsonRpc(client) = &mut session else {
+        if args.journal {
+            return Err(legacy_only_runs_chunks("the journal"));
+        }
+        let reply = session.eval_main(LEGACY_STATUS)?;
+        let mut fields = reply.split('\t');
+        let mut next = || fields.next().unwrap_or("?").to_string();
+        let (state, build, image) = (next(), next(), next());
+        let protocol = "text, as in releases v1.0.0 and v1.1.0";
+        if args.json {
+            println!(
+                "{}",
+                json!({"state": state, "build": build, "image": image, "protocol": protocol})
+            );
+        } else {
+            println!(
+                "state     {state}\nbuild     {build}\nimage     {image}\nprotocol  {protocol}"
+            );
+        }
+        return Ok(());
+    };
     let attest = client.attest()?;
     let ping = client.ping()?;
     if args.json {

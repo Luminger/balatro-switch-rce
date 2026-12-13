@@ -259,6 +259,7 @@ loverce status  <console-ip>                          # build, image, state
 loverce run     <console-ip> 'return 2+2'             # a Lua chunk
 loverce run     <console-ip> --payload payloads/mounts.lua
 loverce stage   <console-ip> my/modules --on worker   # until the title restarts
+loverce slots   <console-ip>                          # accounts, and which is running
 loverce install <console-ip> love2d-balatro.zip --slot "Second user"
 curl --disable-epsv ftp://<console-ip>:5000/launcher_log.txt
 ```
@@ -275,16 +276,21 @@ written: it is the way back in if the new build does not boot. Launch the
 title as the other account to run the new build. Nothing is deleted from the
 target save, and every file is read back and compared after writing.
 
-This has run on hardware (OLED, Balatro 1.0.1o): from a launcher several
-builds old into an empty save, and into a save that already held an older
-build, with what landed compared against the archive independently of the
-launcher. The older launcher needs no installer of its own; the one in the
-archive is used.
+`loverce slots` lists the accounts and names for `--slot`.
 
-Two cases are updated the way the launcher was first installed, by
-restoring the archive with a save manager: a console with only one account,
-and a launcher from release v1.0.0 or v1.1.0, which speak an earlier
-protocol that `loverce` does not.
+It works against every release. `loverce` brings the console side with it
+and loads it into the running launcher, so that launcher needs nothing of
+its own; and it speaks the earlier protocol of releases v1.0.0 and v1.1.0
+as well as the current one. This has run on hardware (OLED, Balatro
+1.0.1o): from the published v1.0.0 and v1.1.0 archives and from two later
+builds, into an empty save and into saves holding an older build, with what
+landed compared against the archive independently of the launcher.
+
+A console with only one account is updated the way the launcher was first
+installed, by restoring the archive with a save manager.
+
+The title is closed from the HOME menu. `love.event.quit()` has always
+crashed it on hardware, so the launcher removes it.
 
 If Wi-Fi is not ready, the screen stays responsive and network setup
 continues when an address arrives; a long update gap or repeated listener

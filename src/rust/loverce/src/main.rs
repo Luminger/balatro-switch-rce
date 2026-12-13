@@ -6,6 +6,7 @@
 mod archive;
 mod encoding;
 mod install;
+mod kit;
 mod run;
 mod stage;
 mod status;
@@ -14,7 +15,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use loverce_proto::{Client, Error, Target, DEFAULT_PORT};
+use loverce_proto::{Error, Session, Target, DEFAULT_PORT};
 
 #[derive(Parser)]
 #[command(name = "loverce", version, about, long_about = None)]
@@ -31,6 +32,8 @@ enum Command {
     Status(status::StatusArgs),
     /// Load Lua modules into a running Lua state, until the title restarts
     Stage(stage::StageArgs),
+    /// List the accounts this title has a save for, and which one is running
+    Slots(install::SlotsArgs),
     /// Write a save archive into ANOTHER account's save for this title
     Install(install::InstallArgs),
 }
@@ -49,18 +52,20 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn client(&self) -> Client {
-        self.client_with(self.timeout)
+    /// Find out which protocol the launcher speaks and open a session that
+    /// waits at least `seconds` for each reply.
+    pub fn session(&self, seconds: f64) -> Result<Session, Failure> {
+        let timeout = Duration::from_secs_f64(seconds.max(self.timeout));
+        Ok(Session::open(&self.host, self.port, timeout)?)
     }
+}
 
-    /// A client that waits at least `seconds` for each reply.
-    pub fn client_with(&self, seconds: f64) -> Client {
-        Client::new(
-            self.host.clone(),
-            self.port,
-            Duration::from_secs_f64(seconds.max(self.timeout)),
-        )
-    }
+/// What a command says when the launcher is a release too old for it.
+pub fn legacy_only_runs_chunks(what: &str) -> Failure {
+    Failure::Refused(format!(
+        "{what} needs a newer launcher than this one: releases v1.0.0 and v1.1.0 only \
+         evaluate a chunk in their main state. Update it with `loverce install`."
+    ))
 }
 
 /// Which Lua state runs something.
@@ -115,6 +120,7 @@ fn main() -> ExitCode {
         Command::Run(args) => run::run(args),
         Command::Status(args) => status::status(args),
         Command::Stage(args) => stage::stage(args),
+        Command::Slots(args) => install::slots(args),
         Command::Install(args) => install::install(args),
     };
     match outcome {

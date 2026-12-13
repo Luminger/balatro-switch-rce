@@ -7,10 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use loverce_proto::{is_module_name, module_names, Client, Target};
+use loverce_proto::{is_module_name, module_names, Session, Target};
 use serde_json::Value;
 
-use crate::{Connection, Failure, Outcome, State};
+use crate::{legacy_only_runs_chunks, Connection, Failure, Outcome, State};
 
 #[derive(Args)]
 pub struct StageArgs {
@@ -132,7 +132,7 @@ pub fn plan(source: &Path, prefix: &str) -> Result<Vec<Module>, String> {
 
 /// Stage `modules` into `target`, calling `staged` after each one.
 pub fn send(
-    client: &mut Client,
+    session: &mut Session,
     modules: &[Module],
     target: Target,
     mut staged: impl FnMut(&Module, usize),
@@ -140,7 +140,16 @@ pub fn send(
     for module in modules {
         let source = std::fs::read_to_string(&module.path)
             .map_err(|e| Failure::Refused(format!("{}: {e}", module.path.display())))?;
-        client.stage_module(&module.name, &source, target)?;
+        match session {
+            Session::JsonRpc(client) => {
+                client.stage_module(&module.name, &source, target)?;
+            }
+            // A release from before JSON-RPC has one state to stage into.
+            Session::Legacy { .. } if target == Target::Main => {
+                session.stage_main(&module.name, &source)?;
+            }
+            Session::Legacy { .. } => return Err(legacy_only_runs_chunks("staging into a worker")),
+        }
         staged(module, source.len());
     }
     Ok(())
@@ -165,14 +174,16 @@ pub fn stage(args: StageArgs) -> Outcome {
         return Ok(());
     }
 
-    let mut client = args.connection.client_with(300.0);
-    let build = client.attest()?;
-    println!(
-        "console build {}",
-        build.get("build").and_then(Value::as_str).unwrap_or("?")
-    );
+    let mut session = args.connection.session(300.0)?;
+    if let Session::JsonRpc(client) = &mut session {
+        let build = client.attest()?;
+        println!(
+            "console build {}",
+            build.get("build").and_then(Value::as_str).unwrap_or("?")
+        );
+    }
     let target = Target::from(args.on);
-    send(&mut client, &modules, target, |module, bytes| {
+    send(&mut session, &modules, target, |module, bytes| {
         println!("  staged {:<46} {bytes:>7} B", module.name);
     })?;
     println!(

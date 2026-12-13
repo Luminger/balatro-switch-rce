@@ -24,13 +24,16 @@
         patches = (old.patches or []) ++ [ ./build/ryubing-closed-session.patch ];
       });
       # The command-line client. Its tests read the protocol vectors both
-      # clients are held to, so those travel with the source.
+      # clients are held to, and it compiles in the launcher modules it
+      # loads onto a console, so both travel with the source.
       loverce = pkgs: pkgs.rustPlatform.buildRustPackage {
         pname = "loverce";
         version = "0.1.0";
         src = pkgs.lib.fileset.toSource {
           root = ./.;
-          fileset = pkgs.lib.fileset.unions [ ./src/rust ./test/protocol_vectors.json ];
+          fileset = pkgs.lib.fileset.unions [
+            ./src/rust ./src/lua/launcher ./test/protocol_vectors.json
+          ];
         };
         cargoRoot = "src/rust";
         buildAndTestSubdir = "src/rust";

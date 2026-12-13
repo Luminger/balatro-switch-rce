@@ -1,4 +1,7 @@
-//! `loverce install`: write a save archive into ANOTHER account's save.
+//! `loverce slots` and `loverce install`: another account's save.
+//!
+//! `slots` shows which accounts this title has a save for and which of them
+//! is running. `install` writes a save archive into one that is not.
 //!
 //! The launcher runs as one account. This writes a build into a different
 //! account's save for the same title, so the account that is running stays
@@ -11,89 +14,49 @@
 //! alone. The console side can only issue filesystem commands from an
 //! allowlist with no delete, rename or clean in it.
 //!
-//! The console side travels with the archive: launchers already in the
-//! field may have no installer in them, so the modules it needs are staged
-//! into the running state from the archive being installed. There is one
-//! code path for every launcher build and no version detection.
+//! The console side is `loverce`'s own (see `kit`), so both commands work
+//! against any launcher release, whatever it has or lacks itself.
 
 use std::path::PathBuf;
 
 use clap::Args;
-use loverce_proto::{Client, Error, EvalOptions, Target};
-use serde_json::Value;
+use loverce_proto::Session;
 
 use crate::archive::{self, Archive};
 use crate::encoding::{base64, crc32, unhex};
-use crate::{Connection, Failure, Outcome};
+use crate::{kit, Connection, Failure, Outcome};
+
+#[derive(Args)]
+pub struct SlotsArgs {
+    #[command(flatten)]
+    connection: Connection,
+}
 
 #[derive(Args)]
 pub struct InstallArgs {
     #[command(flatten)]
     connection: Connection,
-    /// The save archive to install; optional with --list
-    archive: Option<PathBuf>,
-    /// Target account: its nickname, or the start of its uid
+    /// The save archive to install
+    archive: PathBuf,
+    /// Target account: its nickname, or the start of its uid (see `loverce slots`)
     #[arg(long)]
-    slot: Option<String>,
-    /// Show the title and its selectable slots, then stop
-    #[arg(long)]
-    list: bool,
+    slot: String,
     /// Check compatibility, slot and space, then stop
     #[arg(long)]
     dry_run: bool,
 }
 
-/// Console-side modules, in dependency order. The installer needs the read
-/// stack as well: it opens saves and surveys accounts the same way.
-const STAGED: [&str; 7] = [
-    "bytes",
-    "offsets",
-    "savedata",
-    "filesystem",
-    "service",
-    "accounts",
-    "save_install",
-];
-
 /// Raw bytes per request. Base64 inflates by a third and the chunk carries
-/// the driver too, so this stays well inside what a request can hold.
+/// the driver too, so this stays inside what the oldest protocol reads.
 const BATCH_BYTES: usize = 16 * 1024;
 
-/// The console-side driver every request starts with. `image` is rebuilt
-/// from the staged registry, so the installer uses the offsets of the build
-/// it came from rather than whatever the resident launcher knows.
-const PRELUDE: &str = r#"
-local offsets = require("launcher.offsets")
-local launcher = rawget(_G, "__BL") or rawget(_G, "__LAUNCHER")
-local info, ffi = launcher.info, love.ffi.raw
--- The running launcher names the profile it resolved. One from before
--- profiles had names is matched by its version string instead.
-local profile = info.profile and offsets.by_id(info.profile)
-if not profile then
-  for _, candidate in ipairs(offsets.profiles) do
-    for _, version in ipairs(candidate.versions or {}) do
-      if version == info.version then profile = profile or candidate end
-    end
-  end
-end
-if not profile then
-  return "ERR no staged profile for image " .. tostring(info.profile or info.version)
-end
-local image = { version = info.version, sdk_base = info.sdk_base, off = profile.sdk,
-                app_id = profile.app_id, identity = profile.identity,
-                game = profile.game }
-local service = require("launcher.service")
-local accounts = require("launcher.accounts")
-local install = require("launcher.save_install")
-"#;
-
 const SURVEY: &str = r#"
-local filesystem = require("launcher.filesystem")
+local filesystem = kit.require("launcher.filesystem")
 local wanted = filesystem.BATCH * filesystem.ENTRY_SIZE + 0x1000
 local window = wanted + (0x1000 - wanted % 0x1000) % 0x1000
-local session, why = service.open(ffi, launcher.call, image, window)
+local session, why = service.open(ffi, call, image, window)
 if not session then return "ERR service.open: " .. tostring(why) end
-local records, survey_why = accounts.survey(ffi, launcher.call, image, session, false)
+local records, survey_why = accounts.survey(ffi, call, image, session, false)
 local released = session.close_all()
 if not records then return "ERR survey: " .. tostring(survey_why) end
 local out = {("TITLE\t%016x\t%s\t%s"):format(image.app_id, tostring(image.identity),
@@ -257,11 +220,6 @@ pub fn parse_survey(reply: &str) -> Result<(Title, Vec<Slot>, u64), String> {
     }
 }
 
-/// Whether a runtime error is the console failing to find an installer module.
-fn no_installer(message: &str) -> bool {
-    message.contains("module 'launcher.") && message.contains("not found")
-}
-
 /// A Lua long-bracket literal of base64, which needs no escaping.
 fn lua_data(data: &[u8]) -> String {
     format!("[==[{}]==]", base64(data))
@@ -276,7 +234,7 @@ fn open_writer(target: &Slot, running: &Slot) -> Result<String, String> {
         ))
     };
     Ok(format!(
-        "local session, swhy = service.open(ffi, launcher.call, image, 0x4000)\n\
+        "local session, swhy = service.open(ffi, call, image, 0x4000)\n\
          if not session then return \"ERR service.open: \" .. tostring(swhy) end\n\
          local writer, wwhy = install.open(session, image, \
          install.decode_base64(\"{}\"), install.decode_base64(\"{}\"))\n\
@@ -288,15 +246,68 @@ fn open_writer(target: &Slot, running: &Slot) -> Result<String, String> {
 }
 
 /// Run a driver chunk in the launcher's state; it answers with lines of text.
-fn drive(client: &mut Client, chunk: &str, what: &str) -> Result<String, Failure> {
-    let options = EvalOptions::target(Target::Main).with_timeout(20.0);
-    match client.eval(chunk, &options)? {
-        Value::String(reply) if !reply.starts_with("ERR") => Ok(reply),
-        Value::String(reply) => Err(Failure::Refused(format!("{what}: {reply}"))),
-        other => Err(Failure::Refused(format!(
-            "{what}: unexpected console reply: {other}"
-        ))),
+fn drive(session: &mut Session, chunk: &str, what: &str) -> Result<String, Failure> {
+    let reply = session.eval_main(chunk)?;
+    if reply.starts_with("ERR") {
+        return Err(Failure::Refused(format!("{what}: {reply}")));
     }
+    Ok(reply)
+}
+
+/// Load the kit and ask the console what it is running and who is on it.
+fn survey(session: &mut Session) -> Result<(Title, Vec<Slot>), Failure> {
+    let mut announced = false;
+    kit::load(session, |name, bytes| {
+        if !announced {
+            println!("loading the console side:");
+            announced = true;
+        }
+        println!("  {name} ({bytes} bytes)");
+    })?;
+    let chunk = format!("{}{SURVEY}", kit::runtime());
+    let reply = drive(session, &chunk, "console survey failed")?;
+    let (title, slots, leaked) = parse_survey(&reply)?;
+    if leaked > 0 {
+        println!("  warning: {leaked} console handle(s) could not be closed");
+    }
+    println!(
+        "title {} ({:016x}), identity {:?}",
+        title.game, title.app_id, title.identity
+    );
+    Ok((title, slots))
+}
+
+/// Print the accounts, and return the one the title is running as.
+fn show_slots(slots: &[Slot]) -> Result<&Slot, Failure> {
+    let running = slots
+        .iter()
+        .find(|slot| slot.running())
+        .ok_or("no account reported as running; refusing to guess which slot is the way back in")?;
+    println!("running as {:?} - not selectable", running.nickname);
+    for slot in slots.iter().filter(|slot| !slot.running()) {
+        if slot.state != "read" {
+            println!("  unusable:   {:?} ({})", slot.nickname, slot.state);
+            continue;
+        }
+        match (slot.total, slot.free) {
+            (Some(total), Some(free)) => println!(
+                "  selectable: {:?} uid={} used={} free={free}",
+                slot.nickname,
+                slot.uid,
+                total.saturating_sub(free)
+            ),
+            _ => println!("  selectable: {:?} uid={}", slot.nickname, slot.uid),
+        }
+    }
+    Ok(running)
+}
+
+/// `loverce slots`: the accounts this title has a save for.
+pub fn slots(args: SlotsArgs) -> Outcome {
+    let mut session = args.connection.session(30.0)?;
+    let (_, slots) = survey(&mut session)?;
+    show_slots(&slots)?;
+    Ok(())
 }
 
 /// The chunk that writes one batch of slices and commits it.
@@ -306,7 +317,7 @@ pub fn write_chunk(
     running: &Slot,
     batch: &[Job],
 ) -> Result<String, String> {
-    let mut chunk = String::from(PRELUDE);
+    let mut chunk = kit::runtime();
     chunk.push_str(&format!(
         "local ok, why = install.compatible(image, {{app_id = {}, identity = \"{}\"}})\n\
          if not ok then return \"ERR incompatible: \" .. tostring(why) end\n",
@@ -337,10 +348,10 @@ pub fn write_chunk(
 }
 
 /// The chunk that reads every file back and reports its CRC-32 and size.
-fn verify_chunk(archive: &Archive, target: &Slot, running: &Slot) -> Result<String, String> {
-    let mut chunk = String::from(PRELUDE);
+fn verify_chunk(paths: &[&String], target: &Slot, running: &Slot) -> Result<String, String> {
+    let mut chunk = kit::runtime();
     chunk.push_str(&open_writer(target, running)?);
-    for path in archive.files.keys() {
+    for path in paths {
         chunk.push_str(&format!(
             "do local crc, size = writer.checksum(\"{path}\")\n  \
              out[#out+1] = crc and (\"CRC\\t{path}\\t\" .. crc .. \"\\t\" .. tostring(size)) \
@@ -390,118 +401,40 @@ pub fn mismatches(archive: &Archive, reply: &str) -> Vec<String> {
 }
 
 pub fn install(args: InstallArgs) -> Outcome {
-    if !args.list {
-        if args.archive.is_none() {
-            return Err("an archive is required unless --list is given".into());
-        }
-        if args.slot.as_deref().unwrap_or("").is_empty() {
-            return Err("--slot is required unless --list is given".into());
-        }
-    }
     // The archive is read before the console is touched.
-    let archive = args.archive.as_deref().map(archive::open).transpose()?;
-    if let Some(archive) = &archive {
-        println!(
-            "archive {}: application {:016x}, identity {:?}, {} file(s), {} bytes",
-            archive.name,
-            archive.app_id,
-            archive.identity,
-            archive.files.len(),
-            archive.total()
-        );
-    }
-
-    let mut client = args.connection.client_with(30.0);
-    let build = client.attest()?;
+    let archive = &archive::open(&args.archive)?;
     println!(
-        "console build {}",
-        build.get("build").and_then(Value::as_str).unwrap_or("?")
+        "archive {}: application {:016x}, identity {:?}, {} file(s), {} bytes",
+        archive.name,
+        archive.app_id,
+        archive.identity,
+        archive.files.len(),
+        archive.total()
     );
-    if let Some(archive) = &archive {
-        println!("staging the console side:");
-        for name in STAGED {
-            let source = archive.module(name).ok_or(format!(
-                "{} carries no launcher/{name}.lua, so it cannot install itself",
-                archive.name
-            ))?;
-            client.stage_module(&format!("launcher.{name}"), source, Target::Main)?;
-            println!("  staged launcher.{name} ({} bytes)", source.len());
-        }
-    }
 
-    let survey = drive(
-        &mut client,
-        &format!("{PRELUDE}{SURVEY}"),
-        "console survey failed",
-    );
-    let reply = match survey {
-        // Without an archive nothing was staged, and an older launcher has
-        // no installer in its own save to answer with.
-        Err(Failure::Protocol(Error::Rpc {
-            code: 101, message, ..
-        })) if no_installer(&message) => {
-            return Err(
-                "this launcher carries no installer of its own. Give the archive you \
-                        mean to install: the installer travels in it."
-                    .into(),
-            );
-        }
-        other => other?,
-    };
-    let (title, slots, leaked) = parse_survey(&reply)?;
-    if leaked > 0 {
-        println!("  warning: {leaked} console handle(s) could not be closed");
-    }
-    println!(
-        "title {} ({:016x}), identity {:?}",
-        title.game, title.app_id, title.identity
-    );
+    let mut session = args.connection.session(30.0)?;
+    let (title, slots) = survey(&mut session)?;
 
     // Compatibility, before anything is selected or written.
-    if let Some(archive) = &archive {
-        if archive.app_id != title.app_id {
-            return Err(format!(
-                "REFUSED: archive is for application {:016x} but the console is running \
-                 {:016x} ({}).",
-                archive.app_id, title.app_id, title.game
-            )
-            .into());
-        }
-        if archive.identity != title.identity {
-            return Err(format!(
-                "REFUSED: archive save identity {:?} does not match the running title's {:?}.",
-                archive.identity, title.identity
-            )
-            .into());
-        }
-        println!("compatible: application id and save identity both match");
+    if archive.app_id != title.app_id {
+        return Err(format!(
+            "REFUSED: archive is for application {:016x} but the console is running \
+             {:016x} ({}).",
+            archive.app_id, title.app_id, title.game
+        )
+        .into());
     }
-
-    let running = slots
-        .iter()
-        .find(|slot| slot.running())
-        .ok_or("no account reported as running; refusing to guess which slot is the way back in")?;
-    println!("running as {:?} - not selectable", running.nickname);
-    for slot in slots.iter().filter(|slot| !slot.running()) {
-        if slot.state != "read" {
-            println!("  unusable:   {:?} ({})", slot.nickname, slot.state);
-            continue;
-        }
-        match (slot.total, slot.free) {
-            (Some(total), Some(free)) => println!(
-                "  selectable: {:?} uid={} used={} free={free}",
-                slot.nickname,
-                slot.uid,
-                total.saturating_sub(free)
-            ),
-            _ => println!("  selectable: {:?} uid={}", slot.nickname, slot.uid),
-        }
+    if archive.identity != title.identity {
+        return Err(format!(
+            "REFUSED: archive save identity {:?} does not match the running title's {:?}.",
+            archive.identity, title.identity
+        )
+        .into());
     }
-    let (Some(archive), false) = (&archive, args.list) else {
-        return Ok(());
-    };
+    println!("compatible: application id and save identity both match");
 
-    let target = choose_slot(&slots, args.slot.as_deref().unwrap_or(""))?;
+    let running = show_slots(&slots)?;
+    let target = choose_slot(&slots, &args.slot)?;
     println!("target {:?} uid={}", target.nickname, target.uid);
     if let Some(free) = target.free {
         if archive.total() as u64 > free {
@@ -526,7 +459,7 @@ pub fn install(args: InstallArgs) -> Outcome {
     let mut written = 0u64;
     for (index, batch) in batches.iter().enumerate() {
         let chunk = write_chunk(archive, target, running, batch)?;
-        let reply = drive(&mut client, &chunk, "console refused the batch")?;
+        let reply = drive(&mut session, &chunk, "console refused the batch")?;
         for line in reply.lines() {
             let parts: Vec<&str> = line.split('\t').collect();
             match parts.as_slice() {
@@ -544,11 +477,14 @@ pub fn install(args: InstallArgs) -> Outcome {
     }
 
     println!("verifying what landed, by reading it back:");
-    let reply = drive(
-        &mut client,
-        &verify_chunk(archive, target, running)?,
-        "verification failed",
-    )?;
+    let paths: Vec<&String> = archive.files.keys().collect();
+    let mut reply = String::new();
+    // In groups, so that an archive of many files still fits a request.
+    for group in paths.chunks(40) {
+        let chunk = verify_chunk(group, target, running)?;
+        reply.push_str(&drive(&mut session, &chunk, "verification failed")?);
+        reply.push('\n');
+    }
     let problems = mismatches(archive, &reply);
     if !problems.is_empty() {
         return Err(format!("MISMATCH:\n{}", problems.join("\n")).into());
@@ -587,15 +523,6 @@ mod tests {
             slot("Sample 3", "bb33", "read"),
             slot("Empty", "cc44", "absent"),
         ]
-    }
-
-    #[test]
-    fn a_launcher_without_an_installer_is_recognised_from_its_error() {
-        // What a launcher from before the installer shipped answered on hardware.
-        assert!(no_installer(
-            "main-eval:2: module 'launcher.offsets' not found:\n\tno field package.preload['launcher.offsets']"
-        ));
-        assert!(!no_installer("main-eval:9: attempt to index a nil value"));
     }
 
     #[test]
@@ -738,14 +665,14 @@ mod tests {
             .contains("not hex"));
     }
 
-    /// The exact Lua sent to the console for a known archive. These two
-    /// files were compared against what the Python installer generated for the
-    /// same inputs before that script was retired: they differed from it
-    /// only in a blank line, a comment and the name of one local. That
-    /// script is the implementation that was exercised on hardware, so a
-    /// change here is a change to console-side behaviour and has to be
-    /// deliberate. One has been made since: the profile is found by the id
-    /// the running launcher reports, because only Balatro reports a version.
+    /// The exact Lua sent to the console for a known archive, after the
+    /// part every chunk starts with (see `kit`). A change here is a change to
+    /// what runs on the console with another account's save open, so it has
+    /// to be deliberate: `LOVERCE_BLESS=1 cargo test` rewrites the files.
+    ///
+    /// The writing and checking steps are the ones the Python installer sent
+    /// when it ran on hardware; they were compared with its output before
+    /// that script was retired.
     #[test]
     fn the_console_side_chunks_are_exactly_the_reviewed_ones() {
         let record = meta(0x0100_CD80_1CE5_E000);
@@ -769,14 +696,19 @@ mod tests {
         let (target, running) = (account("bb22", "read"), account("aa11", "locked"));
         let batches = plan_batches(&archive.files, BATCH_BYTES, BATCH_BYTES);
         assert_eq!(batches.len(), 1);
-        assert_eq!(
-            write_chunk(&archive, &target, &running, &batches[0]).unwrap(),
-            include_str!("../golden/install_write.lua")
-        );
-        assert_eq!(
-            verify_chunk(&archive, &target, &running).unwrap(),
-            include_str!("../golden/install_verify.lua")
-        );
+        let paths: Vec<&String> = archive.files.keys().collect();
+        // The kit's own prelude carries its version, which changes with any
+        // launcher module; the golden files hold what follows it.
+        let after_kit = |chunk: String| chunk[kit::runtime().len()..].to_string();
+        let write = after_kit(write_chunk(&archive, &target, &running, &batches[0]).unwrap());
+        let verify = after_kit(verify_chunk(&paths, &target, &running).unwrap());
+        if std::env::var_os("LOVERCE_BLESS").is_some() {
+            let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden");
+            std::fs::write(golden.join("install_write.lua"), &write).unwrap();
+            std::fs::write(golden.join("install_verify.lua"), &verify).unwrap();
+        }
+        assert_eq!(write, include_str!("../golden/install_write.lua"));
+        assert_eq!(verify, include_str!("../golden/install_verify.lua"));
     }
 
     #[test]

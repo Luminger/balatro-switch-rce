@@ -640,13 +640,18 @@ def check_cli(host: str, cli: Path) -> list[str]:
         if "not a payload" not in refused.stderr:
             raise TestFailure("loverce ran a directory that has no main.lua")
 
-    # The installer's survey runs, and refuses rather than guesses: this
-    # emulator profile has no second account and no locked save.
-    listed = subprocess.run([str(cli), "install", host, "--list"], capture_output=True,
-                            text=True, timeout=90)
-    if f"console build {attest.get('build')}" not in listed.stdout or "title " not in listed.stdout:
-        raise TestFailure(f"loverce install --list did not survey the title: "
+    # The account survey: loverce loads its own console side into the
+    # launcher, identifies the image and asks the account service. It then
+    # refuses rather than guesses: this emulator profile has no second
+    # account and reports no save as locked.
+    listed = subprocess.run([str(cli), "slots", host], capture_output=True, text=True, timeout=120)
+    if "title " not in listed.stdout or "launcher.save_install" not in listed.stdout:
+        raise TestFailure(f"loverce slots did not survey the title: "
                           f"{(listed.stdout + listed.stderr).strip()[:300]}")
+    # Asked again in the same title session, nothing is loaded twice.
+    again = subprocess.run([str(cli), "slots", host], capture_output=True, text=True, timeout=120)
+    if "title " not in again.stdout or "loading the console side" in again.stdout:
+        raise TestFailure(f"loverce slots reloaded its console side: {again.stdout.strip()[:300]}")
 
     # Nothing listening is a transport error, with its own exit code.
     with socket.socket() as probe:
@@ -656,7 +661,7 @@ def check_cli(host: str, cli: Path) -> list[str]:
     if "transport error (request NOT re-sent)" not in refused.stderr:
         raise TestFailure("loverce did not report a refused connection as a transport error")
     return ["loverce: status, run (worker, main, payload file and directory, --time, errors), "
-            "stage and the installer's survey agree with the Python client"]
+            "stage and the account survey work, and agree with the Python client"]
 
 
 def check_rpc_protocol(host: str, mode: str) -> list[str]:

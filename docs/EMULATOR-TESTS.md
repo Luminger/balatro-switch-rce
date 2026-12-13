@@ -198,7 +198,7 @@ When a `loverce` binary is available (`$LOVERCE`, a release build under
 `src/rust/target/`, or `PATH`), the run also drives it against the image and
 compares every answer with the Python client's: `status`, `run` in the
 worker and in main, a payload, `--time`, a runtime error, `stage` into the
-worker only, and the installer's survey. The installer's write path is not
+worker only, and the account survey (`slots`). The installer's write path is not
 reached: the template has one account and the emulator reports no save as
 locked, so `install` refuses rather than guess which slot is in use.
 

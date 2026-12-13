@@ -128,6 +128,20 @@ fn module_naming_matches_the_shared_vectors() {
     }
 }
 
+#[test]
+fn a_long_string_cannot_be_closed_by_what_it_holds() {
+    assert_eq!(lua_long_string("plain"), "[=[\nplain]=]");
+    // Text holding a closing bracket of one level gets the next level.
+    assert_eq!(lua_long_string("a]=]b"), "[==[\na]=]b]==]");
+    assert_eq!(lua_long_string("x]==="), "[====[\nx]===]====]");
+    // A bracket at the very end must not merge with the closing one.
+    let ending = lua_long_string("tail]");
+    assert_eq!(ending, "[=[\ntail]]=]");
+    // The newline after the opening bracket is the one Lua drops, so text
+    // that starts with a newline keeps its own.
+    assert!(lua_long_string("\nfirst").starts_with("[=[\n\nfirst"));
+}
+
 /// What the scripted server does with each request it reads.
 enum Step {
     /// Answer with this result, echoing the request id.
@@ -352,4 +366,162 @@ fn timed_reports_the_console_side_cost_of_that_exact_request() {
         .unwrap();
     assert_eq!(result, "ok");
     assert_eq!(duration, Some(0.25));
+}
+
+// ------------------------------------------------------------------ legacy
+
+/// A launcher from release v1.0.0/v1.1.0: one chunk per connection, read to
+/// the end of the client's sending side, answered in text by `answer`.
+fn legacy_server(
+    connections: usize,
+    answer: fn(&str) -> String,
+) -> (u16, thread::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..connections {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            stream.read_to_string(&mut request).unwrap();
+            stream.write_all(answer(&request).as_bytes()).unwrap();
+            seen.push(request);
+        }
+        seen
+    });
+    (port, handle)
+}
+
+/// What the release's repl.lua does with a chunk, for the chunks used here.
+fn release_repl(chunk: &str) -> String {
+    match chunk {
+        "return \"loverce\"" => "-> loverce\n".into(),
+        "return 41+1" => "-> 42\n".into(),
+        "print('a') print('b') return 'done'" => "a\nb\n-> done\n".into(),
+        "return 'two\\nlines'" => "-> two\nlines\n".into(),
+        "error('boom')" => "error: @repl:1: boom\n".into(),
+        "print('seen') error('late')" => "seen\nerror: @repl:1: late\n".into(),
+        "syntax error here" => "compile error: @repl:1: '=' expected near 'error'\n".into(),
+        other => format!("-> unexpected chunk {other:?}\n"),
+    }
+}
+
+#[test]
+fn a_legacy_reply_is_its_printed_output_then_its_result() {
+    let reply = |text: &str| parse_legacy_reply(text).unwrap();
+    assert_eq!(
+        reply("-> 42\n"),
+        LegacyReply {
+            output: "".into(),
+            result: "42".into()
+        }
+    );
+    assert_eq!(
+        reply("a\nb\n-> done\n"),
+        LegacyReply {
+            output: "a\nb".into(),
+            result: "done".into()
+        }
+    );
+    // A result of several lines, with nothing printed, is all result.
+    assert_eq!(reply("-> TITLE\tx\nUSER\ty\n").result, "TITLE\tx\nUSER\ty");
+    assert_eq!(reply("-> \n").result, "");
+}
+
+#[test]
+fn legacy_failures_carry_the_codes_the_newer_protocol_uses() {
+    let code = |text: &str| match parse_legacy_reply(text) {
+        Err(Error::Rpc {
+            code,
+            message,
+            data,
+        }) => (code, message, data),
+        other => panic!("expected an rpc error for {text:?}, got {other:?}"),
+    };
+    assert_eq!(
+        code("error: @repl:1: boom\n"),
+        (101, "@repl:1: boom".into(), None)
+    );
+    let (number, message, data) = code("seen\nerror: @repl:1: late\n");
+    assert_eq!((number, message.as_str()), (101, "@repl:1: late"));
+    assert_eq!(data.unwrap()["output"], "seen");
+    assert_eq!(code("compile error: @repl:1: x\n").0, 100);
+    assert_eq!(code("request too large\n").0, 103);
+    assert_eq!(code("reply too large\n").0, 104);
+    assert_eq!(code("internal evaluation error\n").0, -32603);
+    assert!(matches!(
+        parse_legacy_reply("garbage\n"),
+        Err(Error::Transport { .. })
+    ));
+}
+
+#[test]
+fn a_legacy_launcher_is_detected_and_evaluates_one_chunk_per_connection() {
+    let (port, done) = legacy_server(4, release_repl);
+    let timeout = Duration::from_secs(5);
+    assert_eq!(
+        detect("127.0.0.1", port, timeout).unwrap(),
+        Protocol::Legacy
+    );
+    let mut session = Session::open("127.0.0.1", port, timeout).unwrap();
+    assert_eq!(session.protocol(), Protocol::Legacy);
+    assert_eq!(session.max_chunk(), LEGACY_MAX_REQUEST);
+    assert_eq!(session.eval_main("return 41+1").unwrap(), "42");
+    assert_eq!(
+        session.eval_main("return 'two\\nlines'").unwrap(),
+        "two\nlines"
+    );
+    drop(session);
+    let seen = done.join().unwrap();
+    assert_eq!(
+        seen,
+        [
+            "return \"loverce\"",
+            "return \"loverce\"",
+            "return 41+1",
+            "return 'two\\nlines'"
+        ]
+    );
+}
+
+#[test]
+fn a_chunk_too_large_for_a_legacy_launcher_is_refused_before_it_is_sent() {
+    // Nothing listens: the refusal must come without a connection.
+    let chunk = "x".repeat(LEGACY_MAX_REQUEST + 1);
+    match legacy_eval("127.0.0.1", 9, Duration::from_secs(1), &chunk) {
+        Err(Error::Rpc {
+            code: 103, message, ..
+        }) => assert!(message.contains("32768"), "{message}"),
+        other => panic!("expected a too-large refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_json_rpc_launcher_is_detected_by_the_line_it_rejects_a_probe_with() {
+    // The newer server answers anything that is not its opener with one line.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut sent = Vec::new();
+        stream.read_to_end(&mut sent).unwrap();
+        assert!(sent.len() >= OPENER.len() && &sent[..OPENER.len()] != OPENER);
+        stream.write_all(b"JSONRPC/1 expected\n").unwrap();
+    });
+    assert_eq!(
+        detect("127.0.0.1", port, Duration::from_secs(5)).unwrap(),
+        Protocol::JsonRpc
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn something_that_is_not_a_launcher_is_reported_as_such() {
+    let (port, _done) = legacy_server(1, |_| "HTTP/1.1 400 Bad Request\r\n\r\n".into());
+    match detect("127.0.0.1", port, Duration::from_secs(5)) {
+        Err(Error::Transport { message, .. }) => {
+            assert!(message.contains("is not a launcher"), "{message}")
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }

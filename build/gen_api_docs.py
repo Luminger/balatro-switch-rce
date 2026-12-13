@@ -216,6 +216,10 @@ def render() -> str:
         "x.lua`), and how an operator flips a switch live, e.g. "
         "`require(\"launcher.log\").set_file_logging(false)`.",
         "",
+        "There is no `love.event.quit` in any launcher state, and pushing a `quit` "
+        "event raises an error: quitting from Lua has always crashed the title on "
+        "hardware. The title is closed from the HOME menu.",
+        "",
     ]
     return "\n".join(md) + "\n"
 

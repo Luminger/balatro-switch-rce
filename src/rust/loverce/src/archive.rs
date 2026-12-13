@@ -23,12 +23,6 @@ impl Archive {
     pub fn total(&self) -> usize {
         self.files.values().map(Vec::len).sum()
     }
-
-    /// A launcher module the archive carries, by its short name.
-    pub fn module(&self, name: &str) -> Option<&str> {
-        let path = format!("/{}/launcher/{name}.lua", self.identity);
-        std::str::from_utf8(self.files.get(&path)?).ok()
-    }
 }
 
 /// The application id a metadata record declares.
@@ -167,8 +161,6 @@ pub mod tests {
         );
         assert_eq!(archive.files["/.lovegame/main.lua"], b"return 1");
         assert_eq!(archive.total(), 17);
-        assert_eq!(archive.module("bytes"), Some("return {}"));
-        assert_eq!(archive.module("absent"), None);
     }
 
     #[test]

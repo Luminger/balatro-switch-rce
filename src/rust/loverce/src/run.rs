@@ -3,11 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use loverce_proto::{eval_params, payload_chunk, EvalOptions, Target, PAYLOAD_TARGET};
+use loverce_proto::{eval_params, payload_chunk, EvalOptions, Session, Target, PAYLOAD_TARGET};
 use serde_json::Value;
 
 use crate::stage::{self, Module};
-use crate::{Connection, Failure, Outcome, State};
+use crate::{legacy_only_runs_chunks, Connection, Failure, Outcome, State};
 
 #[derive(Args)]
 pub struct RunArgs {
@@ -122,12 +122,33 @@ pub fn run(args: RunArgs) -> Outcome {
     };
 
     // A main-state request may legitimately wait for the main thread.
-    let mut client = args.connection.client_with(args.wait.unwrap_or(0.0) + 5.0);
+    let mut session = args.connection.session(args.wait.unwrap_or(0.0) + 5.0)?;
+    if matches!(session, Session::Legacy { .. }) {
+        // A release from before JSON-RPC: one chunk, in its main state.
+        let unsupported = [
+            (args.payload.is_some(), "a payload"),
+            (matches!(args.on, Some(State::Worker)), "--on worker"),
+            (args.time, "--time"),
+            (args.quota.is_some(), "--quota"),
+        ];
+        if let Some((_, what)) = unsupported.iter().find(|(asked, _)| *asked) {
+            return Err(legacy_only_runs_chunks(what));
+        }
+        let reply = session.eval_main_reply(&chunk)?;
+        if !reply.output.is_empty() {
+            println!("{}", reply.output);
+        }
+        println!("{}", reply.result);
+        return Ok(());
+    }
     // A payload's modules go in first. Progress goes to stderr: stdout is
     // the payload's own answer.
-    stage::send(&mut client, &modules, PAYLOAD_TARGET, |module, bytes| {
+    stage::send(&mut session, &modules, PAYLOAD_TARGET, |module, bytes| {
         eprintln!("staged {} ({bytes} bytes)", module.name);
     })?;
+    let Session::JsonRpc(client) = &mut session else {
+        unreachable!("a legacy session returned above");
+    };
     let params = eval_params(&chunk, &options);
     if args.time {
         let (result, duration) = client.timed("eval", Some(params))?;

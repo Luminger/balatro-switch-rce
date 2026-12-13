@@ -102,6 +102,26 @@ pub fn stage_chunk(name: &str, source: &str) -> String {
     )
 }
 
+/// `text` as a Lua long-bracket literal, which needs no escaping.
+///
+/// The level is one more than the longest run of `=` after a `]` in the
+/// text, so nothing in it can close the literal early. A newline follows the
+/// opening bracket because Lua drops the first one there; without it, text
+/// that itself starts with a newline would lose it.
+pub fn lua_long_string(text: &str) -> String {
+    let mut level = 0;
+    let bytes = text.as_bytes();
+    for (at, _) in bytes.iter().enumerate().filter(|(_, byte)| **byte == b']') {
+        let run = bytes[at + 1..]
+            .iter()
+            .take_while(|byte| **byte == b'=')
+            .count();
+        level = level.max(run + 1);
+    }
+    let bar = "=".repeat(level.max(1));
+    format!("[{bar}[\n{text}]{bar}]")
+}
+
 /// Whether `name` can be staged: dot-separated parts of letters, digits,
 /// `_` and `-`. The name is written into a Lua string literal, so anything
 /// else is refused rather than escaped.
@@ -261,6 +281,31 @@ fn transport(message: impl Into<String>) -> Error {
     }
 }
 
+/// A TCP connection to the console, with the timeout on both directions.
+fn open(host: &str, port: u16, timeout: Duration) -> Result<TcpStream> {
+    let label = format!("connect {host}:{port}");
+    let addresses = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| transport(format!("{label}: {e}")))?;
+    let mut last = None;
+    for address in addresses {
+        let ready = TcpStream::connect_timeout(&address, timeout).and_then(|stream| {
+            stream.set_read_timeout(Some(timeout))?;
+            stream.set_write_timeout(Some(timeout))?;
+            stream.set_nodelay(true)?;
+            Ok(stream)
+        });
+        match ready {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(transport(match last {
+        Some(e) => format!("{label}: {e}"),
+        None => format!("{label}: no address"),
+    }))
+}
+
 /// What the journal knows about a request that lost its transport.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JournalOutcome {
@@ -303,34 +348,12 @@ impl Client {
         if self.stream.is_some() {
             return Ok(());
         }
-        let label = format!("connect {}:{}", self.host, self.port);
-        let addresses = (self.host.as_str(), self.port)
-            .to_socket_addrs()
-            .map_err(|e| transport(format!("{label}: {e}")))?;
-        let mut last = None;
-        for address in addresses {
-            match TcpStream::connect_timeout(&address, self.timeout) {
-                Ok(mut stream) => {
-                    let ready = stream
-                        .set_read_timeout(Some(self.timeout))
-                        .and_then(|()| stream.set_write_timeout(Some(self.timeout)))
-                        .and_then(|()| stream.set_nodelay(true))
-                        .and_then(|()| stream.write_all(OPENER));
-                    match ready {
-                        Ok(()) => {
-                            self.stream = Some(stream);
-                            return Ok(());
-                        }
-                        Err(e) => last = Some(e),
-                    }
-                }
-                Err(e) => last = Some(e),
-            }
-        }
-        Err(transport(match last {
-            Some(e) => format!("{label}: {e}"),
-            None => format!("{label}: no address"),
-        }))
+        let mut stream = open(&self.host, self.port, self.timeout)?;
+        stream
+            .write_all(OPENER)
+            .map_err(|e| transport(format!("connect {}:{}: {e}", self.host, self.port)))?;
+        self.stream = Some(stream);
+        Ok(())
     }
 
     pub fn close(&mut self) {
@@ -518,6 +541,245 @@ impl Client {
             reply: None,
             entry: Value::Null,
         })
+    }
+}
+
+// ------------------------------------------------------------------ legacy
+//
+// Releases v1.0.0 and v1.1.0 speak an earlier protocol. A connection carries
+// ONE Lua chunk: the client sends it and closes its sending side, the
+// launcher evaluates it in its main state, and answers in text - whatever
+// the chunk printed, then "-> " and tostring() of its result, or "error: "
+// and the message. There are no methods, no targets and no journal.
+
+/// The most a legacy launcher reads of one request.
+pub const LEGACY_MAX_REQUEST: usize = 32768;
+/// What a probe connection sends: a chunk a legacy launcher answers, and a
+/// first ten bytes that a JSON-RPC launcher answers with its own name.
+const PROBE: &str = "return \"loverce\"";
+
+/// Which protocol the launcher at an address speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    /// JSONRPC/1: persistent, framed, with methods (`docs/rpc-protocol.md`).
+    JsonRpc,
+    /// The text protocol of releases v1.0.0 and v1.1.0.
+    Legacy,
+}
+
+/// A legacy launcher's answer to one chunk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LegacyReply {
+    /// What the chunk printed, without a trailing newline.
+    pub output: String,
+    /// tostring() of what the chunk returned.
+    pub result: String,
+}
+
+/// Read a legacy launcher's reply text.
+pub fn parse_legacy_reply(text: &str) -> Result<LegacyReply> {
+    let rpc = |code: i64, message: &str| Error::Rpc {
+        code,
+        message: message.to_string(),
+        data: None,
+    };
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    if let Some(message) = body.strip_prefix("compile error: ") {
+        return Err(rpc(100, message));
+    }
+    match body {
+        "request too large" => return Err(rpc(103, body)),
+        "reply too large" | "invalid reply" => return Err(rpc(104, body)),
+        "internal evaluation error" => return Err(rpc(-32603, body)),
+        _ => {}
+    }
+    // The result is the last thing in the reply. With nothing printed it is
+    // the whole reply, however many lines the result itself has; otherwise
+    // it starts at the last line that opens with a marker.
+    let marker = |at: usize| body[at..].starts_with("-> ") || body[at..].starts_with("error: ");
+    let start = if marker(0) {
+        0
+    } else {
+        body.match_indices('\n')
+            .map(|(index, _)| index + 1)
+            .rfind(|&at| marker(at))
+            .ok_or_else(|| {
+                transport(format!(
+                    "unrecognised reply: {}",
+                    body.chars().take(80).collect::<String>()
+                ))
+            })?
+    };
+    let output = body[..start]
+        .strip_suffix('\n')
+        .unwrap_or(&body[..start])
+        .to_string();
+    match body[start..].strip_prefix("-> ") {
+        Some(result) => Ok(LegacyReply {
+            output,
+            result: result.to_string(),
+        }),
+        None => Err(Error::Rpc {
+            code: 101,
+            message: body[start + "error: ".len()..].to_string(),
+            data: if output.is_empty() {
+                None
+            } else {
+                Some(json!({ "output": output }))
+            },
+        }),
+    }
+}
+
+/// Send `bytes` on a fresh connection, close the sending side, and read
+/// everything that comes back.
+fn one_shot(host: &str, port: u16, timeout: Duration, bytes: &[u8]) -> Result<String> {
+    let mut stream = open(host, port, timeout)?;
+    let mut reply = Vec::new();
+    let read = stream
+        .write_all(bytes)
+        .and_then(|()| stream.shutdown(std::net::Shutdown::Write))
+        .and_then(|()| stream.read_to_end(&mut reply).map(|_| ()));
+    // A server that closes without draining what it was sent resets the
+    // connection; whatever it had already answered still counts.
+    match read {
+        Err(e) if reply.is_empty() => Err(transport(e.to_string())),
+        _ => Ok(String::from_utf8_lossy(&reply).into_owned()),
+    }
+}
+
+/// Find out which protocol the launcher speaks, without guessing from
+/// timing: a JSON-RPC launcher answers anything that is not its opener with
+/// one line naming itself, and a legacy launcher evaluates the probe.
+pub fn detect(host: &str, port: u16, timeout: Duration) -> Result<Protocol> {
+    let reply = one_shot(host, port, timeout, PROBE.as_bytes())?;
+    if reply.starts_with("JSONRPC/1") {
+        return Ok(Protocol::JsonRpc);
+    }
+    match parse_legacy_reply(&reply) {
+        Ok(LegacyReply { result, .. }) if result == "loverce" => Ok(Protocol::Legacy),
+        _ => Err(transport(format!(
+            "{host}:{port} is not a launcher: it answered {:?}",
+            reply.chars().take(60).collect::<String>()
+        ))),
+    }
+}
+
+/// Evaluate one chunk on a legacy launcher. It runs in the main state.
+pub fn legacy_eval(host: &str, port: u16, timeout: Duration, chunk: &str) -> Result<LegacyReply> {
+    if chunk.len() > LEGACY_MAX_REQUEST {
+        return Err(Error::Rpc {
+            code: 103,
+            message: format!(
+                "request too large: {} bytes, and this launcher reads {LEGACY_MAX_REQUEST}",
+                chunk.len()
+            ),
+            data: None,
+        });
+    }
+    parse_legacy_reply(&one_shot(host, port, timeout, chunk.as_bytes())?)
+}
+
+/// A launcher, whichever protocol it speaks, as far as both can do the same
+/// thing: run a chunk in the launcher's main state and get text back.
+pub enum Session {
+    JsonRpc(Client),
+    Legacy {
+        host: String,
+        port: u16,
+        timeout: Duration,
+    },
+}
+
+impl Session {
+    /// Find out what is listening and open a session with it.
+    pub fn open(host: &str, port: u16, timeout: Duration) -> Result<Session> {
+        Ok(match detect(host, port, timeout)? {
+            Protocol::JsonRpc => Session::JsonRpc(Client::new(host, port, timeout)),
+            Protocol::Legacy => Session::Legacy {
+                host: host.to_string(),
+                port,
+                timeout,
+            },
+        })
+    }
+
+    pub fn protocol(&self) -> Protocol {
+        match self {
+            Session::JsonRpc(_) => Protocol::JsonRpc,
+            Session::Legacy { .. } => Protocol::Legacy,
+        }
+    }
+
+    /// The most bytes one chunk may be.
+    pub fn max_chunk(&self) -> usize {
+        match self {
+            Session::JsonRpc(_) => 512 * 1024,
+            Session::Legacy { .. } => LEGACY_MAX_REQUEST,
+        }
+    }
+
+    /// Run a chunk in the launcher's main state. What it returns comes back
+    /// as text: a string as it is, anything else as the launcher prints it.
+    pub fn eval_main(&mut self, chunk: &str) -> Result<String> {
+        Ok(self.eval_main_reply(chunk)?.result)
+    }
+
+    /// As [`Session::eval_main`], with what the chunk printed. Only a legacy
+    /// launcher sends that back on success.
+    pub fn eval_main_reply(&mut self, chunk: &str) -> Result<LegacyReply> {
+        match self {
+            Session::JsonRpc(client) => {
+                let options = EvalOptions::target(Target::Main).with_timeout(20.0);
+                let result = match client.eval(chunk, &options)? {
+                    Value::String(text) => text,
+                    other => other.to_string(),
+                };
+                Ok(LegacyReply {
+                    output: String::new(),
+                    result,
+                })
+            }
+            Session::Legacy {
+                host,
+                port,
+                timeout,
+            } => legacy_eval(host, *port, *timeout, chunk),
+        }
+    }
+
+    /// Install a module in the launcher's main state, until the title
+    /// restarts. A source too large for one request goes in pieces.
+    pub fn stage_main(&mut self, name: &str, source: &str) -> Result<()> {
+        let whole = stage_chunk(name, source);
+        if whole.len() <= self.max_chunk() {
+            return self.eval_main(&whole).map(|_| ());
+        }
+        let piece = self.max_chunk() * 2 / 3;
+        let mut rest = source;
+        self.eval_main("rawset(_G, \"__LOVERCE_PARTS\", {})\nreturn 0")?;
+        while !rest.is_empty() {
+            let mut end = rest.len().min(piece);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.eval_main(&format!(
+                "local parts = rawget(_G, \"__LOVERCE_PARTS\")\n\
+                 parts[#parts + 1] = {}\nreturn #parts",
+                lua_long_string(&rest[..end])
+            ))?;
+            rest = &rest[end..];
+        }
+        self.eval_main(&format!(
+            "local parts = rawget(_G, \"__LOVERCE_PARTS\")\n\
+             rawset(_G, \"__LOVERCE_PARTS\", nil)\n\
+             local chunk, why = loadstring(table.concat(parts), \"@{name}\")\n\
+             if not chunk then error(why, 0) end\n\
+             package.loaded[\"{name}\"] = nil\n\
+             package.preload[\"{name}\"] = chunk\n\
+             return \"{name}\""
+        ))
+        .map(|_| ())
     }
 }
 
