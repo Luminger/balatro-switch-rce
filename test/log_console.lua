@@ -94,6 +94,35 @@ return function(T,H)
         check("a line logged with it back on reaches the file",
               H.log():find("this line is written again",1,true)~=nil)
     end
+
+    -- The console display filter narrows what is DRAWN by level and
+    -- facility; the record (ring and save) is untouched. Default: all shown.
+    do
+        check("everything is displayed by default",
+              log.displayed("12:00:00.000  I [RPC] hi")==true
+              and log.displayed("12:00:00.000  E [FS] boom")==true)
+        log.set_display({facilities={"FS","OPERATOR"}})
+        check("a facility filter draws only the named facilities",
+              log.displayed("12:00:00.000  I [FS] kept")==true
+              and log.displayed("12:00:00.000  I [RPC] hidden")==false)
+        log.set_display({levels={"E","W"}})
+        check("a level filter draws only the named levels",
+              log.displayed("12:00:00.000  E [RPC] kept")==true
+              and log.displayed("12:00:00.000  I [RPC] hidden")==false)
+        log.set_display({levels={"E"}, facilities={"FS"}})
+        check("both axes must pass",
+              log.displayed("12:00:00.000  E [FS] kept")==true
+              and log.displayed("12:00:00.000  E [RPC] hidden")==false
+              and log.displayed("12:00:00.000  I [FS] hidden")==false)
+        check("a line without the stamped shape is never hidden",
+              log.displayed("a bare line")==true)
+        check("an unknown display level or facility is refused",
+              not pcall(log.set_display,{levels={"X"}})
+              and not pcall(log.set_display,{facilities={"NOPE"}}))
+        log.set_display()
+        check("clearing the filter shows everything again",
+              log.displayed("12:00:00.000  I [RPC] hi")==true)
+    end
     check("game and build appear in one detection line",
           H.log():find("S %[GAME%] Balatro 1%.0%.1f%-FULL / launcher %x%x%x%x%x%x%x%x")~=nil
           and not H.log():find("%[BOOT%]"))

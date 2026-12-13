@@ -428,6 +428,10 @@ local function paint(g, w, h, status, clock)
     local rows={}
     for i=#log.lines,1,-1 do
         local line=log.lines[i]
+        -- A display filter narrows the viewport, not the record: a line the
+        -- filter hides stays in the ring and the save, it is simply not
+        -- drawn. Default is no filter, so every line is shown.
+        if log.displayed(line) then
         local folded=fold(line,limit,indent_for(line,limit))
         local tint=event_color(line)
         if folded then
@@ -437,6 +441,7 @@ local function paint(g, w, h, status, clock)
             end
         else
             rows[#rows+1]={text=line,tint=tint}
+        end
         end
         if #rows>=capacity then break end
     end

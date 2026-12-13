@@ -39,8 +39,8 @@ MANIFEST = [
             "is on by default. The screen and the worker console channel are never "
             "affected by the switch."
         ),
-        "symbols": ["set_file_logging", "file_logging", "info", "warn", "error",
-                    "success", "stage", "phase", "try"],
+        "symbols": ["set_file_logging", "file_logging", "set_display", "info",
+                    "warn", "error", "success", "stage", "phase", "try"],
     },
     {
         "title": "Native calls (love.ffi)",

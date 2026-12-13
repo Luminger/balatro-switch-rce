@@ -235,6 +235,57 @@ end
 -- can be smuggled into an untyped prose prefix, and there is no generic
 -- public log() whose caller can omit the level.
 local LEVELS = {I=true, W=true, E=true, S=true}
+
+-- What the console DRAWS, a plain display filter. nil means "all": by
+-- default every line is shown. A set restricts the viewport to those
+-- levels and/or facilities; the ring and the save are untouched, so a
+-- filtered-out line is still recorded and still served over RPC - it is
+-- only not spent a screen row. This is a reader's lens, not a log level.
+---@type table<string, boolean>?
+local show_levels = nil
+---@type table<string, boolean>?
+local show_facilities = nil
+
+---@param list string[]? allowed values, or nil for all
+---@return table<string, boolean>? set
+local function to_set(list)
+    if list == nil then return nil end
+    local set = {}
+    for _, v in ipairs(list) do set[v] = true end
+    return set
+end
+
+-- Restrict what the console draws. `opts.levels` is a list of I/W/E/S and
+-- `opts.facilities` a list of facility names; either omitted means "all of
+-- that axis". Called with nothing, it clears the filter and shows
+-- everything again. It never drops a line from the record.
+---@param opts table? {levels?: string[], facilities?: string[]}
+---@return nil
+function M.set_display(opts)
+    opts = opts or {}
+    for _, level in ipairs(opts.levels or {}) do
+        assert(LEVELS[level], "unknown display level: " .. tostring(level))
+    end
+    for _, facility in ipairs(opts.facilities or {}) do
+        assert(M.FACILITIES[facility], "unknown display facility: " .. tostring(facility))
+    end
+    show_levels = to_set(opts.levels)
+    show_facilities = to_set(opts.facilities)
+end
+
+-- Should a stamped line be drawn under the current filter? A line that does
+-- not carry the "L [FAC]" shape (there is none in this launcher) is shown,
+-- so a filter never hides something it could not classify.
+---@param line string a stamped log line
+---@return boolean
+function M.displayed(line)
+    if not (show_levels or show_facilities) then return true end
+    local level, facility = line:match("^%S+%s+(%u)%s+%[(%u+)%]")
+    if not level then return true end
+    if show_levels and not show_levels[level] then return false end
+    if show_facilities and not show_facilities[facility] then return false end
+    return true
+end
 -- A facility is the source, never a severity or a worker suffix. New
 -- subsystems join this list deliberately; an accidental tag is refused.
 M.FACILITIES = {APP=true, GAME=true, NET=true, RPC=true, FTP=true,

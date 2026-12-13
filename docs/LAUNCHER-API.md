@@ -21,6 +21,13 @@ protocol (methods, framing, error codes, eval targets) is documented in
 
 - **return** boolean on whether save writes are enabled
 
+#### `log.set_display(opts)`
+
+Restrict what the console draws. `opts.levels` is a list of I/W/E/S and `opts.facilities` a list of facility names; either omitted means "all of that axis". Called with nothing, it clears the filter and shows everything again. It never drops a line from the record.
+
+- **param** opts table? {levels?: string[], facilities?: string[]}
+- **return** nil
+
 #### `log.info(facility,msg)`
 
 - **param** facility string
