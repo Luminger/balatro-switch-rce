@@ -22,6 +22,7 @@ import threading
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 
@@ -504,6 +505,105 @@ def check_timekeeping(host: str, root: Path) -> list[str]:
         raise TestFailure("timekeeping: " + "; ".join(wrong))
     return ["main+worker: one monotonic timeline, advancing at the real rate",
             "main+worker: wall clock, os.time(), os.date() and os.clock() agree with this host"]
+
+
+def find_cli() -> Path | None:
+    """The `loverce` binary to exercise: $LOVERCE, a local release build, or PATH."""
+    named = os.environ.get("LOVERCE")
+    if named:
+        return Path(named)
+    built = ROOT / "src" / "rust" / "target" / "release" / "loverce"
+    if built.is_file():
+        return built
+    found = shutil.which("loverce")
+    return Path(found) if found else None
+
+
+def check_cli(host: str, cli: Path) -> list[str]:
+    """Drive the Rust command-line client against the running image.
+
+    Every answer is compared with what the Python client gets for the same
+    question, so the two implementations of the protocol are held to each
+    other on a live server and not only on shared vectors.
+    """
+    def loverce(*args: str, expect: int = 0) -> subprocess.CompletedProcess:
+        try:
+            done = subprocess.run([str(cli), *args], capture_output=True, text=True, timeout=90)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise TestFailure(f"loverce {args[0]} did not run: {exc}") from exc
+        if done.returncode != expect:
+            raise TestFailure(f"loverce {args[0]}: exit {done.returncode}, expected {expect}: "
+                              f"{done.stderr.strip()[:300]}")
+        return done
+
+    def same(what: str, got, want) -> None:
+        if got != want:
+            raise TestFailure(f"loverce {what}: got {got!r}, the Python client got {want!r}")
+
+    manifest = (ROOT / "payloads" / "manifest.lua").read_text()
+    with LauncherClient(host, timeout=30) as rpc:
+        attest = rpc.attest()
+        table = rpc.eval('return {n=7, s="x", l={1,2}}')
+        state = rpc.eval("return __LAUNCHER.state", target="main", timeout=10)
+        listing = rpc.payload(manifest, [])
+
+    status = json.loads(loverce("status", host, "--json").stdout)
+    same("status build", status["attest"].get("build"), attest.get("build"))
+    same("status sdk", status["attest"].get("sdk"), attest.get("sdk"))
+    same("status protocol", status["ping"].get("protocol"), "JSONRPC/1")
+    human = loverce("status", host).stdout
+    if f"build     {attest.get('build')}" not in human:
+        raise TestFailure("loverce status does not show the build")
+
+    same("run", loverce("run", host, "return 21*2").stdout, "42\n")
+    same("run table", json.loads(loverce("run", host, 'return {n=7, s="x", l={1,2}}').stdout), table)
+    same("run --on main", loverce("run", host, "--on", "main", "return __LAUNCHER.state").stdout,
+         str(state) + "\n")
+    same("run --payload",
+         loverce("run", host, "--payload", str(ROOT / "payloads" / "manifest.lua")).stdout.rstrip("\n"),
+         str(listing).rstrip("\n"))
+
+    timed = loverce("run", host, "--time", "return 1")
+    if timed.stdout != "1\n" or not re.search(r"console: \d+\.\d{3} ms", timed.stderr):
+        raise TestFailure(f"loverce run --time reported no console-side duration: {timed.stderr!r}")
+    failed = loverce("run", host, 'error("boom")', expect=1)
+    if "rpc error 101 (runtime error)" not in failed.stderr or "traceback" not in failed.stderr:
+        raise TestFailure(f"loverce did not report a runtime error as one: {failed.stderr!r}")
+
+    # Staging: a module tree into the worker only, then required there.
+    token = secrets.token_hex(6)
+    with tempfile.TemporaryDirectory() as temp:
+        tree = Path(temp) / f"clicheck_{token}"
+        (tree / "inner").mkdir(parents=True)
+        (tree / "init.lua").write_text(f'return {{token = "{token}"}}\n')
+        (tree / "inner" / "leaf.lua").write_text(
+            f'return {{token = require("clicheck_{token}").token .. "/leaf"}}\n')
+        loverce("stage", host, str(tree), "--on", "worker")
+    same("stage into worker",
+         loverce("run", host, "--on", "worker",
+                 f'return require("clicheck_{token}.inner.leaf").token').stdout,
+         f"{token}/leaf\n")
+    same("stage stays out of main",
+         loverce("run", host, "--on", "main", f'return (pcall(require, "clicheck_{token}"))').stdout,
+         "false\n")
+
+    # The installer's survey runs, and refuses rather than guesses: this
+    # emulator profile has no second account and no locked save.
+    listed = subprocess.run([str(cli), "install", host, "--list"], capture_output=True,
+                            text=True, timeout=90)
+    if f"console build {attest.get('build')}" not in listed.stdout or "title " not in listed.stdout:
+        raise TestFailure(f"loverce install --list did not survey the title: "
+                          f"{(listed.stdout + listed.stderr).strip()[:300]}")
+
+    # Nothing listening is a transport error, with its own exit code.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        unused = probe.getsockname()[1]
+    refused = loverce("status", host, "-p", str(unused), "-t", "3", expect=2)
+    if "transport error (request NOT re-sent)" not in refused.stderr:
+        raise TestFailure("loverce did not report a refused connection as a transport error")
+    return ["loverce: status, run (worker, main, payload, --time, errors), stage and the "
+            "installer's survey agree with the Python client"]
 
 
 def check_rpc_protocol(host: str, mode: str) -> list[str]:
@@ -999,6 +1099,12 @@ def run_case(data: dict, label: str, timeout: int = 150,
         mark("native_and_savedata_probes")
         verdict["checks"].extend(check_timekeeping(case["rpc_host"], root))
         mark("timekeeping")
+        cli = find_cli()
+        if cli:
+            verdict["checks"].extend(check_cli(case["rpc_host"], cli))
+            mark("command_line_client")
+        else:
+            verdict["checks"].append("loverce: NOT exercised (no binary; build src/rust or set $LOVERCE)")
         verdict["checks"].extend(check_rpc_protocol(case["rpc_host"], case["rpc_mode"]))
         mark("rpc_protocol")
         verdict["checks"].extend(check_rpc_pipeline(case["rpc_host"]))
