@@ -99,6 +99,15 @@ function M.start(deps, spec)
     for _, kv in ipairs(spec.config) do
         if kv[2] ~= nil then ctl:push(kv[1]) ctl:push(kv[2]) end
     end
+    -- The clock goes to EVERY worker, not just the ones whose service host
+    -- remembered to ask: where this state counts uptime from and, once the
+    -- SDK has been read, the wall time at that moment. worker.receive_config
+    -- takes it over on the other side, so a thread started through here
+    -- tells the same time as main from its first line.
+    local log = require("launcher.log")
+    for _, kv in ipairs({{"uptime_zero", log.zero()}, {"wall_epoch", log.epoch()}}) do
+        if kv[2] ~= nil then ctl:push(kv[1]) ctl:push(kv[2]) end
+    end
     ctl:push("go")
 
     local ok_thread, thread = pcall(thread_api.newThread, spec.program)

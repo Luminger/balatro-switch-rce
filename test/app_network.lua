@@ -188,10 +188,6 @@ return function(T, H)
                   end
                   return #log.lines > 0
               end)())
-        check("both workers are handed main's uptime zero and wall time",
-              rpc.deps.uptime_zero == log.zero() and rpc.deps.wall_epoch == log.epoch()
-              and ftp.deps.uptime_zero == log.zero() and ftp.deps.wall_epoch == log.epoch()
-              and log.zero() ~= nil)
         check("os.time() and os.clock() answer from the launcher's clock",
               os.time() == math.floor(assert(log.wall())) and os.clock() == log.uptime())
     end
@@ -254,7 +250,7 @@ return function(T, H)
     frames(2)
     check("the workers restart after a wall-clock wake, with the corrected time",
           app.state == "serving" and rpc.started == 4
-          and rpc.deps.wall_epoch == require("launcher.log").epoch())
+          and require("launcher.log").timestamp():match("^%d%d:%d%d:%d%d%.%d%d%d$") ~= nil)
     H.wall = nil
 
     -- A roamed DHCP address rebinds.

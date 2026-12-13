@@ -74,8 +74,6 @@ function M.start_worker(deps)
             {"ip", deps.ip},
             {"build_id", deps.build_id},
             {"timer_hz", hz},
-            {"uptime_zero", deps.uptime_zero},
-            {"wall_epoch", deps.wall_epoch},
             {"lock_address", region.address},
             {"lock_timeout", deps.lock_timeout},
         }})

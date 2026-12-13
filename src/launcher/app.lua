@@ -210,7 +210,6 @@ local function start_rpc(ffi, info, socket)
                     ffi, love.graphics.present, info, target, args or {})
             end,
             clock = love.timer.getTime,
-            uptime_zero = log.zero(), wall_epoch = log.epoch(),
             wait = love.timer.sleep,
             port = REPL_PORT,
             ip = socket.ip,
@@ -281,7 +280,6 @@ local function start_ftp(ffi, info, socket)
                     ffi, love.graphics.present, info, target, args or {})
             end,
             clock = love.timer.getTime,
-            uptime_zero = log.zero(), wall_epoch = log.epoch(),
             wait = love.timer.sleep,
             port = FTP_PORT, passive_port = PASV_PORT,
             ip = socket.ip,

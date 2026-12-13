@@ -285,24 +285,70 @@ return function(T, H)
               target.time({year = 2026, month = 12, day = 13, hour = 12})
               == real_time({year = 2026, month = 12, day = 13, hour = 12}))
         check("libc's clock is never asked what time it is", libc_now == 0)
+    end
 
-        -- A worker gets the same functions from install_shims.
-        local worker_os = {time = target.time, date = real_date, clock = target.clock}
+    -- --------------------------- the threading primitives carry the clock
+    -- Nothing a service host does: worker_host.start sends it with every
+    -- worker's config, and worker.receive_config takes it over on the other
+    -- side. A worker written tomorrow gets it without asking.
+    do
         H.reset_modules()
-        local shared = require("launcher.log")
+        local main_log = require("launcher.log")
         H.clock = 3000
-        shared.claim_console()
-        shared.set_wall(MIDNIGHT + 7)
-        local love_tbl = {filesystem = {getInfo = print}}
-        require("launcher.worker").install_shims{
-            love = love_tbl, victim = love_tbl.filesystem.getInfo, ffi = ffi,
-            info = {sdk_base = 0x1000, off = {}}, loaded = {},
-            uptime_zero = shared.zero(), wall_epoch = shared.epoch(), os = worker_os,
-            ---@return nil
-            setglobal = function() end}
+        main_log.claim_console()
+        main_log.set_wall(MIDNIGHT + 7)
+        local zero, epoch = main_log.zero(), main_log.epoch()
+
+        -- A thread that reports READY as soon as it is started.
+        local threads = {
+            getChannel = love.thread.getChannel,
+            ---@return table thread
+            newThread = function()
+                return {
+                    ---@return nil
+                    start = function() love.thread.getChannel("probe_status"):push("READY") end}
+            end}
+        local host = require("launcher.worker_host").start(
+            {thread = threads,
+             ---@return number
+             clock = function() return H.clock end},
+            {program = "launcher/some_new_worker.lua", ctl = "probe_ctl",
+             status = "probe_status", config = {{"port", 1234}}})
+        check("a worker with no clock in its own config still starts", host ~= nil)
+
+        -- The other side: a fresh state, which knows nothing yet.
+        H.reset_modules()
+        local worker_log = require("launcher.log")
+        check("the worker's state starts with no timeline",
+              worker_log.zero() == nil and worker_log.uptime() == nil)
+        local cfg = require("launcher.worker").receive_config(
+            love.thread.getChannel("probe_ctl"), {"port"})
+        check("the worker's own config arrives untouched", cfg and cfg.port == 1234)
         H.clock = 3003.5
-        check("a worker's os.time() and os.clock() answer what main's do",
-              worker_os.time() == MIDNIGHT + 10 and worker_os.clock() == 3.5)
+        check("receiving its config puts a worker on main's timeline",
+              worker_log.zero() == zero and worker_log.uptime() == 3.5)
+        check("and gives it main's wall time",
+              worker_log.epoch() == epoch and worker_log.wall() == MIDNIGHT + 10.5)
+        check("and replaces Lua's clock functions in that state",
+              os.time() == MIDNIGHT + 10 and os.clock() == 3.5
+              and os.date("!%H:%M:%S") == "00:00:10")
+
+        -- A main that has not read the wall clock yet sends what it has.
+        H.install(); H.reset_modules()
+        local early = require("launcher.log")
+        H.clock = 50
+        early.claim_console()
+        require("launcher.worker_host").start(
+            {thread = threads,
+             ---@return number
+             clock = function() return H.clock end},
+            {program = "p", ctl = "probe_ctl", status = "probe_status", config = {}})
+        H.reset_modules()
+        require("launcher.worker").receive_config(love.thread.getChannel("probe_ctl"))
+        H.clock = 52
+        local late = require("launcher.log")
+        check("a worker started before the wall clock was read still shares uptime",
+              late.uptime() == 2 and late.wall() == nil and os.time() == 2)
     end
 
     -- ----------------------------------------------- nothing else keeps time

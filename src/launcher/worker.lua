@@ -50,6 +50,29 @@ function M.load_modules(read, names, loaded)
     return mods
 end
 
+-- Take over main's clock in this state.
+--
+-- love.timer is process-wide, so once this state has loaded it and knows
+-- where main counts uptime from, everything here tells the same time as
+-- main with nothing to synchronise: log lines are captured on main's
+-- timeline, and os.time(), os.date() and os.clock() answer what they answer
+-- there (see launcher.stdtime). A state that cannot load love.timer keeps
+-- no clock: its log lines carry no time and main dates them on arrival.
+---@param zero number main's love.timer reading at uptime zero
+---@param epoch number? wall seconds at uptime zero, when main knows it
+---@param os_table table? this state's `os` table; the real one by default
+---@return boolean adopted false when this state has no love.timer
+function M.adopt_clock(zero, epoch, os_table)
+    local global_love = rawget(_G, "love")
+    local has_timer = (global_love and global_love.timer ~= nil)
+        or pcall(require, "love.timer")
+    if not has_timer then return false end
+    local log = require("launcher.log")
+    log.adopt_clock(zero, epoch)
+    require("launcher.stdtime").install(os_table or os, log)
+    return true
+end
+
 -- Install the shims the launcher's modules expect to find in a main state.
 --
 -- Returns the victim function. The caller passes in its own love table, so
@@ -62,9 +85,6 @@ end
 ---@field ffi table? the worker's ffi module, exposed on the launcher table
 ---@field build_id string? what this worker reports as its fingerprint
 ---@field timer_hz number? the timer frequency main measured, published as-is
----@field uptime_zero number? main's love.timer reading at uptime zero
----@field wall_epoch number? wall seconds at uptime zero, when main knows it
----@field os table? the state's `os` table; the real one by default
 ---@field setglobal fun(name: string, value: any) installs a global in this VM
 ---@field loaded table? registry to shim into; package.loaded by default
 
@@ -127,21 +147,7 @@ function M.install_shims(env)
     -- no files, so the save keeps exactly one writer.
     --
     -- Worker events use the same severity methods and console sink as main.
-    local log = require("launcher.log")
-    loaded["launcher.log"] = log
-    -- And the same clock. love.timer is process-wide, so once this state
-    -- loads it and is told where main counts uptime from, a line captured
-    -- here carries a time on main's timeline with nothing to synchronise.
-    -- Without either, its lines carry no time and main dates them on arrival.
-    local global_love = rawget(_G, "love")
-    local has_timer = (global_love and global_love.timer ~= nil)
-        or pcall(require, "love.timer")
-    if type(env.uptime_zero) == "number" and has_timer then
-        log.adopt_clock(env.uptime_zero, env.wall_epoch)
-        -- With the clock adopted, Lua's own clock functions answer here
-        -- what they answer on main.
-        require("launcher.stdtime").install(env.os or os, log)
-    end
+    loaded["launcher.log"] = require("launcher.log")
     loaded["launcher.fingerprint"] = {
         ---@return string build_id
         compute = function() return env.build_id or "worker" end}
@@ -284,6 +290,12 @@ function M.receive_config(channel, required, limit)
                 if cfg[name] == nil then
                     return nil, "incomplete config: missing " .. name
                 end
+            end
+            -- Every worker gets main's clock with its config, whatever it
+            -- is for (see launcher.worker_host), and takes it over here,
+            -- before any of its own code can ask what time it is.
+            if type(cfg.uptime_zero) == "number" then
+                M.adopt_clock(cfg.uptime_zero, cfg.wall_epoch)
             end
             return cfg
         end
