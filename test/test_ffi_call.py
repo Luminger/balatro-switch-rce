@@ -100,7 +100,7 @@ CTX_D = lambda n: 0x110 + 8 * n  # noqa: E731
 
 # Drive the real module and dump the frames it built, for two return classes.
 DRIVER = r'''
-package.path = "src/?.lua;" .. package.path
+package.path = "src/lua/?.lua;" .. package.path
 local ffi = require("ffi")
 local fc = require("launcher.native_call")
 local off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk
@@ -240,8 +240,8 @@ class ExactImageTests(unittest.TestCase):
         self.assertEqual(VM_FFI_CALL_SITE + imm * 4, VM_FFI_CALL_STUB)
 
     def test_gadget_bytes_in_selected_image_and_offsets_table(self):
-        offsets_lua = (HERE / "src/launcher/offsets.lua").read_text()
-        lua = (HERE / "src/launcher/native_call.lua").read_text()
+        offsets_lua = (HERE / "src/lua/launcher/offsets.lua").read_text()
+        lua = (HERE / "src/lua/launcher/native_call.lua").read_text()
         tables = {"Arco": ARCO_GADGETS} if self.image == "arco" else GADGETS
         for build, table in tables.items():
             for name, off in table.items():
@@ -267,12 +267,12 @@ class ExactImageTests(unittest.TestCase):
             off = self.gadgets[name]
             got = self.sdk[off:off + len(bytes.fromhex(options[0]))].hex()
             self.assertIn(got, options, f"{name} matches no known variant")
-        modules = sorted((HERE / "src/launcher").glob("*.lua"))
+        modules = sorted((HERE / "src/lua/launcher").glob("*.lua"))
         owners = [m.name for m in modules
                   if SIGNATURES["fiber_switch"] in m.read_text()]
         self.assertEqual(owners, [], "no runtime module may embed per-gadget signatures")
         for consumer in ("native.lua", "socket.lua", "app.lua"):
-            text = (HERE / "src/launcher" / consumer).read_text()
+            text = (HERE / "src/lua/launcher" / consumer).read_text()
             self.assertNotIn("jank_ffi", text, f"{consumer} must not drive the VM directly")
         # both capture variants share frame 0x30, which the pop-window layout
         # in construct() depends on
@@ -574,7 +574,7 @@ class MarshallingOracleTests(unittest.TestCase):
         # first tostring(), and a Lua __call on the first invocation; both were
         # isolated on hardware. So assert both the surface and the absence of
         # the fatal construct.
-        module = (HERE / "src/launcher/native_call.lua").read_text()
+        module = (HERE / "src/lua/launcher/native_call.lua").read_text()
         code = "\n".join(l for l in module.splitlines()
                          if not l.lstrip().startswith("--"))
         # The callable surface must install no metamethods. One ffi.metatype
@@ -586,7 +586,7 @@ class MarshallingOracleTests(unittest.TestCase):
         declare = code[code.index("function M.declare"):]
         self.assertNotIn("metatype", declare[:declare.index("\nend")])
         driver = r'''
-package.path = "src/?.lua;" .. package.path
+package.path = "src/lua/?.lua;" .. package.path
 local ffi = require("ffi")
 local fc = require("launcher.native_call")
 local off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk

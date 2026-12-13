@@ -47,7 +47,7 @@ WORKER_RVAS = {"system_tick": 0x12FC00, "thread_sleep": 0x12FD90,
                "svc_exit_thread": 0x15F108, "svc_set_core_mask": 0x15F158}
 
 DRIVER = r'''
-package.path = "src/?.lua;" .. package.path
+package.path = "src/lua/?.lua;" .. package.path
 local frames = require("launcher.frames")
 local profile = require("launcher.offsets").by_id("PROFILE_ID")
 local off = profile.sdk
@@ -65,7 +65,7 @@ io.write(frames.render(built))
 '''
 
 GATES = r'''
-package.path = "src/?.lua;" .. package.path
+package.path = "src/lua/?.lua;" .. package.path
 local profile = require("launcher.offsets").by_id("PROFILE_ID")
 for _, key in ipairs({"frame_longjmp", "frame_load_table", "frame_call4",
                       "frame_save_result", "svc_exit_thread", "memcpy"}) do
@@ -118,7 +118,7 @@ class _DirectFrame:
 
     def test_exact_image_gates_cover_direct_call_epilogues(self):
         self.assertEqual(self.gates["call_target"], ["78"])
-        lua_registry = (ROOT / "src/launcher/offsets.lua").read_text()
+        lua_registry = (ROOT / "src/lua/launcher/offsets.lua").read_text()
         for key, rva in (*FRAME_KEYS.items(), ("memcpy", self.memcpy_rva)):
             with self.subTest(gadget=key):
                 self.assertEqual(int(self.gates[key][0], 16), rva)
@@ -131,7 +131,7 @@ class _DirectFrame:
         self.assertEqual(len(FRAME_BYTES["frame_longjmp"]) // 2, 60)
 
     def test_shared_worker_rvas_match_pinned_sdk(self):
-        lua_registry = (ROOT / "src/launcher/offsets.lua").read_text()
+        lua_registry = (ROOT / "src/lua/launcher/offsets.lua").read_text()
         for key, rva in WORKER_RVAS.items():
             with self.subTest(worker=key):
                 self.assertRegex(lua_registry, rf"(?m)^\s*{key}\s*=\s*0x{rva:x},")

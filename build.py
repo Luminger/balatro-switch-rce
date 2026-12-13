@@ -92,7 +92,7 @@ def fnv1a(h: int, data: bytes) -> int:
 
 
 def fingerprint(files: dict[str, Path]) -> tuple[str, int, int, list[tuple[str, str, int]]]:
-    """The same FNV-1a over "path\\0contents" that src/launcher/fingerprint.lua computes.
+    """The same FNV-1a over "path\\0contents" that src/lua/launcher/fingerprint.lua computes.
 
     Implicit by construction: derived from the bytes themselves, so nothing
     needs bumping, nothing depends on git, and the value printed here is the
@@ -100,7 +100,7 @@ def fingerprint(files: dict[str, Path]) -> tuple[str, int, int, list[tuple[str, 
     """
     h, total, manifest = FNV_OFFSET, 0, []
     for rel in sorted(files):
-        # Must mirror TRACKED in src/launcher/fingerprint.lua exactly, or the runtime
+        # Must mirror TRACKED in src/lua/launcher/fingerprint.lua exactly, or the runtime
         # fingerprint and this one silently disagree.
         if not rel.endswith((".lua", ".ttf")):
             continue

@@ -183,7 +183,7 @@ def lua_string(data: bytes) -> str:
 def stage(client: BlRpcClient, verbose: bool = True) -> None:
     """Push the console side into the running VM."""
     for name in STAGED:
-        source = (HERE / "src" / "launcher" / f"{name}.lua").read_text()
+        source = (HERE / "src" / "lua" / "launcher" / f"{name}.lua").read_text()
         client.stage_module(f"launcher.{name}", source, timeout=20)
         if verbose:
             print(f"  staged launcher.{name} ({len(source)} bytes)")

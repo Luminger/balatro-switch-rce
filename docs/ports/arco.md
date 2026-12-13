@@ -1,9 +1,9 @@
 # Arco
 
 Image notes for Arco (`0100E6601ACB6000`). The launcher itself is the
-shared tree under `src/`; what is specific to this title lives in two
+shared tree under `src/lua/`; what is specific to this title lives in two
 places only, its entry in [`games.py`](../../games.py) and its profile in
-[`src/launcher/offsets.lua`](../../src/launcher/offsets.lua).
+[`src/lua/launcher/offsets.lua`](../../src/lua/launcher/offsets.lua).
 
 ## Origin
 

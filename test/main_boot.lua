@@ -55,7 +55,7 @@ return function(T)
             boot = function() order[#order + 1] = "boot" end,
         }
         arg = nil
-        dofile("src/main.lua")
+        dofile("src/lua/main.lua")
         love.run()
 
         T.check(label .. " repairs nil arg before argument parsing",

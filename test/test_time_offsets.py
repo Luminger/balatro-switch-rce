@@ -26,7 +26,7 @@ FLAT_DIRS = {
     "LAUNCHER_GC_JAPAN_FLAT_DIR": "gravity-circuit-japan",
 }
 DUMP = """
-package.path = "src/?.lua;" .. package.path
+package.path = "src/lua/?.lua;" .. package.path
 for _, profile in ipairs(require("launcher.offsets").profiles) do
     print(profile.game, profile.id, profile.sdk.time_initialized, profile.sdk.time_now)
 end

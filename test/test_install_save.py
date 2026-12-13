@@ -215,7 +215,7 @@ class ConsoleChunks(unittest.TestCase):
 
     def test_staged_modules_exist_and_are_ordered_after_dependencies(self):
         for name in install_save.STAGED:
-            self.assertTrue((install_save.HERE / "src" / "launcher" / f"{name}.lua").exists(),
+            self.assertTrue((install_save.HERE / "src" / "lua" / "launcher" / f"{name}.lua").exists(),
                             f"{name}.lua is staged but missing")
         self.assertLess(install_save.STAGED.index("service"),
                         install_save.STAGED.index("accounts"))

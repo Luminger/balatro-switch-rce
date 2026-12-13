@@ -13,7 +13,7 @@ One launcher serves every supported title. The payload is identical in
 every archive - same files, same fingerprint - and the running image is
 identified ONCE at boot: `love.graphics.present` anchors the main module
 and its memcpy GOT entry anchors the SDK, each checked against the profiles
-in `src/launcher/offsets.lua`. An unrecognized main/SDK pair is unsupported
+in `src/lua/launcher/offsets.lua`. An unrecognized main/SDK pair is unsupported
 and stops there. What differs per title is only what the console imposes:
 the application id, the save sizes and the save-identity directory.
 
@@ -45,7 +45,7 @@ reported network error that the launcher retries, not a silent downgrade.
   patch.
 - **Written for exact images**: the Switch 1 edition at the cartridge's
   stock patch level (**1.0.1f**) and at the latest patch (**1.0.1o**);
-  see `src/launcher/offsets.lua`.
+  see `src/lua/launcher/offsets.lua`.
 
 Using this software may violate Nintendo's terms of service and can get a
 console banned. Run it on hardware you own and accept the risk yourself.
@@ -79,7 +79,7 @@ the save verbatim.
   unaffected.
 - **Play the game instead**: hold **ZL or ZR** while the title starts and
   the launcher steps aside and runs the game normally. The chord is
-  configurable in `src/launcher/passthrough.lua` (`M.CHORDS`) - single
+  configurable in `src/lua/launcher/passthrough.lua` (`M.CHORDS`) - single
   buttons or combinations such as ZL+ZR. If the game cannot be started the
   launcher just comes up as usual.
 - **Native calls with the full AArch64 ABI**: `love.ffi.declare` turns any
@@ -122,7 +122,7 @@ for the quirks is in
 | Arco                         | `arco`                   | `0100E6601ACB6000` / `...6800` (v0, v1.1.0, v1.2.0*) | Switch 1 unified; Switch 2 on earlier port |
 
 Titles are declared in [`games.py`](games.py) and images in
-[`src/launcher/offsets.lua`](src/launcher/offsets.lua). Adding a title is
+[`src/lua/launcher/offsets.lua`](src/lua/launcher/offsets.lua). Adding a title is
 one entry in each: the application id, save sizes and save identity, plus a
 profile naming that image's `present`/`got_memcpy` RVAs and SDK offsets.
 There is no per-title Lua, no vendored tree and no fork.
@@ -295,7 +295,7 @@ or an external save manager; there is no in-app kill switch.
 ## Legal
 
 Code: **GPL-3.0** (see `LICENSE`). The bundled JetBrains Mono subset in
-`src/launcher/assets/` is under the SIL Open Font License 1.1 (`OFL.txt`), which
+`src/lua/launcher/assets/` is under the SIL Open Font License 1.1 (`OFL.txt`), which
 also ships inside every built save archive.
 
 "Balatro", "Gravity Circuit", "Arco" and "Nintendo Switch" are trademarks

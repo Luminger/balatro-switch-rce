@@ -23,7 +23,7 @@ character rather than by byte for the same reason: see `display_len` and
 pyftsubset JetBrainsMonoNL-Regular.ttf \
     --unicodes='U+0020-007E,U+00C4,U+00D6,U+00DC,U+00E4,U+00F6,U+00FC' \
     --layout-features='' --no-hinting \
-    --desubroutinize --output-file=src/launcher/assets/mono.ttf
+    --desubroutinize --output-file=src/lua/launcher/assets/mono.ttf
 ```
 
 The source is `JetBrainsMonoNL-Regular.ttf` from JetBrains Mono 2.304
@@ -32,7 +32,7 @@ against that file reproduces the former 8828-byte asset byte for byte, so
 the only difference in this one is the six added glyphs.
 
 The file is covered by the runtime fingerprint (see `TRACKED` in
-`src/launcher/fingerprint.lua`), so a replaced font changes the reported build
+`src/lua/launcher/fingerprint.lua`), so a replaced font changes the reported build
 identity.
 
 ## License

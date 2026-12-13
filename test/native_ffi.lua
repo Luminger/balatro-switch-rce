@@ -199,7 +199,7 @@ return function(T, H)
     -- build (a Lua __tostring kills the process on the first tostring(), a
     -- Lua __call on the first invocation), so the surface must not use them.
     local code = {}
-    for line in io.lines("src/launcher/native_call.lua") do
+    for line in io.lines("src/lua/launcher/native_call.lua") do
         if not line:find("^%s*%-%-") then code[#code + 1] = line end
     end
     code = table.concat(code, "\n")
@@ -384,7 +384,7 @@ return function(T, H)
           rok == nil and tostring(rwhy):find("no fiber_switch offset"), tostring(rwhy))
     check("a refused image does not latch ready", fc.ready == nil)
     local code2 = {}
-    for line in io.lines("src/launcher/native_call.lua") do
+    for line in io.lines("src/lua/launcher/native_call.lua") do
         if not line:find("^%s*%-%-") then code2[#code2 + 1] = line end
     end
     code2 = table.concat(code2, "\n")

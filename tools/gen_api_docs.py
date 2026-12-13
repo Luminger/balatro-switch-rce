@@ -28,7 +28,7 @@ MANIFEST = [
     {
         "title": "Logging",
         "module": "launcher.log",
-        "file": "src/launcher/log.lua",
+        "file": "src/lua/launcher/log.lua",
         "display": "log.",
         "intro": (
             "`launcher.log` is reachable from a payload as `ctx.log` and from an "
@@ -45,7 +45,7 @@ MANIFEST = [
     {
         "title": "Time",
         "module": "launcher.log",
-        "file": "src/launcher/log.lua",
+        "file": "src/lua/launcher/log.lua",
         "display": "log.",
         "intro": (
             "The launcher keeps one clock and it behaves the same on every "
@@ -67,7 +67,7 @@ MANIFEST = [
     {
         "title": "Native calls (love.ffi)",
         "module": "love.ffi",
-        "file": "src/launcher/native.lua",
+        "file": "src/lua/launcher/native.lua",
         "symbol_prefix": "api.",
         "display": "love.ffi.",
         "intro": (
@@ -84,7 +84,7 @@ MANIFEST = [
     {
         "title": "Payloads",
         "module": "launcher.payload",
-        "file": "src/launcher/payload.lua",
+        "file": "src/lua/launcher/payload.lua",
         "intro": (
             "A payload is a Lua file that returns `{payload=<name>, summary=<text>, "
             "run=function(ctx, args) ... end}`. `run` returns a value to send back, "

@@ -52,7 +52,7 @@ is deliberately not the launcher's - `launcher.log` and
 `launcher.fingerprint` are no-op stubs there and `love` is a shim holding one
 borrowed C function. A payload evaluated in a worker would therefore answer
 from something that merely looks like the launcher, so
-`src/launcher/payload.lua` refuses to run anywhere else instead of reporting
+`src/lua/launcher/payload.lua` refuses to run anywhere else instead of reporting
 a half-truth.
 
 The host wraps each file in `(function() ... end)()`, so nothing is quoted or

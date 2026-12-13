@@ -166,7 +166,7 @@ class GravityCircuitImageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.symbol_tool = load_symbol_tool()
-        cls.offsets_lua = (HERE / "src/launcher/offsets.lua").read_text()
+        cls.offsets_lua = (HERE / "src/lua/launcher/offsets.lua").read_text()
         cls.profile_blocks = {}
         for profile in (entry["profile"] for entry in IMAGES.values()):
             tail = cls.offsets_lua.split(f'id = "{profile}"', 1)[1]
@@ -346,7 +346,7 @@ class JapaneseEditionImageTests(unittest.TestCase):
     def test_japanese_main_has_distinct_present_tail_and_memcpy_import(self):
         import games
 
-        source = (HERE / "src/launcher/offsets.lua").read_text()
+        source = (HERE / "src/lua/launcher/offsets.lua").read_text()
         block = source.split(f'id = "{JAPAN_IMAGE["profile"]}"', 1)[1].split("\n    },", 1)[0]
         for field in ("present", "got_memcpy", "app_id"):
             self.assertRegex(block, rf"(?im)^\s*{field}\s*=\s*0x0*{JAPAN_IMAGE[field]:x},")

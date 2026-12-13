@@ -1,5 +1,5 @@
 -- Production launcher tests. Run from tools/balatro: luajit test/run.lua
-package.path = "src/?.lua;src/?/init.lua;" .. package.path
+package.path = "src/lua/?.lua;src/lua/?/init.lua;" .. package.path
 
 local H = require("test.harness")
 local T = {checks=0, failures=0}

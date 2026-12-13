@@ -1,8 +1,8 @@
 """Supported-title registry.
 
-Every title runs the SAME launcher payload: one tree under `src/`, one
+Every title runs the SAME launcher payload: one tree under `src/lua/`, one
 fingerprint, with the running image identified once at boot by its main and
-SDK identity anchors (see `src/launcher/offsets.lua` and `resolve.lua`); an
+SDK identity anchors (see `src/lua/launcher/offsets.lua` and `resolve.lua`); an
 unrecognized image is unsupported. So an entry here states
 only what cannot be shared, which is everything the console and JKSV impose:
 
@@ -15,7 +15,7 @@ only what cannot be shared, which is everything the console and JKSV impose:
   * `jksv_folder` and `display_name` - what the operator types and sees.
 
 To add a title: add an entry here, and add a profile to
-`src/launcher/offsets.lua` naming its `present`/`got_memcpy` RVAs and the
+`src/lua/launcher/offsets.lua` naming its `present`/`got_memcpy` RVAs and the
 SDK offsets for the image. No per-game Lua, no vendored tree, no fork.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 # The shared payload. These are deliberately not per-game knobs: a title
 # that needed different launcher sources would be a fork, which is what this
 # registry exists to avoid.
-SRC = HERE / "src"
+SRC = HERE / "src" / "lua"
 # The entry points a LÖVE title loads first. Both are shipped to every
 # title: conf.lua runs before main.lua and is where window 0x0 selects the
 # console's native resolution, and main.lua shadows the game's own so it

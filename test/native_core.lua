@@ -58,7 +58,7 @@ return function(T,H)
               "Arco v0+v1.2.0 / launcher deadbeef")
         check("save-root directory remains available for save access",
               balatro.identity==".lovegame")
-        local source=assert(io.open("src/launcher/resolve.lua")):read("*a")
+        local source=assert(io.open("src/lua/launcher/resolve.lua")):read("*a")
         check("game detection never consults a save identity label",
               resolve.identity_conflict==nil
               and not source:find("getIdentity",1,true)

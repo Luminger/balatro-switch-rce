@@ -26,7 +26,7 @@ FLAT_ROOT = Path(os.environ.get("LAUNCHER_GC_JAPAN_FLAT_DIR",
                             ROOT / "dumps" / "gravity-circuit-japan"))
 
 DRIVER = r'''
-package.path = "src/?.lua;" .. package.path
+package.path = "src/lua/?.lua;" .. package.path
 local M = require("launcher.frames_ctx")
 local profile = require("launcher.offsets").by_id("gravity-circuit-japan-v1.0.8")
 local off = profile.sdk

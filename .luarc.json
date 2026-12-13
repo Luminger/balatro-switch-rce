@@ -2,8 +2,7 @@
   "runtime.version": "LuaJIT",
   "workspace.ignoreDir": [
     ".git",
-    "runs",
-    "payloads/f0283"
+    "runs"
   ],
   "diagnostics.groupFileStatus": {
     "type-check": "Any",

@@ -49,7 +49,7 @@ def remote_identity(host: str) -> tuple[str, int, int]:
 def remote_files(host: str) -> list[str]:
     text = remote_eval(host, 'return table.concat(require("launcher.fingerprint").files(),";")')
     paths = text.split(";") if text else []
-    # Mirrors TRACKED in src/launcher/fingerprint.lua: launcher code plus launcher
+    # Mirrors TRACKED in src/lua/launcher/fingerprint.lua: launcher code plus launcher
     # assets, in the launcher's own directories only.
     allowed = re.compile(r"(?:launcher/|workers/)?[A-Za-z0-9_-]+\.lua"
                          r"|launcher/assets/[A-Za-z0-9_-]+\.ttf")

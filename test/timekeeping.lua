@@ -17,7 +17,7 @@ return function(T, H)
     -- a worker VM has.
     ---@return launcher.log log
     local function another_state()
-        return assert(loadfile("src/launcher/log.lua"))()
+        return assert(loadfile("src/lua/launcher/log.lua"))()
     end
 
     -- 2026-12-13 00:00:00 UTC.
@@ -354,7 +354,7 @@ return function(T, H)
     -- ----------------------------------------------- nothing else keeps time
     do
         local offenders = {}
-        local listing = assert(io.popen("ls src/*.lua src/launcher/*.lua"))
+        local listing = assert(io.popen("ls src/lua/*.lua src/lua/launcher/*.lua"))
         for path in listing:lines() do
             if not path:find("stdtime.lua", 1, true) then
                 local file = assert(io.open(path))

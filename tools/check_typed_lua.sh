@@ -19,8 +19,8 @@ mkdir -p "$TMP/log"
 
 cp "$ROOT/.luarc.json" "$TMP/.luarc.json"
 cp -r "$ROOT/types" "$TMP/types"
-cp -r "$ROOT/src/launcher" "$TMP/launcher"
-cp "$ROOT/src/conf.lua" "$ROOT/src/main.lua" "$ROOT/src/probe.lua" "$TMP/"
+cp -r "$ROOT/src/lua/launcher" "$TMP/launcher"
+cp "$ROOT/src/lua/conf.lua" "$ROOT/src/lua/main.lua" "$ROOT/src/lua/probe.lua" "$TMP/"
 mkdir -p "$TMP/payloads"
 cp "$ROOT"/payloads/*.lua "$TMP/payloads/"
 

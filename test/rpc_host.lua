@@ -469,11 +469,11 @@ return function(T, H)
         ---@param path string
         ---@return string
         local function slurp(path) local f = assert(io.open(path)); local s = f:read("*a"); f:close(); return s end
-        local rpc = slurp("src/launcher/rpc.lua")
+        local rpc = slurp("src/lua/launcher/rpc.lua")
         T.check("the RPC engine never writes the save or logs per request",
                 not rpc:find("launcher%.log") and not rpc:find("%.append%(")
                 and not rpc:find("%.write%(") and not rpc:find("filesystem"))
-        local worker = slurp("src/launcher/rpc_worker.lua")
+        local worker = slurp("src/lua/launcher/rpc_worker.lua")
         T.check("the RPC worker server is built with no per-request event sink",
                 not worker:find("on_event") and not worker:find("on_stage"))
     end

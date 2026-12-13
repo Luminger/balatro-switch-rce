@@ -6,7 +6,7 @@
 -- tests the half that is pure logic: which register each argument lands in,
 -- the bit pattern written there, and how a raw return decodes. A mistake
 -- there would otherwise only show up as a wrong value on console.
-package.path = "src/?.lua;" .. package.path
+package.path = "src/lua/?.lua;" .. package.path
 local ffi = require("ffi")
 local fc = require("launcher.native_call")
 

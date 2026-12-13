@@ -112,7 +112,7 @@ return function(T,H)
     check("game and build appear in one detection line",
           H.log():find("S %[GAME%] Balatro 1%.0%.1f%-FULL / launcher %x%x%x%x%x%x%x%x")~=nil
           and not H.log():find("%[BOOT%]"))
-    local app_source=assert(io.open("src/launcher/app.lua")):read("*a")
+    local app_source=assert(io.open("src/lua/launcher/app.lua")):read("*a")
     check("an early unavailable save mount is deferred for retry",
           not app_source:find("durable stage committer armed",1,true)
           and app_source:find("Crash breadcrumb commit deferred:",1,true)

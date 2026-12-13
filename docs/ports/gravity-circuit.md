@@ -8,9 +8,9 @@ links this app ID to the JP digital store, and the
 [publisher lists package and download editions](https://www.o-amuzio.co.jp/games/gravity-circuit/index.html).
 An untested JP download or later update still needs to match the pinned
 **code image**; a title ID alone is not proof of byte identity.
-The launcher is one shared tree under `src/`; edition-specific metadata
+The launcher is one shared tree under `src/lua/`; edition-specific metadata
 lives in [`games.py`](../../games.py) and exact-image profiles in
-[`src/launcher/offsets.lua`](../../src/launcher/offsets.lua).
+[`src/lua/launcher/offsets.lua`](../../src/lua/launcher/offsets.lua).
 
 ## Origin
 

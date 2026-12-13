@@ -236,7 +236,7 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.probe_chunk("untrusted_user_method")
         proc = subprocess.run(["luajit", "-e", """
-            package.path='src/?.lua;'..package.path
+            package.path='src/lua/?.lua;'..package.path
             for _,p in ipairs(require('launcher.offsets').profiles) do
                 print(p.id..'|'..tostring(p.sdk.svc_get_service~=nil)..'|'
                       ..tostring(p.sdk.account_list_users~=nil)..'|'

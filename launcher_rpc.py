@@ -125,7 +125,7 @@ class JournalOutcome:
 
 # --------------------------------------------------------------- payloads
 # A bundled payload is a self-contained Lua file that returns a spec table;
-# see payloads/README.md and src/launcher/payload.lua.
+# see payloads/README.md and src/lua/launcher/payload.lua.
 #
 # The file is wrapped in a function rather than quoted into a string, so
 # nothing has to be escaped and a syntax error inside a payload is reported

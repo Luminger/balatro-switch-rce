@@ -20,7 +20,7 @@ class CodecTests(unittest.TestCase):
                    json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eval",
                                "params": {"chunk": "return 41+1"}})]
         lua_script = (
-            'package.path="src/?.lua;"..package.path\n'
+            'package.path="src/lua/?.lua;"..package.path\n'
             'local function dig(s)\n'
             '  local h=2166136261\n'
             '  local xor8=function(a,b)\n'

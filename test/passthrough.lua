@@ -117,7 +117,7 @@ return function(T, H)
 
     -- main.lua attempts passthrough first, then boots the launcher if the
     -- game did not start.
-    local source = assert(io.open("src/main.lua")):read("*a")
+    local source = assert(io.open("src/lua/main.lua")):read("*a")
     check("main.lua attempts passthrough before booting the launcher",
           source:find("passthrough.held", 1, true)
           and source:find("passthrough.run_game", 1, true)

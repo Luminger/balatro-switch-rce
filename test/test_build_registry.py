@@ -36,7 +36,7 @@ class SharedArchiveContractTests(unittest.TestCase):
 
     def test_every_registered_title_has_a_matching_native_profile(self):
         proc = subprocess.run(["luajit", "-e", """
-            package.path = 'src/?.lua;' .. package.path
+            package.path = 'src/lua/?.lua;' .. package.path
             for _, p in ipairs(require('launcher.offsets').profiles) do
                 print(p.game .. '|' .. p.identity .. '|' .. string.format('%016x', p.app_id))
             end
