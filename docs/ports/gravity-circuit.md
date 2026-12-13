@@ -54,7 +54,7 @@ The gate also follows the SDK `Register`, `Find`, and `Unregister` wrappers
 through their GOT entries to `MountTable` methods and decodes the common
 `save_mount_head` address from all three wrappers. A live read-only check on
 Gravity Circuit 1.2.1 followed that address and found the circular `rom` and
-`save` mounts. Earlier research checked 48 SDK code ranges in that live
+`save` mounts. Earlier research checked the SDK code ranges in that live
 process; the current launcher does not repeat those per-gadget checks.
 Run the Western eShop exact-image gate with
 `LAUNCHER_GC_FLAT_DIR=/private/gc-flat` (`base/` and `update/` image pairs).
@@ -85,9 +85,11 @@ hardware verification of the Japanese-edition launcher.
   pinned GC SDK in Unicorn: both copies succeeded, both returned high-address
   pointers intact, and `x18` retained its per-thread sentinel. The emulator's
   `frames` probe **only reports profile-driven construction**; it does
-  not spawn a native frame thread. Live emulator and OLED native-thread runs
-  remain open. The shared SDK code and mount list have separately been
-  verified in a live Gravity Circuit 1.2.1 process.
+  not spawn a native frame thread. The separate, mandatory `threads` probe
+  does: it spawns raw-SVC kernel threads that execute those frames with no
+  interpreter, and both editions passed it in the patched emulator. **OLED
+  native-thread runs remain open.** The shared SDK code and mount list have
+  separately been verified in a live Gravity Circuit 1.2.1 process.
 - **The Western 1.2.1 eShop update was not available for a local emulator rerun.**
   Its exact-image profile and the porter's live observations remain the
   evidence for that patch. The physical cartridge was tested in the

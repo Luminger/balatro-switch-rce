@@ -17,8 +17,8 @@ waiting a fixed number of seconds.
 The launcher uses `launcher/awake.lua` to request an auto-sleep-disabled applet
 section and read back its state. In the exact Balatro 1.0.1o SDK image,
 `BeginAutoSleepDisabledSection` at `sdk+0x1d6890` uses the
-`ISelfController` vtable at `+0x138`; `IsAutoSleepDisabled` at
-`sdk+0x1d6980` reads through `+0x140`. The direct wrapper checks the
+`ISelfController` vtable at `+0x138`; its sibling `IsAutoSleepDisabled`
+reads through `+0x140`. The direct wrapper checks the
 service Result and readback; an unknown build is refused before native
 calls. On hide/quit the launcher releases its bit, and on focus/wake it
 restores it. Rendering frames alone is not an auto-sleep proof.

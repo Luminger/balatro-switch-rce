@@ -10,7 +10,7 @@ the Ryujinx-derived runtime and the runner first requires an unchanged title
 to load and emit a patch-specific readiness event. On a private Linux host,
 **Balatro 1.0.1f/1.0.1o, Arco v0/v1.1.0 and Gravity Circuit Western v0
 code/Japanese 1.0.8 passed** their baselines, image-profile attestation,
-native-chain gates, main/worker RPC, FTP and service-hosting checks using
+native-chain gates, worker-served RPC (with main-target eval), FTP and service-hosting checks using
 the OpenGL backend. The user-supplied Arco base and GC Japanese-edition
 cartridge `main`/SDK images also match private exact-image SHA-256 gates.
 Gravity Circuit's Japanese edition has a distinct application and `main`
@@ -78,8 +78,8 @@ The schema is shown with placeholders, **not real content filenames**:
       "title_label": "1.0",
       "profile": "balatro-1.0.1f",
       "rpc_host": "127.0.0.1",
-      "rpc_mode": "main",
-      "ftp_mode": "main",
+      "rpc_mode": "worker",
+      "ftp_mode": "worker",
       "baseline_ready_pattern": "SurfaceFlinger CreateLayerFromId: Creating layer 2"
     }
   }
@@ -198,8 +198,9 @@ faults were isolated:
   in its common server: its closed-session branch is conditional on a
   service-manager factory, but the common server has none. Two identical,
   harmless account-count requests on successive sessions return success
-  then hang. This is **not** a difference between the Balatro images:
-  1.0.1f has no recovered account offsets at all. The one-line
+  then hang. This is an emulator
+  fault, **not** a difference between the Balatro images: both now declare the
+  same account offsets. The one-line
   [`tools/ryubing-closed-session.patch`](../tools/ryubing-closed-session.patch)
   removes this spurious condition; `flake.nix` builds the patched emulator
   and provides it in `.#emulator` without shipping the emulator binary.

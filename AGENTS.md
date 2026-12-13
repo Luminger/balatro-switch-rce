@@ -1,7 +1,8 @@
 # Agent orientation
 
 One shared launcher payload serves every supported title (Balatro, Gravity
-Circuit, Arco). Per-image differences live only in two registries:
+Circuit, Gravity Circuit Japan, Arco). Per-image differences live only in two
+registries:
 `src/launcher/offsets.lua` (runtime profiles) and `games.py` (build/JKSV
 metadata). The running image is identified once at boot from its main and
 SDK identity anchors; an unrecognised image is unsupported and stops at

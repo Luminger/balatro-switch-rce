@@ -2,8 +2,8 @@
 
 The Switch build of Balatro ships **LuaJIT 2.1.0-beta3** (the `megasource-nx`
 LÖVE port, JIT disabled). Four things behave differently from any LuaJIT you
-have used on a desktop, and three of them produce wrong values or kill the
-process with no Lua-visible error. If you write Lua against this title, these
+have used on a desktop, and every one of them produces wrong values or kills
+the process with no Lua-visible error. If you write Lua against this title, these
 are operational rules, not trivia.
 
 All addresses are from the exact 1.0.1f `main` NSO; the 1.0.1o offsets are in

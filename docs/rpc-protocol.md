@@ -44,7 +44,9 @@ TCP connect
 
 `eval` runs the chunk in a coroutine under an instruction-count quota
 (default 2e9; `quota: 0` disables it and the interpreter forcing). Output
-captured from `print` is returned in `result.output` (also on errors).
+captured from `print` survives **only in the error `data.output`**; on a
+successful eval the response carries just the chunk's marshalled return
+value and the print output is discarded.
 
 `target` selects WHICH Lua state runs the chunk. States do not share
 memory, so this decides what the chunk can even see.
@@ -87,8 +89,8 @@ the client includes the network and the console's scheduler, which over
 Wi-Fi to a handheld is most of it - measured here, `return 41+1` cost
 0.17 ms on the console inside a 141 ms round trip. Anything
 timing-sensitive has to use the server's number, or it tunes for the
-network. `launcher_rpc.BlRpcClient.timed()` returns both, and `rpc.py --time`
-prints them side by side.
+network. `launcher_rpc.BlRpcClient.timed()` returns both, and
+`launcher_rpc.py <host> eval --time` prints them side by side.
 
 `attest` is registered by the worker that serves and reports
 `{state, host, build, port, sdk, forwards}`.

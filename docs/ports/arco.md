@@ -23,9 +23,10 @@ the *pre-convergence* code.
 | v1.1.0 Update | `0100E6601ACB6800` | `0x2cb800` | `0x550c18`   | Same main/SDK NSO build IDs as base |
 | v1.2.0 Update | `0100E6601ACB6800` | `0x2cb800` | `0x550c18`   | 16.2.6 per porter; no local image    |
 
-One profile (`arco-v0+v1.2.0`) covers the base and the tested v1.1.0
-update. The porter also reported byte-identical base/v1.2.0 NSOs, but that
-update was not part of this local image set and has not been rerun here.
+One profile (`arco-v0+v1.2.0`) covers the base; the locally tested v1.1.0
+update selects it by matching identity bytes, and the porter reports the
+v1.2.0 update ships byte-identical base/v1.2.0 NSOs. That update was not part
+of this local image set and has not been rerun here.
 
 The supplied v0 `main`/SDK flattened images match both SHA-256 pins in
 `test/test_ffi_call.py` and pass its native-call gadget gate. The supplied
@@ -90,8 +91,9 @@ SDK table merely because most offsets happen to coincide.
   The available update was v1.1.0 (title version v262144), not v1.2.0
   (v327680). Its executable identity must not be inferred solely from
   the v1.1.0 result.
-- Arco's save is **4 MiB data / 1 MiB journal**, the smallest of the
-  supported titles. The payload is ~320 KB, so there is room, but the
+- Arco's save is **4 MiB data / 1 MiB journal**, tied with Gravity Circuit
+  (Japan) for the smallest of the supported titles. The payload is ~320 KB,
+  so there is room, but the
   append-only log lives in that budget too.
 
 ## Build

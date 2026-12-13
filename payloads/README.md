@@ -60,6 +60,8 @@ escaped and a syntax error is reported against the payload's own lines.
 
 ## Not payloads
 
-- `tools/screenshot.lua` never touches a console. It drives this launcher's
-  own UI off-target under luajit with `love` stubbed out and rasterises the
-  captured draw calls on the host, to regenerate `docs/screenshot.png`.
+- `tools/screenshot.py` captures the real launcher running inside an
+  emulator (`capture`), then crops the guest framebuffer - locating the
+  launcher's magenta status separator to strip emulator chrome - and
+  promotes a manually reviewed frame to `docs/screenshot.png` (`promote
+  --reviewed`). It is not a payload and not an off-target renderer.

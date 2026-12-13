@@ -9,9 +9,10 @@ Resolution does not hardcode an ASLR base, screen dimensions or `getOS()`
 string. It accepts different title version metadata only when the actual
 `love.graphics.present` code bytes match the known Switch 1 main image; it
 also checks the **valid GOT memcpy target code pointer** before deriving
-an SDK base (compatibility interposition then fails closed), confirms main
-and nnSdk MOD0 and checks the complete native-call instruction ranges
-before entering them. Unknown images fail closed without
+an SDK base (compatibility interposition then fails closed), and confirms main
+and nnSdk MOD0 before any native call. Identity is the single gate: the
+native-call gadgets are taken as profile RVAs, not re-verified byte-for-byte
+at boot (that replay is an offline test). Unknown images fail closed without
 performing a guessed SDK call. UI layout uses the live window dimensions,
 with offline tests at 1280x720 and 1920x1080.
 
