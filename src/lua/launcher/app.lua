@@ -778,6 +778,9 @@ function M.boot()
     -- os.time, os.date and os.clock answer from the launcher's clock from
     -- here on, so they mean the same on every title (see launcher.stdtime).
     require("launcher.stdtime").install(os,log)
+    -- And a module that does not exist is an error rather than an abort
+    -- (see launcher.stdrequire).
+    require("launcher.stdrequire").install(package)
     console.clock = M.clock
     hooks.install({update=M.tick,status=status,focus=visibility_event,
                    visible=visibility_event,quit=shutdown,

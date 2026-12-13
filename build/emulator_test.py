@@ -509,6 +509,32 @@ def check_timekeeping(host: str, root: Path) -> list[str]:
             "main+worker: wall clock, os.time(), os.date() and os.clock() agree with this host"]
 
 
+def check_missing_module(host: str) -> list[str]:
+    """A module that does not exist must be an error, in every state.
+
+    Untouched, requiring one searches libc paths that name no mount, and on
+    Gravity Circuit that aborts the title. If it still does, this request is
+    the last one the image answers.
+    """
+    chunk = ('local ok, why = pcall(require, "no.such.module.' + secrets.token_hex(4) + '")\n'
+             'return {ok = ok, why = tostring(why):sub(1, 80), path = package.path, '
+             'cpath = package.cpath}')
+    with LauncherClient(host, timeout=20) as rpc:
+        for target in ("worker", "main"):
+            try:
+                answer = rpc.eval(chunk, target=target, timeout=10)
+            except (RpcError, RpcTransportError) as exc:
+                raise TestFailure(f"{target}: requiring a missing module did not return: {exc}") from exc
+            if (not isinstance(answer, dict) or answer.get("ok") is not False
+                    or "not found" not in str(answer.get("why"))
+                    or answer.get("path") != "" or answer.get("cpath") != ""):
+                raise TestFailure(f"{target}: requiring a missing module answered {answer!r}")
+        # And the image is still there afterwards.
+        if rpc.eval("return 1", target="main", timeout=10) != 1:
+            raise TestFailure("main did not answer after a missing module was required")
+    return ["main+worker: a missing module is an ordinary error, and the title survives it"]
+
+
 def find_cli() -> Path | None:
     """The `loverce` binary to exercise: $LOVERCE, a local release build, or PATH."""
     named = os.environ.get("LOVERCE")
@@ -1162,6 +1188,8 @@ def run_case(data: dict, label: str, timeout: int = 150,
         mark("native_and_savedata_probes")
         verdict["checks"].extend(check_timekeeping(case["rpc_host"], root))
         mark("timekeeping")
+        verdict["checks"].extend(check_missing_module(case["rpc_host"]))
+        mark("missing_module")
         cli = find_cli()
         if cli:
             verdict["checks"].extend(check_cli(case["rpc_host"], cli))

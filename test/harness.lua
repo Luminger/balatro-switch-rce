@@ -35,10 +35,34 @@ end
 -- The interpreter's own clock functions. launcher.stdtime replaces them in
 -- any state that boots the launcher, and one interpreter runs every file.
 local REAL_OS = {time = os.time, date = os.date, clock = os.clock}
+-- Likewise the interpreter's module search paths, which launcher.stdrequire
+-- empties.
+local REAL_PATH, REAL_CPATH = package.path, package.cpath
+
+-- On the console a module is found by LÖVE's loader, through
+-- love.filesystem, never through package.path. This stands in for that
+-- loader: it finds the launcher's modules and the tests' own by name, so a
+-- test that has booted the launcher - and with it emptied package.path -
+-- can still require what it has not loaded yet.
+---@param name string
+---@return function|string loader the chunk, or why there is none
+local function source_loader(name)
+    local relative = name:gsub("%.", "/")
+    for _, pattern in ipairs({"src/lua/%s.lua", "src/lua/%s/init.lua", "%s.lua"}) do
+        local chunk = loadfile(pattern:format(relative))
+        if chunk then return chunk end
+    end
+    return "\n\tno launcher or test source for '" .. name .. "'"
+end
+if not rawget(_G, "__HARNESS_LOADER") then
+    table.insert(package.loaders, 2, source_loader)
+    rawset(_G, "__HARNESS_LOADER", true)
+end
 
 ---@return table
 function H.install()
     os.time, os.date, os.clock = REAL_OS.time, REAL_OS.date, REAL_OS.clock
+    package.path, package.cpath = REAL_PATH, REAL_CPATH
     H.files, H.channels, H.threads = {}, {}, {}
     -- What love.timer.getTime() answers. A test moves it to move time.
     H.clock = 1.5
@@ -347,6 +371,7 @@ function H.reset_modules()
                             "launcher.frames", "launcher.frames_ctx", "launcher.threads",
                             "launcher.mem", "launcher.thread_demo", "launcher.passthrough",
                             "launcher.save_commit", "launcher.wallclock", "launcher.stdtime",
+                            "launcher.stdrequire",
                             "launcher.socket", "launcher.offsets", "launcher.resolve", "launcher.awake" }) do
         package.loaded[name] = nil
     end

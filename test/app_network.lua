@@ -188,6 +188,9 @@ return function(T, H)
                   end
                   return #log.lines > 0
               end)())
+        check("a missing module is an error here, not a search through libc",
+              package.path == "" and package.cpath == ""
+              and not pcall(require, "no.such.module"))
         check("os.time() and os.clock() answer from the launcher's clock",
               os.time() == math.floor(assert(log.wall())) and os.clock() == log.uptime())
     end

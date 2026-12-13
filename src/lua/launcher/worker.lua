@@ -291,9 +291,12 @@ function M.receive_config(channel, required, limit)
                     return nil, "incomplete config: missing " .. name
                 end
             end
-            -- Every worker gets main's clock with its config, whatever it
-            -- is for (see launcher.worker_host), and takes it over here,
-            -- before any of its own code can ask what time it is.
+            -- Before any of this worker's own code runs, the two things
+            -- that differ per title are made the same as on main. A missing
+            -- module is an error, not an abort (see launcher.stdrequire).
+            require("launcher.stdrequire").install(package)
+            -- And every worker gets main's clock with its config, whatever
+            -- it is for (see launcher.worker_host), and takes it over here.
             if type(cfg.uptime_zero) == "number" then
                 M.adopt_clock(cfg.uptime_zero, cfg.wall_epoch)
             end
