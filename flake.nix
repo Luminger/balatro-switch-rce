@@ -21,7 +21,7 @@
       # account request blocks indefinitely. Patch ONLY the emulator source;
       # no emulator or title binaries are stored in this repository.
       sessionFixedRyubing = pkgs: pkgs.ryubing.overrideAttrs (old: {
-        patches = (old.patches or []) ++ [ ./tools/ryubing-closed-session.patch ];
+        patches = (old.patches or []) ++ [ ./build/ryubing-closed-session.patch ];
       });
     in
     {
@@ -41,7 +41,7 @@
             # fingerprint cross-check.
             pkgs.luajit
             # Type check over the shipped launcher sources
-            # (tools/check_typed_lua.sh). The annotations are comments to
+            # (build/check_typed_lua.sh). The annotations are comments to
             # the console's LuaJIT 5.1; nothing here is shipped.
             pkgs.lua-language-server
             pkgs.jq

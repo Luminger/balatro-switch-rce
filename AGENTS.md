@@ -3,7 +3,7 @@
 One shared launcher payload serves every supported title (Balatro, Gravity
 Circuit, Gravity Circuit Japan, Arco). Per-image differences live only in two
 registries:
-`src/lua/launcher/offsets.lua` (runtime profiles) and `games.py` (build/JKSV
+`src/lua/launcher/offsets.lua` (runtime profiles) and `build/games.py` (build/JKSV
 metadata). The running image is identified once at boot from its main and
 SDK identity anchors; an unrecognised image is unsupported and stops at
 resolution.
@@ -16,11 +16,11 @@ save writes off), the native-call surface, and the payload `ctx`. It is
 **generated** from the sources:
 
 ```sh
-python3 tools/gen_api_docs.py          # regenerate after changing the surface
-python3 tools/gen_api_docs.py --check  # fail if it is stale
+python3 build/gen_api_docs.py          # regenerate after changing the surface
+python3 build/gen_api_docs.py --check  # fail if it is stale
 ```
 
-Add a public symbol to the `MANIFEST` in `tools/gen_api_docs.py` to document
+Add a public symbol to the `MANIFEST` in `build/gen_api_docs.py` to document
 it; it must carry its `@param`/`@return` contract.
 
 The RPC **wire** protocol (methods, framing, error codes, `host`/`worker`/
@@ -39,9 +39,9 @@ with ones built on those. `test/timekeeping.lua` enforces this.
 
 ```sh
 nix develop -c luajit test/run.lua                    # production Lua suite
-nix develop -c env BL_TEST_ORDER=reverse luajit test/run.lua
-nix develop -c python3 tools/lua_annotation_inventory.py --require-complete
-nix develop -c sh tools/check_typed_lua.sh            # LuaLS types
+nix develop -c env LAUNCHER_TEST_ORDER=reverse luajit test/run.lua
+nix develop -c python3 build/lua_annotation_inventory.py --require-complete
+nix develop -c sh build/check_typed_lua.sh            # LuaLS types
 nix develop -c python3 -m unittest discover -s test -p 'test_*.py'
 ```
 

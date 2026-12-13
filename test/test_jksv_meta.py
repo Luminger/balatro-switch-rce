@@ -3,7 +3,10 @@ import pathlib
 import sys
 import unittest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+_ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
+for _dir in (_ROOT, _ROOT / "build", _ROOT / "clients" / "python"):
+    if str(_dir) not in __import__("sys").path:
+        __import__("sys").path.insert(0, str(_dir))
 import games as game_registry
 import jksv_meta
 

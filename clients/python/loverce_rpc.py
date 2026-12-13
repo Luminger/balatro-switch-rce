@@ -1,12 +1,11 @@
-#!/usr/bin/env python3
 """JSON-RPC 2.0 client for the launcher's RPC server.
 
 Wire: the connection opens with "JSONRPC/1\n", then 4-byte LE length
 + one JSON-RPC 2.0 message per frame, persistent connection.
 
 Library:
-    from launcher_rpc import BlRpcClient, RpcError, RpcTransportError
-    with BlRpcClient("192.168.131.152") as c:
+    from loverce_rpc import LauncherClient, RpcError, RpcTransportError
+    with LauncherClient("192.168.131.152") as c:
         print(c.eval("return 41+1"))          # -> 42
         c.load("fs.svc", open("svc.lua").read())
 
@@ -16,21 +15,13 @@ NEVER retransmits: a call that loses its transport raises RpcTransportError
 carrying the unresolved request; settle() resolves its outcome afterwards
 through the server journal, by request digest.
 
-CLI:
-    launcher_rpc.py <host> [-p port] ping
-    launcher_rpc.py <host> [-p port] eval '<lua chunk>'
-    launcher_rpc.py <host> [-p port] eval-quota <quota> '<lua chunk>'
-    launcher_rpc.py <host> [-p port] load <module-name> <file>
-    launcher_rpc.py <host> [-p port] journal [after-seq]
-    launcher_rpc.py <host> [-p port] call <method> '<json params>'
+This is the scripting client: it has no command line. People use the
+`loverce` binary; tools and language models import this.
 """
 from __future__ import annotations
 
-import argparse
 import json as _json
 import socket
-import time
-import sys
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -155,7 +146,7 @@ def payload_chunk(source: str, args: list[str] | None = None) -> str:
             + lua_args(args or []) + ")\n")
 
 
-class BlRpcClient:
+class LauncherClient:
     def __init__(self, host: str, port: int = DEFAULT_PORT, timeout: float = 15.0):
         self.host = host
         self.port = port
@@ -182,7 +173,7 @@ class BlRpcClient:
             finally:
                 self._sock = None
 
-    def __enter__(self) -> "BlRpcClient":
+    def __enter__(self) -> "LauncherClient":
         self.connect()
         return self
 
@@ -386,87 +377,3 @@ class BlRpcClient:
                         outcome.resolved = False
                 return outcome
         return JournalOutcome({"state": "absent"})
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("host")
-    ap.add_argument("-p", "--port", type=int, default=DEFAULT_PORT)
-    ap.add_argument("-t", "--timeout", type=float, default=15.0)
-    ap.add_argument("command",
-                    choices=["ping", "eval", "eval-file", "eval-quota",
-                             "load", "journal", "call", "attest"])
-    ap.add_argument("args", nargs="*")
-    ap.add_argument("--time", action="store_true",
-                    help="also report what the call cost on the console, "
-                         "measured by the server's own clock")
-    ap.add_argument("--target", choices=("host", "main", "worker"),
-                    help="which Lua state evaluates the chunk; default is "
-                         "the state serving the connection")
-    a = ap.parse_args()
-
-    try:
-        with BlRpcClient(a.host, a.port, a.timeout) as client:
-            if a.command == "ping":
-                print(_json.dumps(client.ping(), indent=2))
-            elif a.command == "eval":
-                if a.time:
-                    params = {"chunk": " ".join(a.args)}
-                    if a.target:
-                        params["target"] = a.target
-                    t0 = time.monotonic()
-                    result, duration = client.timed("eval", params)
-                    trip = time.monotonic() - t0
-                    print(result)
-                    # Both numbers, because the gap between them IS the
-                    # information: it is network and scheduling, not work.
-                    print("console %s   round trip %.1f ms"
-                          % ("%.3f ms" % (duration * 1000)
-                             if duration is not None else "unknown",
-                             trip * 1000),
-                          file=sys.stderr)
-                else:
-                    print(client.eval(" ".join(a.args), target=a.target))
-            elif a.command == "eval-file":
-                if len(a.args) != 1:
-                    ap.error("eval-file <path>")
-                with open(a.args[0], "r", encoding="utf-8") as fh:
-                    print(client.eval(fh.read(), target=a.target))
-            elif a.command == "eval-quota":
-                if len(a.args) < 2:
-                    ap.error("eval-quota <quota> <lua chunk>")
-                print(client.eval(" ".join(a.args[1:]), quota=int(a.args[0]),
-                                  target=a.target))
-            elif a.command == "load":
-                if len(a.args) != 2:
-                    ap.error("load <module-name> <file>")
-                name, path = a.args
-                print(_json.dumps(client.load(name, open(path).read()),
-                                  indent=2))
-            elif a.command == "journal":
-                after = int(a.args[0]) if a.args else 0
-                for entry in client.journal(after):
-                    print(_json.dumps(entry, ensure_ascii=False))
-            elif a.command == "attest":
-                print(_json.dumps(client.attest(), indent=2))
-            elif a.command == "call":
-                if len(a.args) < 1:
-                    ap.error("call <method> [json params]")
-                params = _json.loads(a.args[1]) if len(a.args) > 1 else None
-                print(_json.dumps(client.call(a.args[0], params),
-                                  indent=2, ensure_ascii=False))
-    except RpcError as e:
-        print(f"{e}", file=sys.stderr)
-        if e.data is not None:
-            print(_json.dumps(e.data, indent=2, ensure_ascii=False),
-                  file=sys.stderr)
-        return 1
-    except RpcTransportError as e:
-        print(f"transport error (request NOT re-sent): {e}", file=sys.stderr)
-        return 2
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

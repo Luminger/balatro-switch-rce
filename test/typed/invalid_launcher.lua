@@ -1,5 +1,5 @@
 ---@meta-test
--- NEGATIVE CONTROL for tools/check_typed_lua.sh. This file is deliberately
+-- NEGATIVE CONTROL for build/check_typed_lua.sh. This file is deliberately
 -- wrong and is never shipped, required or run: the checker copies it in on a
 -- second pass and fails if LuaLS does NOT complain about it.
 --

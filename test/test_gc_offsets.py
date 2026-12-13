@@ -155,7 +155,7 @@ GC_CALL_CANDIDATE = (
 
 
 def load_symbol_tool():
-    spec = importlib.util.spec_from_file_location("nso_syms", HERE / "nso_syms.py")
+    spec = importlib.util.spec_from_file_location("nso_syms", HERE / "build" / "nso_syms.py")
     module = importlib.util.module_from_spec(spec)
     assert spec and spec.loader
     spec.loader.exec_module(module)

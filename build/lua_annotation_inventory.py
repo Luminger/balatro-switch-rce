@@ -3,7 +3,7 @@
 
 This is a line-oriented declaration gate, not a parser or a type checker:
 comments/string literals can confuse it. LuaLS checks launcher source types
-in tools/check_typed_lua.sh. --require-complete refuses ANY untyped function.
+in build/check_typed_lua.sh. --require-complete refuses ANY untyped function.
 """
 
 from __future__ import annotations

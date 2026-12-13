@@ -30,7 +30,7 @@ end
 local ffi, sdk = love.ffi.raw, info.sdk_base
 
 local function want(name)
-    for _, prefix in ipairs({"bl.", "launcher."}) do
+    for _, prefix in ipairs({"launcher."}) do
         local ok, mod = pcall(require, prefix .. name)
         if ok and type(mod) == "table" then return mod end
     end

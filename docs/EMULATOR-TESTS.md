@@ -117,9 +117,9 @@ display fails its vanilla title baseline, choose the OpenGL host backend in
 your private emulator template; do not turn off that failure gate.
 
 ```sh
-nix develop .#emulator -c python3 tools/emulator_test.py \
+nix develop .#emulator -c python3 build/emulator_test.py \
   --profile .emulator-local/profile.json plan
-nix develop .#emulator -c python3 tools/emulator_test.py \
+nix develop .#emulator -c python3 build/emulator_test.py \
   --profile .emulator-local/profile.json run balatro-base
 ```
 
@@ -209,7 +209,7 @@ faults were isolated:
   then hang. This is an emulator
   fault, **not** a difference between the Balatro images: both now declare the
   same account offsets. The one-line
-  [`tools/ryubing-closed-session.patch`](../tools/ryubing-closed-session.patch)
+  [`build/ryubing-closed-session.patch`](../build/ryubing-closed-session.patch)
   removes this spurious condition; `flake.nix` builds the patched emulator
   and provides it in `.#emulator` without shipping the emulator binary.
 - With that emulator fault removed, save-space IPC exposed a **launcher
@@ -245,10 +245,10 @@ run the **normal integration chain** with a private capture and visually
 review its ignored screenshot first:
 
 ```sh
-nix develop .#emulator -c python3 tools/screenshot.py capture \
+nix develop .#emulator -c python3 build/screenshot.py capture \
   --profile .emulator-local/profile.json --case balatro-update
 # Inspect the reported private image and passed verdict. Only then:
-nix develop -c python3 tools/screenshot.py promote \
+nix develop -c python3 build/screenshot.py promote \
   .emulator-local/runs/<reviewed-run> --reviewed --replace
 ```
 
@@ -265,4 +265,4 @@ original game pixels.
 The offline tests (`test/run.lua` and `python3 -m unittest discover -s test`)
 run without an emulator or private inputs; exact-image gates still require
 user-provided flat image dumps. Emulator tests are **opt-in** and never run
-implicitly as part of `build.py`.
+implicitly as part of `build/build.py`.

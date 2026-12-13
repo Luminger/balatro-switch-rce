@@ -11,11 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ApiDocsTests(unittest.TestCase):
     def test_launcher_api_doc_is_up_to_date(self):
-        proc = subprocess.run([sys.executable, "tools/gen_api_docs.py", "--check"],
+        proc = subprocess.run([sys.executable, "build/gen_api_docs.py", "--check"],
                               cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0,
                          proc.stdout + proc.stderr +
-                         "\nrun tools/gen_api_docs.py to regenerate")
+                         "\nrun build/gen_api_docs.py to regenerate")
 
     def test_doc_documents_the_save_log_switch(self):
         doc = (ROOT / "docs" / "LAUNCHER-API.md").read_text()

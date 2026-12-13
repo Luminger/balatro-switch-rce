@@ -56,7 +56,7 @@ class TimeOffsetTests(unittest.TestCase):
                 self.assertGreater(now, initialized, game)
 
     def test_declared_offsets_are_the_exported_sdk_symbols(self):
-        spec = importlib.util.spec_from_file_location("nso_syms", ROOT / "nso_syms.py")
+        spec = importlib.util.spec_from_file_location("nso_syms", ROOT / "build" / "nso_syms.py")
         assert spec and spec.loader
         tool = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(tool)

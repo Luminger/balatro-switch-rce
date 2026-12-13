@@ -11,7 +11,10 @@ import unittest
 import zipfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+_ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
+for _dir in (_ROOT, _ROOT / "build", _ROOT / "clients" / "python"):
+    if str(_dir) not in __import__("sys").path:
+        __import__("sys").path.insert(0, str(_dir))
 
 import games as game_registry
 import install_save

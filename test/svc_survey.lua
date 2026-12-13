@@ -4,7 +4,7 @@
 return function(T)
     local check = T.check
     local ffi = require("ffi")
-    local survey = dofile("svc_survey.lua")
+    local survey = dofile("test/hardware/svc_survey.lua")
     local names = survey.names()
     check("27 unique allowlisted SVCs", #names == 27)
     check("unknown SVC refused before any native call",

@@ -14,7 +14,7 @@ hardware); this tool provides the rest:
     module - and `sdk_base = got_value - export_offset` gives us that
     module's base without walking rtld's structures at all.
 
-Input is a flat image from tools/nsoflat.py (file offset == vaddr), so every
+Input is a flat image (file offset == vaddr), so every
 offset printed is directly usable as `base + offset`.
 
 Usage:

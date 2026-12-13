@@ -36,9 +36,11 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "build"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "clients" / "python"))
 import games as game_registry
 import jksv_meta
-from launcher_rpc import BlRpcClient, RpcError
+from loverce_rpc import LauncherClient, RpcError
 
 HERE = Path(__file__).resolve().parent
 META = ".nx_save_meta.bin"
@@ -180,7 +182,7 @@ def lua_string(data: bytes) -> str:
     return "[==[" + base64.b64encode(data).decode("ascii") + "]==]"
 
 
-def stage(client: BlRpcClient, verbose: bool = True) -> None:
+def stage(client: LauncherClient, verbose: bool = True) -> None:
     """Push the console side into the running VM."""
     for name in STAGED:
         source = (HERE / "src" / "lua" / "launcher" / f"{name}.lua").read_text()
@@ -235,7 +237,7 @@ return table.concat(out, "\\n")
 """
 
 
-def survey(client: BlRpcClient) -> tuple[dict, list[dict]]:
+def survey(client: LauncherClient) -> tuple[dict, list[dict]]:
     """Ask the console for its title identity and its accounts."""
     reply = client.eval(SURVEY, target="main", timeout=20)
     if not isinstance(reply, str) or reply.startswith("ERR"):
@@ -261,7 +263,7 @@ def survey(client: BlRpcClient) -> tuple[dict, list[dict]]:
     return title, records
 
 
-def write_batch(client: BlRpcClient, uid: str, running_uid: str, archive: Archive,
+def write_batch(client: LauncherClient, uid: str, running_uid: str, archive: Archive,
                 batch: list[Job]) -> list[str]:
     """Write one batch of slices and commit it."""
     pieces = [
@@ -297,7 +299,7 @@ def write_batch(client: BlRpcClient, uid: str, running_uid: str, archive: Archiv
     return reply.splitlines()
 
 
-def verify(client: BlRpcClient, uid: str, running_uid: str, archive: Archive,
+def verify(client: LauncherClient, uid: str, running_uid: str, archive: Archive,
            paths: list[str]) -> list[str]:
     """Read back each file and compare its CRC-32 with the host's."""
     pieces = [
@@ -367,7 +369,7 @@ def main() -> int:
         print(f"archive {archive.path.name}: {archive.game}, identity {archive.identity!r}, "
               f"{len(archive.files)} file(s), {archive.total} bytes")
 
-    with BlRpcClient(args.host, args.port, 20) as client:
+    with LauncherClient(args.host, args.port, 20) as client:
         build = client.attest().get("build", "?")
         print(f"console build {build}")
         print("staging the console side:")

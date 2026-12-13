@@ -6,8 +6,11 @@ import sys
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-import launcher_rpc
+_ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
+for _dir in (_ROOT, _ROOT / "build", _ROOT / "clients" / "python"):
+    if str(_dir) not in __import__("sys").path:
+        __import__("sys").path.insert(0, str(_dir))
+import loverce_rpc
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -47,17 +50,17 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(lua.returncode, 0, lua.stderr)
         expected = lua.stdout.split()
         for src, want in zip(vectors, expected):
-            self.assertEqual(launcher_rpc.fnv32a(src.encode()), want,
+            self.assertEqual(loverce_rpc.fnv32a(src.encode()), want,
                              f"digest mismatch for {src[:30]!r}")
 
     def test_frame_round_trip(self):
-        self.assertEqual(launcher_rpc.frame(b""), b"\x00\x00\x00\x00")
-        self.assertEqual(launcher_rpc.frame(b"abc"), b"\x03\x00\x00\x00abc")
+        self.assertEqual(loverce_rpc.frame(b""), b"\x00\x00\x00\x00")
+        self.assertEqual(loverce_rpc.frame(b"abc"), b"\x03\x00\x00\x00abc")
 
 
 class CallTests(unittest.TestCase):
     def _client_with_replies(self, replies):
-        client = launcher_rpc.BlRpcClient("127.0.0.1")
+        client = loverce_rpc.LauncherClient("127.0.0.1")
         sock = mock.MagicMock()
         sent = []
 
@@ -65,7 +68,7 @@ class CallTests(unittest.TestCase):
             sent.append(data)
 
         sock.sendall.side_effect = sendall
-        reads = [launcher_rpc.frame(r.encode()) for r in replies]
+        reads = [loverce_rpc.frame(r.encode()) for r in replies]
         flat = b"".join(reads)
         pos = [0]
 
@@ -77,7 +80,7 @@ class CallTests(unittest.TestCase):
             return chunk
 
         sock.recv.side_effect = recv
-        with mock.patch.object(launcher_rpc.socket, "create_connection",
+        with mock.patch.object(loverce_rpc.socket, "create_connection",
                               return_value=sock):
             client.connect()
         return client, sock, sent
@@ -87,12 +90,12 @@ class CallTests(unittest.TestCase):
         client, sock, sent = self._client_with_replies([json.dumps(reply)])
         self.assertEqual(client.eval("return 41+1"), 42)
         # wire: magic once, then one frame with the exact request json
-        self.assertEqual(sent[0], launcher_rpc.OPENER)
+        self.assertEqual(sent[0], loverce_rpc.OPENER)
         request = json.loads(sent[1][4:].decode())
         self.assertEqual(request["method"], "eval")
         self.assertEqual(request["params"]["chunk"], "return 41+1")
         self.assertNotIn("quota", request["params"])
-        pending_digest = launcher_rpc.fnv32a(sent[1][4:])
+        pending_digest = loverce_rpc.fnv32a(sent[1][4:])
         self.assertEqual(len(pending_digest), 8)
 
     def test_error_taxonomy(self):
@@ -100,7 +103,7 @@ class CallTests(unittest.TestCase):
             "code": 101, "message": "boom",
             "data": {"traceback": "...", "output": None}}}
         client, _, _ = self._client_with_replies([json.dumps(reply)])
-        with self.assertRaises(launcher_rpc.RpcError) as ctx:
+        with self.assertRaises(loverce_rpc.RpcError) as ctx:
             client.eval("error('boom')")
         self.assertEqual(ctx.exception.code, 101)
         self.assertEqual(ctx.exception.data["traceback"], "...")
@@ -110,25 +113,25 @@ class CallTests(unittest.TestCase):
         client, sock, sent = self._client_with_replies([])
         # no reply ever arrives: recv raises ConnectionResetError inside
         with mock.patch.object(client, "_read_reply",
-                               side_effect=launcher_rpc.RpcTransportError("recv: reset")):
-            with self.assertRaises(launcher_rpc.RpcTransportError) as ctx:
+                               side_effect=loverce_rpc.RpcTransportError("recv: reset")):
+            with self.assertRaises(loverce_rpc.RpcTransportError) as ctx:
                 client.eval("return 1")
         pending = ctx.exception.request
         self.assertIsNotNone(pending)
         self.assertEqual(pending.method, "eval")
         self.assertEqual(pending.digest,
-                         launcher_rpc.fnv32a(sent[1][4:]))
+                         loverce_rpc.fnv32a(sent[1][4:]))
 
     def test_settle_resolves_from_journal_head(self):
         request = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
         payload = json.dumps(request).encode()
         head = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"seq": 7}})
-        entries = [{"seq": 1, "digest": launcher_rpc.fnv32a(payload),
+        entries = [{"seq": 1, "digest": loverce_rpc.fnv32a(payload),
                     "state": "done", "code": 0, "head": head}]
         reply = {"jsonrpc": "2.0", "id": 1, "result": entries}
         client, _, _ = self._client_with_replies([json.dumps(reply)])
-        pending = launcher_rpc.PendingRequest(id=1, method="ping", params=None,
-                                        digest=launcher_rpc.fnv32a(payload))
+        pending = loverce_rpc.PendingRequest(id=1, method="ping", params=None,
+                                        digest=loverce_rpc.fnv32a(payload))
         outcome = client.settle(pending)
         self.assertTrue(outcome.resolved)
         self.assertEqual(outcome.result["result"]["seq"], 7)
@@ -138,7 +141,7 @@ class CallTests(unittest.TestCase):
         entries = [{"seq": 1, "digest": "deadbeefdeadbeef", "state": "running"}]
         reply = {"jsonrpc": "2.0", "id": 1, "result": entries}
         client, _, _ = self._client_with_replies([json.dumps(reply)])
-        pending = launcher_rpc.PendingRequest(id=1, method="eval", params=None,
+        pending = loverce_rpc.PendingRequest(id=1, method="eval", params=None,
                                         digest="0000000000000000")
         outcome = client.settle(pending)
         self.assertEqual(outcome.state, "absent")
@@ -151,7 +154,7 @@ class PayloadTests(unittest.TestCase):
     SOURCE = 'return {\n    payload = "x",\n    run = function() return "]]" end,\n}'
 
     def test_source_is_embedded_verbatim(self):
-        chunk = launcher_rpc.payload_chunk(self.SOURCE)
+        chunk = loverce_rpc.payload_chunk(self.SOURCE)
         # Wrapped as a function body, never quoted: a payload containing
         # Lua's own string delimiters cannot break out of the chunk.
         self.assertIn(self.SOURCE, chunk)
@@ -161,20 +164,20 @@ class PayloadTests(unittest.TestCase):
     def test_payload_keeps_its_own_line_numbers(self):
         # One wrapper line before the source, so a reported line number is
         # the payload's line plus one and stays trivially correctable.
-        chunk = launcher_rpc.payload_chunk(self.SOURCE)
+        chunk = loverce_rpc.payload_chunk(self.SOURCE)
         self.assertEqual(chunk.splitlines().index(self.SOURCE.splitlines()[0]), 1)
 
     def test_arguments_render_as_lua_strings(self):
-        self.assertEqual(launcher_rpc.lua_args([]), "{}")
-        self.assertEqual(launcher_rpc.lua_args(["lines"]), '{"lines"}')
-        self.assertEqual(launcher_rpc.lua_args(["a", "b"]), '{"a", "b"}')
+        self.assertEqual(loverce_rpc.lua_args([]), "{}")
+        self.assertEqual(loverce_rpc.lua_args(["lines"]), '{"lines"}')
+        self.assertEqual(loverce_rpc.lua_args(["a", "b"]), '{"a", "b"}')
         # Quotes, backslashes and newlines are escaped, so an argument
         # cannot terminate the literal and inject Lua.
-        self.assertEqual(launcher_rpc.lua_args(['he said "hi"']),
+        self.assertEqual(loverce_rpc.lua_args(['he said "hi"']),
                          '{"he said \\"hi\\""}')
-        self.assertEqual(launcher_rpc.lua_args(["back\\slash"]),
+        self.assertEqual(loverce_rpc.lua_args(["back\\slash"]),
                          '{"back\\\\slash"}')
-        self.assertEqual(launcher_rpc.lua_args(["two\nlines"]), '{"two\\nlines"}')
+        self.assertEqual(loverce_rpc.lua_args(["two\nlines"]), '{"two\\nlines"}')
 
     def test_bundled_payloads_are_wrappable(self):
         root = pathlib.Path(__file__).resolve().parents[1]
@@ -182,16 +185,16 @@ class PayloadTests(unittest.TestCase):
         self.assertTrue(found, "no bundled payloads found")
         for path in found:
             with self.subTest(payload=path.name):
-                chunk = launcher_rpc.payload_chunk(path.read_text(), ["arg"])
+                chunk = loverce_rpc.payload_chunk(path.read_text(), ["arg"])
                 self.assertIn("invoke(spec, {\"arg\"})", chunk)
 
     def test_payloads_run_on_the_main_thread(self):
         # A worker's log and fingerprint modules are stubs, so a payload
         # evaluated there would report from the wrong state.
-        self.assertEqual(launcher_rpc.PAYLOAD_TARGET, "main")
+        self.assertEqual(loverce_rpc.PAYLOAD_TARGET, "main")
         sent = {}
 
-        class Client(launcher_rpc.BlRpcClient):
+        class Client(loverce_rpc.LauncherClient):
             def __init__(self):
                 pass
 
@@ -218,7 +221,7 @@ class TimingTests(unittest.TestCase):
     thing, which is the whole reason these exist.
     """
 
-    class FakeClient(launcher_rpc.BlRpcClient):
+    class FakeClient(loverce_rpc.LauncherClient):
         def __init__(self, entries, seq=10):
             self._entries = entries
             self._seq = seq

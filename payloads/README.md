@@ -60,7 +60,7 @@ escaped and a syntax error is reported against the payload's own lines.
 
 ## Not payloads
 
-- `tools/screenshot.py` has the emulator save a screenshot of the real
+- `build/screenshot.py` has the emulator save a screenshot of the real
   launcher's guest framebuffer (`capture`) and publishes a manually reviewed
   one as `docs/screenshot.png` (`promote --reviewed`). It is not a payload
   and not an off-target renderer.

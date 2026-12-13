@@ -44,7 +44,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 META = ".nx_save_meta.bin"
 
 
@@ -69,13 +69,13 @@ def syntax_check(files: list[Path]) -> None:
 def run_tests() -> None:
     lj = luajit()
     if lj:
-        p = subprocess.run([lj, "test/run.lua"], cwd=HERE, capture_output=True, text=True)
+        p = subprocess.run([lj, "test/run.lua"], cwd=ROOT, capture_output=True, text=True)
         tail = (p.stdout or "").strip().splitlines()[-1:] or ["(no output)"]
         print(f"  tests: {tail[0]}")
         if p.returncode != 0:
             raise SystemExit("tests failed; refusing to build\n" + p.stdout)
     p = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "test", "-p", "test_*.py"],
-                       cwd=HERE, capture_output=True, text=True)
+                       cwd=ROOT, capture_output=True, text=True)
     if p.returncode != 0:
         raise SystemExit("metadata tests failed; refusing to build\n" + p.stdout + p.stderr)
     print("  metadata tests: passed")
@@ -118,11 +118,11 @@ def annotation_gate() -> None:
     checker validates launcher source types, while this inventory keeps
     test callbacks and mocks from regressing to untyped declarations.
     """
-    script = HERE / "tools" / "lua_annotation_inventory.py"
+    script = ROOT / "build" / "lua_annotation_inventory.py"
     if not script.is_file():
         raise SystemExit("Lua annotation gate script is missing")
     out = subprocess.run([sys.executable, str(script), "--require-complete"],
-                         cwd=HERE, capture_output=True, text=True)
+                         cwd=ROOT, capture_output=True, text=True)
     if out.returncode != 0:
         print(out.stdout.strip())
         raise SystemExit("untyped Lua function declarations; annotate every function")
@@ -145,7 +145,7 @@ def check_identity(game: game_registry.Game) -> None:
     registry_path = game.src / "launcher" / "offsets.lua"
     if not registry_path.is_file():
         raise SystemExit(f"{game.id} ships no launcher/offsets.lua")
-    src_dir = game.src.relative_to(HERE).as_posix()
+    src_dir = game.src.relative_to(ROOT).as_posix()
     driver = f"""
 package.path = "{src_dir}/?.lua;" .. package.path
 local registry = require("launcher.offsets")
@@ -191,7 +191,7 @@ def crosscheck(game: game_registry.Game, files: dict[str, Path], expect: str) ->
         return
     rels = sorted(r for r in files if r.endswith((".lua", ".ttf")))
     listing = ", ".join('"%s"' % r for r in rels)
-    src_dir = game.src.relative_to(HERE).as_posix()
+    src_dir = game.src.relative_to(ROOT).as_posix()
     driver = f"""
 package.path = "{src_dir}/?.lua;" .. package.path
 local paths = {{{listing}}}
@@ -220,7 +220,7 @@ love = {{ filesystem = {{
 local id = require("launcher.fingerprint").compute()
 io.write(id)
 """
-    proc = subprocess.run([lj, "-e", driver], capture_output=True, text=True, cwd=HERE)
+    proc = subprocess.run([lj, "-e", driver], capture_output=True, text=True, cwd=ROOT)
     got = (proc.stdout or "").strip()
     if proc.returncode != 0 or got != expect:
         raise SystemExit(

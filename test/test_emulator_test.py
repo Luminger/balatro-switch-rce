@@ -13,7 +13,7 @@ from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("emulator_test", ROOT / "tools/emulator_test.py")
+SPEC = importlib.util.spec_from_file_location("emulator_test", ROOT / "build/emulator_test.py")
 assert SPEC and SPEC.loader
 runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
@@ -266,7 +266,7 @@ class ProfileTests(unittest.TestCase):
         # unavailable" branch is driven with a synthetic profile that lacks
         # one feature rather than a real image.
         synthetic = {name: name != "service" for name in runner.FEATURES}
-        with mock.patch.object(runner, "BlRpcClient", return_value=client), \
+        with mock.patch.object(runner, "LauncherClient", return_value=client), \
              mock.patch.object(runner, "probe_chunk", side_effect=lambda name: name), \
              mock.patch.dict(runner.PROFILE_FEATURES, {"synthetic": synthetic}):
             client.eval.side_effect = lambda name, **_: {
@@ -295,7 +295,7 @@ class ProfileTests(unittest.TestCase):
                 "sdk_resolved": True} if name == "image" else {}),
             **({"barrier_offset": 0x12B004} if name == "sync" else {}),
         }
-        with mock.patch.object(runner, "BlRpcClient", return_value=client), \
+        with mock.patch.object(runner, "LauncherClient", return_value=client), \
              mock.patch.object(runner, "probe_chunk", side_effect=lambda name: name):
             checks = runner.check_live_probes("127.0.0.1", "arco-v0+v1.2.0", "either")
         self.assertTrue(any(line.startswith("worker/image:") for line in checks))
@@ -329,12 +329,12 @@ class ProfileTests(unittest.TestCase):
         client.ping.return_value = {"host": "main"}
         client.eval.side_effect = ["balatro-1.0.1f", "balatro", False, "serving", True, 42,
                                    {"w": 1280, "h": 720}]
-        with mock.patch.object(runner, "BlRpcClient", return_value=client):
+        with mock.patch.object(runner, "LauncherClient", return_value=client):
             checks = runner.wait_for_rpc(process, "127.0.0.1", "expected",
                                          "balatro-1.0.1f", "balatro", float("inf"))
         self.assertEqual(len(checks), 1)
         client.attest.return_value = {"build": "stale"}
-        with mock.patch.object(runner, "BlRpcClient", return_value=client):
+        with mock.patch.object(runner, "LauncherClient", return_value=client):
             with self.assertRaises(runner.TestFailure):
                 runner.wait_for_rpc(process, "127.0.0.1", "expected",
                                     "balatro-1.0.1f", "balatro", float("inf"))

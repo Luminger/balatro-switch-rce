@@ -4,7 +4,10 @@ import sys
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+_ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
+for _dir in (_ROOT, _ROOT / "build", _ROOT / "clients" / "python"):
+    if str(_dir) not in __import__("sys").path:
+        __import__("sys").path.insert(0, str(_dir))
 import rpc
 
 
@@ -22,7 +25,7 @@ class CliTests(unittest.TestCase):
         client = mock.MagicMock()
         client.eval.return_value = "42"
         client.__enter__.return_value = client
-        with mock.patch.object(rpc, "BlRpcClient", return_value=client):
+        with mock.patch.object(rpc, "LauncherClient", return_value=client):
             code, out, err = self._run(["127.0.0.1", "return 41+1"])
         self.assertEqual(code, 0)
         self.assertIn("42", out)
@@ -32,7 +35,7 @@ class CliTests(unittest.TestCase):
         client = mock.MagicMock()
         client.eval.return_value = {"a": [1, 2]}
         client.__enter__.return_value = client
-        with mock.patch.object(rpc, "BlRpcClient", return_value=client):
+        with mock.patch.object(rpc, "LauncherClient", return_value=client):
             code, out, _ = self._run(["127.0.0.1", "return {}"])
         self.assertEqual(code, 0)
         self.assertIn('"a"', out)
@@ -43,7 +46,7 @@ class CliTests(unittest.TestCase):
         client.__enter__.return_value = client
         path = pathlib.Path("/tmp/whatever.lua")
         with mock.patch.object(pathlib.Path, "read_text", return_value="return {}"):
-            with mock.patch.object(rpc, "BlRpcClient", return_value=client):
+            with mock.patch.object(rpc, "LauncherClient", return_value=client):
                 code, out, _ = self._run(["127.0.0.1", "--file", str(path),
                                           "--as", "exp.mod"])
         self.assertEqual(code, 0)
@@ -54,7 +57,7 @@ class CliTests(unittest.TestCase):
         client = mock.MagicMock()
         client.eval.side_effect = rpc.RpcError(101, "boom", {"traceback": "tb"})
         client.__enter__.return_value = client
-        with mock.patch.object(rpc, "BlRpcClient", return_value=client):
+        with mock.patch.object(rpc, "LauncherClient", return_value=client):
             code, out, err = self._run(["127.0.0.1", "error('boom')"])
         self.assertEqual(code, 1)
         self.assertIn("rpc error 101", err)
@@ -64,13 +67,13 @@ class CliTests(unittest.TestCase):
         client = mock.MagicMock()
         client.eval.side_effect = rpc.RpcTransportError("recv: reset")
         client.__enter__.return_value = client
-        with mock.patch.object(rpc, "BlRpcClient", return_value=client):
+        with mock.patch.object(rpc, "LauncherClient", return_value=client):
             code, out, err = self._run(["127.0.0.1", "return 1"])
         self.assertEqual(code, 2)
         self.assertIn("NOT re-sent", err)
 
     def test_removed_relaunch_option_never_connects(self) -> None:
-        with mock.patch.object(rpc, "BlRpcClient") as ctor:
+        with mock.patch.object(rpc, "LauncherClient") as ctor:
             with self.assertRaises(SystemExit):
                 self._run(["127.0.0.1", "--os-relaunch"])
             ctor.assert_not_called()

@@ -35,7 +35,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from launcher_rpc import BlRpcClient, RpcError
+sys.path.insert(0, str(Path(__file__).resolve().parent / "clients" / "python"))
+from loverce_rpc import LauncherClient, RpcError
 
 HERE = Path(__file__).resolve().parent
 
@@ -97,7 +98,7 @@ def main() -> int:
             print(f"  {name:48} {path}")
         return 0
 
-    with BlRpcClient(args.host, args.port, 300) as client:
+    with LauncherClient(args.host, args.port, 300) as client:
         build = client.attest().get("build", "?")
         print(f"console build {build}")
         for name, path in items:

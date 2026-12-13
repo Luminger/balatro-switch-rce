@@ -11,8 +11,8 @@ import unittest
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
-SPEC = importlib.util.spec_from_file_location("live_screenshot", ROOT / "tools/screenshot.py")
+sys.path.insert(0, str(ROOT / "build"))
+SPEC = importlib.util.spec_from_file_location("live_screenshot", ROOT / "build/screenshot.py")
 assert SPEC and SPEC.loader
 screenshot = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(screenshot)

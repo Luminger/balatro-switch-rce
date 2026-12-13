@@ -9,7 +9,7 @@ links this app ID to the JP digital store, and the
 An untested JP download or later update still needs to match the pinned
 **code image**; a title ID alone is not proof of byte identity.
 The launcher is one shared tree under `src/lua/`; edition-specific metadata
-lives in [`games.py`](../../games.py) and exact-image profiles in
+lives in [`build/games.py`](../../build/games.py) and exact-image profiles in
 [`src/lua/launcher/offsets.lua`](../../src/lua/launcher/offsets.lua).
 
 ## Origin
@@ -98,8 +98,8 @@ hardware verification of the Japanese-edition launcher.
 ## Build
 
 ```sh
-python3 build.py --game gravity-circuit      -o love2d-gravcirc-eshop.zip
-python3 build.py --game gravity-circuit-japan -o love2d-gravcirc-japan.zip
+python3 build/build.py --game gravity-circuit      -o love2d-gravcirc-eshop.zip
+python3 build/build.py --game gravity-circuit-japan -o love2d-gravcirc-japan.zip
 ```
 
 Both outputs carry the **same** `.Gravity Circuit/` launcher payload. Their

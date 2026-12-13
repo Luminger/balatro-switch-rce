@@ -121,14 +121,14 @@ for the quirks is in
 | Gravity Circuit (Japan)      | `gravity-circuit-japan`  | `010030F01AF7E000` (1.0.8)                 | 1.0.8 cartridge owned; emulator-tested      |
 | Arco                         | `arco`                   | `0100E6601ACB6000` / `...6800` (v0, v1.1.0, v1.2.0*) | Switch 1 unified; Switch 2 on earlier port |
 
-Titles are declared in [`games.py`](games.py) and images in
+Titles are declared in [`build/games.py`](build/games.py) and images in
 [`src/lua/launcher/offsets.lua`](src/lua/launcher/offsets.lua). Adding a title is
 one entry in each: the application id, save sizes and save identity, plus a
 profile naming that image's `present`/`got_memcpy` RVAs and SDK offsets.
 There is no per-title Lua, no vendored tree and no fork.
 
 The save sizes determine the archive's metadata; the identity is the
-archive prefix. `build.py` refuses a game with no native image profile and
+archive prefix. `build/build.py` refuses a game with no native image profile and
 cross-checks the prefix and application ID against its profiles. At runtime
 the **executable code signature**, not a save label, selects the image;
 a save identity is not independent proof of which code is running.
@@ -161,10 +161,10 @@ metamethod guard their forks had dropped.
 Enter the development shell and build a title's archive:
 
 ```sh
-nix develop -c python3 build.py -o love2d-balatro.zip                            # default
-nix develop -c python3 build.py --game gravity-circuit      -o love2d-gravcirc-eshop.zip
-nix develop -c python3 build.py --game gravity-circuit-japan -o love2d-gravcirc-japan.zip
-nix develop -c python3 build.py --game arco                 -o love2d-arco.zip
+nix develop -c python3 build/build.py -o love2d-balatro.zip                            # default
+nix develop -c python3 build/build.py --game gravity-circuit      -o love2d-gravcirc-eshop.zip
+nix develop -c python3 build/build.py --game gravity-circuit-japan -o love2d-gravcirc-japan.zip
+nix develop -c python3 build/build.py --game arco                 -o love2d-arco.zip
 ```
 
 All four supported editions contain the **same payload**; they differ
@@ -196,7 +196,7 @@ The opt-in, private-profile emulator integration runner is described in
 title before testing the launcher. Both Balatro images, Arco v0 and v1.1.0,
 and the Western v0 and Japanese 1.0.8 Gravity Circuit images passed
 worker-hosted RPC/FTP, account-survey, stress and rebind checks in a patched
-Ryujinx-derived emulator (`tools/ryubing-closed-session.patch`). A
+Ryujinx-derived emulator (`build/ryubing-closed-session.patch`). A
 shared-launcher **hardware** check on the Japanese cartridge remains
 outstanding, and the Western 1.2.1 and Arco 1.2.0 updates were not locally
 rerun (*Arco v1.2.0 remains the porter's image claim*). Emulator observations

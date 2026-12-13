@@ -23,12 +23,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 
 # The shared payload. These are deliberately not per-game knobs: a title
 # that needed different launcher sources would be a fork, which is what this
 # registry exists to avoid.
-SRC = HERE / "src" / "lua"
+SRC = ROOT / "src" / "lua"
 # The entry points a LÖVE title loads first. Both are shipped to every
 # title: conf.lua runs before main.lua and is where window 0x0 selects the
 # console's native resolution, and main.lua shadows the game's own so it

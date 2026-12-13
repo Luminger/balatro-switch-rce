@@ -26,10 +26,11 @@ import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "build"))
+sys.path.insert(0, str(ROOT / "clients" / "python"))
 import build  # noqa: E402
 import games  # noqa: E402
-from launcher_rpc import BlRpcClient, RpcError, RpcTransportError, OPENER, frame  # noqa: E402
+from loverce_rpc import LauncherClient, RpcError, RpcTransportError, OPENER, frame  # noqa: E402
 
 # Per-image capability expectations are independent of what a running image
 # reports. Missing an offset cannot silently turn a release feature into an
@@ -281,7 +282,7 @@ def wait_for_rpc(process: subprocess.Popen, host: str, build_id: str,
         if process.poll() is not None:
             raise TestFailure("emulator exited before RPC became ready")
         try:
-            with BlRpcClient(host, timeout=2) as rpc:
+            with LauncherClient(host, timeout=2) as rpc:
                 attested = rpc.attest()
                 if attested.get("build") != build_id:
                     raise TestFailure("RPC answered with a DIFFERENT archive fingerprint")
@@ -336,7 +337,7 @@ def check_live_probes(host: str, profile: str, rpc_mode: str,
                       record=None, build_id: str | None = None, timing=None) -> list[str]:
     expected = PROFILE_FEATURES[profile]
     checks = []
-    with BlRpcClient(host, timeout=30) as rpc:
+    with LauncherClient(host, timeout=30) as rpc:
         actual_mode = rpc.ping().get("host") if rpc_mode == "either" else rpc_mode
         if actual_mode not in ("main", "worker"):
             raise TestFailure("RPC did not identify its actual serving VM")
@@ -381,7 +382,7 @@ def check_live_probes(host: str, profile: str, rpc_mode: str,
 
 def check_account_session_reuse(host: str, record) -> None:
     """Two identical benign reads isolate closed-session lifecycle from GetProfile."""
-    with BlRpcClient(host, timeout=20) as rpc:
+    with LauncherClient(host, timeout=20) as rpc:
         for attempt in (1, 2):
             try:
                 result = rpc.eval(probe_chunk("account_count_ipc"), target="main", timeout=12)
@@ -481,7 +482,7 @@ def check_timekeeping(host: str, root: Path) -> list[str]:
     guest_offset = float(json.loads((root / "Config.json").read_text())
                          .get("system_time_offset", 0))
     samples = []
-    with BlRpcClient(host, timeout=15) as rpc:
+    with LauncherClient(host, timeout=15) as rpc:
         def read(target: str) -> None:
             before, host_before = time.monotonic(), time.time()
             try:
@@ -506,7 +507,7 @@ def check_timekeeping(host: str, root: Path) -> list[str]:
 
 
 def check_rpc_protocol(host: str, mode: str) -> list[str]:
-    with BlRpcClient(host, timeout=25) as rpc:
+    with LauncherClient(host, timeout=25) as rpc:
         actual_mode = rpc.ping().get("host") if mode == "either" else mode
         if actual_mode not in ("main", "worker"):
             raise TestFailure("RPC quota probe has no serving VM")
@@ -636,7 +637,7 @@ def check_ftp(host: str, staged: dict[str, bytes],
             if bytes(echoed) != probe or ftp.size(probe_name) != len(probe):
                 raise TestFailure("FTP transfer or SIZE differed")
             mark("peer_passive_readback_and_size")
-            with BlRpcClient(host, timeout=25) as rpc:
+            with LauncherClient(host, timeout=25) as rpc:
                 observed = rpc.eval('local v=love.filesystem.getInfo("' + probe_name + '");'
                                     'return v and v.size', target="main", timeout=10)
                 if observed != len(probe):
@@ -645,7 +646,7 @@ def check_ftp(host: str, staged: dict[str, bytes],
         finally:
             ftp.delete(probe_name)
         mark("delete")
-        with BlRpcClient(host, timeout=25) as rpc:
+        with LauncherClient(host, timeout=25) as rpc:
             if rpc.eval('return love.filesystem.getInfo("' + probe_name + '") == nil',
                         target="main", timeout=10) is not True:
                 raise TestFailure("FTP deletion was not visible to main VM")
@@ -656,7 +657,7 @@ def check_ftp(host: str, staged: dict[str, bytes],
 def check_rebind(process: subprocess.Popen, root: Path, case: dict,
                  identity: str, build_id: str, staged: dict[str, bytes],
                  logs: tuple[Path, ...]) -> list[str]:
-    with BlRpcClient(case["rpc_host"], timeout=15) as rpc:
+    with LauncherClient(case["rpc_host"], timeout=15) as rpc:
         try:
             rpc.eval("love.focus(false);love.focus(true);return true",
                      target="main", timeout=10)
@@ -921,7 +922,7 @@ def run_case(data: dict, label: str, timeout: int = 150,
 
         archive = root / "launcher-test.zip"
         with (root / "build-test.log").open("w") as output:
-            subprocess.run([sys.executable, str(ROOT / "build.py"), "--game", game.id,
+            subprocess.run([sys.executable, str(ROOT / "build" / "build.py"), "--game", game.id,
                             "--out", str(archive)], cwd=ROOT, stdout=output,
                            stderr=subprocess.STDOUT, check=True, timeout=180)
         build_id = build.fingerprint(build.collect(game))[0]
@@ -958,7 +959,7 @@ def run_case(data: dict, label: str, timeout: int = 150,
                 until = time.monotonic() + 8
                 while time.monotonic() < until:
                     try:
-                        with BlRpcClient(case["rpc_host"], timeout=2) as rpc:
+                        with LauncherClient(case["rpc_host"], timeout=2) as rpc:
                             rpc.ping()
                         raise TestFailure("launcher RPC answered; passthrough did NOT skip the takeover")
                     except (OSError, RpcTransportError, RpcError):
@@ -1018,7 +1019,7 @@ def run_case(data: dict, label: str, timeout: int = 150,
             # GetProfile never answers and main wedges; run it last, on a
             # disposable instance, so network verification is not hidden.
             for name in DEEP_ACCOUNT_FEATURES:
-                with BlRpcClient(case["rpc_host"], timeout=30) as rpc:
+                with LauncherClient(case["rpc_host"], timeout=30) as rpc:
                     try:
                         result = rpc.eval(probe_chunk(name), target="main", timeout=25)
                     except (RpcError, RpcTransportError) as exc:

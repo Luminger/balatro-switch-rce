@@ -2,7 +2,7 @@
 
 Image notes for Arco (`0100E6601ACB6000`). The launcher itself is the
 shared tree under `src/lua/`; what is specific to this title lives in two
-places only, its entry in [`games.py`](../../games.py) and its profile in
+places only, its entry in [`build/games.py`](../../build/games.py) and its profile in
 [`src/lua/launcher/offsets.lua`](../../src/lua/launcher/offsets.lua).
 
 ## Origin
@@ -99,7 +99,7 @@ SDK table merely because most offsets happen to coincide.
 ## Build
 
 ```sh
-python3 build.py --game arco -o love2d-arco.zip
+python3 build/build.py --game arco -o love2d-arco.zip
 ```
 
 The output carries `.arco/conf.lua`, `.arco/main.lua` and the launcher
