@@ -39,11 +39,9 @@ DEEP_ACCOUNT_FEATURES = ("account_count_ipc", "account_profile_trace", "account_
                          "account_nickname", "account_survey")
 FEATURES = CORE_FEATURES + DEEP_ACCOUNT_FEATURES
 PROFILE_FEATURES = {
-    # Balatro f has no recovered account offsets, but it does declare the
-    # direct frame backend and the raw-svc thread stubs, so the native-thread
-    # demo runs. account_fsp and the deep account probes stay unavailable.
-    "balatro-1.0.1f": {name: name in ("frames", "threads", "sync")
-                       for name in FEATURES},
+    # Balatro f now declares the same service/account/mount offsets as Arco
+    # (symbol-verified in the pinned SDK), so it reaches full feature parity.
+    "balatro-1.0.1f": {name: True for name in FEATURES},
     "balatro-1.0.1o": {name: True for name in FEATURES},
     # GC runs the context frame backend; the threads probe spawns raw kernel
     # threads that execute those frames with no interpreter.

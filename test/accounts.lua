@@ -110,7 +110,7 @@ return function(T, H)
     check("an uncertain native call is not replayed", uncertain == nil
           and tostring(uncertain_why):find("not replayed", 1, true))
 
-    local absent = {sdk_base = sdk_base, off = offsets.by_id("balatro-1.0.1f").sdk}
+    local absent = {sdk_base = sdk_base, off = {}}
     local none, none_why = accounts.list(ffi, call, absent)
     check("an image declaring no account offsets has no account listing",
           none == nil and tostring(none_why):find("account_user_count", 1, true))

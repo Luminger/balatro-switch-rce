@@ -117,7 +117,7 @@ return function(T, H)
     -- ------------------------------------------------------ availability
     check("an image declaring the SVC wrappers has service IPC",
           service.available(info) == true)
-    local bare = {sdk_base = sdk_base, off = offsets.by_id("balatro-1.0.1f").sdk}
+    local bare = {sdk_base = sdk_base, off = {}}
     local absent, absent_why = service.available(bare)
     check("an image without them has none, and says which",
           absent == false and tostring(absent_why):find("svc_get_service", 1, true))

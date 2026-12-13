@@ -108,10 +108,20 @@ function M.list(ffi, info, is_valid)
     end
     if not is_valid(head) then return nil, "invalid mount table head" end
 
+    -- Where the circular list closes. Most images link the last node's next
+    -- back to the head itself; some (Balatro 1.0.1f) link it to head+8. The
+    -- profile states the delta; the default of 0 is the head.
+    local delta = info.off.save_mount_sentinel or 0
+    if delta ~= 0 and delta ~= 8 then
+        return nil, "unsupported mount table sentinel"
+    end
+    local sentinel = head + delta
+    if not is_valid(sentinel) then return nil, "invalid mount table sentinel" end
+
     local entries, seen = {}, {}
     local node = u64(head + 8)
     for _ = 1, M.TABLE_LIMIT do
-        if node == head then return entries end       -- list closed cleanly
+        if node == sentinel then return entries end   -- list closed cleanly
         if not is_valid(node) or seen[node] then
             return nil, "invalid or cyclic mount table"
         end

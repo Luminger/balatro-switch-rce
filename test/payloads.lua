@@ -130,9 +130,12 @@ return function(T, H)
     local no_image, no_image_why = payload.invoke(acc, {})
     check("accounts refuses an unrecognised image rather than guessing",
           no_image == nil and tostring(no_image_why):find("not recognised", 1, true) ~= nil)
-    -- An image with no service offsets must name the missing one.
+    -- An image with no service offsets must name the missing one. Every
+    -- supported image now declares svc_get_service, so strip it to make one.
+    local f_off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk
     serving({profile = "balatro-1.0.1f", game = "balatro", identity = ".lovegame",
-             sdk_base = 0x1000, off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk})
+             sdk_base = 0x1000,
+             off = setmetatable({svc_get_service = false}, {__index = f_off})})
     local no_svc, no_svc_why = payload.invoke(acc, {})
     check("accounts names the offset an image is missing",
           no_svc == nil and tostring(no_svc_why):find("svc_get_service", 1, true) ~= nil)

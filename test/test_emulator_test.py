@@ -170,17 +170,22 @@ class ProfileTests(unittest.TestCase):
         client = mock.MagicMock()
         client.__enter__.return_value = client
         observed = []
+        # Every supported profile now has full parity, so the "correctly
+        # unavailable" branch is driven with a synthetic profile that lacks
+        # one feature rather than a real image.
+        synthetic = {name: name != "service" for name in runner.FEATURES}
         with mock.patch.object(runner, "BlRpcClient", return_value=client), \
-             mock.patch.object(runner, "probe_chunk", side_effect=lambda name: name):
+             mock.patch.object(runner, "probe_chunk", side_effect=lambda name: name), \
+             mock.patch.dict(runner.PROFILE_FEATURES, {"synthetic": synthetic}):
             client.eval.side_effect = lambda name, **_: {
                 "ok": True,
-                "available": runner.PROFILE_FEATURES["balatro-1.0.1f"].get(name, True),
+                "available": synthetic.get(name, True),
                 "count": 9,
-                **({"profile": "balatro-1.0.1f", "main_resolved": True,
+                **({"profile": "synthetic", "main_resolved": True,
                     "sdk_resolved": True} if name == "image" else {}),
                 **({"barrier_offset": 0x12B004} if name == "sync" else {}),
             }
-            checks = runner.check_live_probes("127.0.0.1", "balatro-1.0.1f", "main",
+            checks = runner.check_live_probes("127.0.0.1", "synthetic", "main",
                                              record=observed.append)
             self.assertEqual(checks, observed)
             self.assertIn("main/service: correctly unavailable", observed)

@@ -407,6 +407,18 @@ M.profiles = {
             svc_set_core_mask = 0x15f158,
             svc_wait_sync = 0x15f1b0,
 
+            -- Service IPC, account survey and the save mount table, byte-
+            -- symbol verified in the pinned f SDK and identical to Arco's
+            -- (nn::sm::GetServiceHandle, nn::sf::hipc::SendSyncRequest,
+            -- nn::account::GetUserCount/ListAllUsers). f's circular mount
+            -- list closes at head+8, so it declares that sentinel delta.
+            svc_get_service = 0x146ed0,
+            svc_send_sync = 0x145cc0,
+            account_user_count = 0x199740,
+            account_list_users = 0x1997d0,
+            save_mount_head = 0xce7840,
+            save_mount_sentinel = 8,
+
             -- Exact-image match to Arco's full-width call4 and supporting
             -- epilogues. The table target is at +0x78, NOT the older +0x80.
             frame_longjmp = 0x5c4534,
