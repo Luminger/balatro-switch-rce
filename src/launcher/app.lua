@@ -41,16 +41,24 @@ local LABEL = {["first-frame"]="BOOTING", identifying="SCANNING",
                connecting="CONNECTING", ["network-error"]="ERROR",
                ["ui-only"]="UI ONLY"}
 
+-- The status clock is an UPTIME counter, not a wall time. Nobody reading a
+-- console needs the civil date, and showing one invites the question of
+-- whether it is right (it depends on the console's RTC and sync, which is
+-- not ours to vouch for). Uptime since this launcher booted is a time we
+-- can always state honestly. Per-line log timestamps are unaffected: they
+-- keep their own HH:MM:SS.mmm stamp (see launcher.log).
+---@type number?
+local uptime_start = nil
+
 -- The clock is rendered separately, right-aligned by the console.
----@return string stamp "YYYY-MM-DD HH:MM:SS ZZZ", or dashes if os.date refused
+---@return string elapsed "UPTIME HH:MM:SS" since boot
 function M.clock()
-    -- Date and timezone beside the time: the process environment reports
-    -- UTC (the console's user timezone is not exported to the C locale),
-    -- so the label is the honest process-local zone, not a guess.
-    local ok, now = pcall(os.date, "%Y-%m-%d %H:%M:%S %Z")
-    -- A format without "*t" always answers with a string; pcall erases that.
-    ---@cast now string
-    return ok and now or "----.--.-- --:--:-- ---"
+    local now = (love.timer and love.timer.getTime and love.timer.getTime())
+        or os.clock()
+    if not uptime_start then uptime_start = now end
+    local elapsed = math.max(0, math.floor(now - uptime_start))
+    return ("UPTIME %02d:%02d:%02d"):format(
+        math.floor(elapsed / 3600), math.floor(elapsed / 60) % 60, elapsed % 60)
 end
 
 -- Serving: each service is shown as the address a client actually types,

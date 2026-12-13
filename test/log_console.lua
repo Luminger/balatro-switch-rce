@@ -357,17 +357,18 @@ return function(T,H)
     local same=console.fold(stamped,80,tag_indent)
     check("folding is cached per width",same==rows)
 
-    -- The real app clock carries the date and the process timezone
-    check("app clock shows date, time and timezone",
+    -- The status clock is an uptime counter, not a wall time: nobody needs
+    -- the civil date on the console, and per-line log stamps keep their own
+    -- HH:MM:SS.mmm time regardless.
+    check("app status clock is an uptime counter",
           ---@return boolean
           (function()
               local app=require("launcher.app")
               local c=app.clock()
-              -- %Z is the process-local zone (UTC on console, the host's
-              -- zone in tests); only require that SOMETHING is reported
-              return c:match("^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d ")
-                  and #c>19 and not c:find("%%")
+              return c:match("^UPTIME %d%d:%d%d:%d%d$")~=nil
           end)())
+    check("log lines still carry a wall HH:MM:SS.mmm stamp",
+          log.timestamp():match("^%d%d:%d%d:%d%d%.%d%d%d$")~=nil)
 
     -- Frame gating: an unchanged frame neither draws nor presents (the
     -- custom love.run skips present for gated frames); a change draws
