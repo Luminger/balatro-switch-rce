@@ -75,6 +75,25 @@ return function(T,H)
     -- demand; log.manifest above stays in memory for the paths that have
     -- no RPC to push a payload over.
     check("boot does not dump per-file hashes",H.log():find("%[HASH%]")==nil)
+
+    -- Save logging is a switch, default on. Off, lines still reach the
+    -- screen and the console channel but nothing touches the save - a run
+    -- doing heap-sensitive work can silence every fsp-srv write.
+    do
+        check("save logging is on by default", log.file_logging()==true)
+        local before=H.log()
+        check("turning it off reports the new state", log.set_file_logging(false)==false)
+        log.info("SYS","this line is not written to the save")
+        log.phase("net:dark")
+        check("a line logged with save logging off never reaches the file",
+              H.log()==before and log.lines[#log.lines]:find("not written to the save",1,true))
+        check("the phase breadcrumb is not written either",
+              (H.files["launcher_phase.txt"] or "")~="net:dark")
+        check("turning it back on resumes writing", log.set_file_logging(true)==true)
+        log.info("SYS","this line is written again")
+        check("a line logged with it back on reaches the file",
+              H.log():find("this line is written again",1,true)~=nil)
+    end
     check("game and build appear in one detection line",
           H.log():find("S %[GAME%] Balatro 1%.0%.1f%-FULL / launcher %x%x%x%x%x%x%x%x")~=nil
           and not H.log():find("%[BOOT%]"))

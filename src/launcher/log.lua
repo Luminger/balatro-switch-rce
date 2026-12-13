@@ -86,9 +86,27 @@ local function filesystem()
     return backend or (love and love.filesystem)
 end
 
+-- Writing the log to the save is an fsp-srv request that perturbs the
+-- title's own heap, which matters for anything doing heap-sensitive work.
+-- It is ON by default - crash forensics are worth a write - but a caller
+-- can turn every save write (log, phase and stage) off for a run. The
+-- screen and the console channel are unaffected; this gates the save only.
+local file_logging = true
+
+---@param enabled boolean? false turns every save write off; default on
+---@return boolean on whether save writes are now enabled
+function M.set_file_logging(enabled)
+    file_logging = enabled ~= false
+    return file_logging
+end
+
+---@return boolean on whether save writes are enabled
+function M.file_logging() return file_logging end
+
 ---@param msg string an already stamped line
 ---@return nil
 local function append_file(msg)
+    if not file_logging then return end
     local fs = filesystem()
     if fs and fs.append then pcall(fs.append, LOG_FILE, tostring(msg) .. "\n") end
 end
@@ -96,8 +114,10 @@ end
 ---@param name string
 ---@return string name unchanged, so a caller can pass it through
 function M.phase(name)
-    local fs = filesystem()
-    if fs and fs.write then pcall(fs.write, PHASE_FILE, tostring(name)) end
+    if file_logging then
+        local fs = filesystem()
+        if fs and fs.write then pcall(fs.write, PHASE_FILE, tostring(name)) end
+    end
     return name
 end
 
@@ -131,7 +151,10 @@ function M.stage(name, detail)
     -- either: one writer, and it is the state that draws. The stage is still
     -- SAID, so it stays visible, but it is not claimed to be durable - there
     -- is no committer in that state to confirm it.
-    if not M.owns_console then
+    -- No save writes when a state cannot own the console OR when save
+    -- logging is off: the stage is still SAID, so it stays on the screen,
+    -- but nothing durable is claimed and nothing touches the title heap.
+    if not M.owns_console or not file_logging then
         M.info("SYS", "STAGE " .. name .. " " ..
                (detail ~= nil and tostring(detail) or ""))
         return name
