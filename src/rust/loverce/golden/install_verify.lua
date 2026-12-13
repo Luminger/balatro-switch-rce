@@ -2,13 +2,19 @@
 local offsets = require("launcher.offsets")
 local launcher = rawget(_G, "__BL") or rawget(_G, "__LAUNCHER")
 local info, ffi = launcher.info, love.ffi.raw
-local profile
-for _, candidate in ipairs(offsets.profiles) do
-  for _, version in ipairs(candidate.versions or {}) do
-    if version == info.version then profile = profile or candidate end
+-- The running launcher names the profile it resolved. One from before
+-- profiles had names is matched by its version string instead.
+local profile = info.profile and offsets.by_id(info.profile)
+if not profile then
+  for _, candidate in ipairs(offsets.profiles) do
+    for _, version in ipairs(candidate.versions or {}) do
+      if version == info.version then profile = profile or candidate end
+    end
   end
 end
-if not profile then return "ERR no staged profile for image " .. tostring(info.version) end
+if not profile then
+  return "ERR no staged profile for image " .. tostring(info.profile or info.version)
+end
 local image = { version = info.version, sdk_base = info.sdk_base, off = profile.sdk,
                 app_id = profile.app_id, identity = profile.identity,
                 game = profile.game }

@@ -66,13 +66,19 @@ const PRELUDE: &str = r#"
 local offsets = require("launcher.offsets")
 local launcher = rawget(_G, "__BL") or rawget(_G, "__LAUNCHER")
 local info, ffi = launcher.info, love.ffi.raw
-local profile
-for _, candidate in ipairs(offsets.profiles) do
-  for _, version in ipairs(candidate.versions or {}) do
-    if version == info.version then profile = profile or candidate end
+-- The running launcher names the profile it resolved. One from before
+-- profiles had names is matched by its version string instead.
+local profile = info.profile and offsets.by_id(info.profile)
+if not profile then
+  for _, candidate in ipairs(offsets.profiles) do
+    for _, version in ipairs(candidate.versions or {}) do
+      if version == info.version then profile = profile or candidate end
+    end
   end
 end
-if not profile then return "ERR no staged profile for image " .. tostring(info.version) end
+if not profile then
+  return "ERR no staged profile for image " .. tostring(info.profile or info.version)
+end
 local image = { version = info.version, sdk_base = info.sdk_base, off = profile.sdk,
                 app_id = profile.app_id, identity = profile.identity,
                 game = profile.game }
@@ -705,11 +711,13 @@ mod tests {
     }
 
     /// The exact Lua sent to the console for a known archive. These two
-    /// files were compared against what `install_save.py` generated for the
-    /// same inputs before that script was retired: they differ from it only
-    /// in a blank line, a comment and the name of one local. That script is
-    /// the implementation that was exercised on hardware, so a change here
-    /// is a change to console-side behaviour and has to be deliberate.
+    /// files were compared against what the Python installer generated for the
+    /// same inputs before that script was retired: they differed from it
+    /// only in a blank line, a comment and the name of one local. That
+    /// script is the implementation that was exercised on hardware, so a
+    /// change here is a change to console-side behaviour and has to be
+    /// deliberate. One has been made since: the profile is found by the id
+    /// the running launcher reports, because only Balatro reports a version.
     #[test]
     fn the_console_side_chunks_are_exactly_the_reviewed_ones() {
         let record = meta(0x0100_CD80_1CE5_E000);
