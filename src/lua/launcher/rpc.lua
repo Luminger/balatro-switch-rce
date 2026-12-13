@@ -109,7 +109,7 @@ local function xor8(a, b)
     return r
 end
 
----@param s string hashed over its first 4 KiB, matching launcher_rpc.fnv32a
+---@param s string hashed over its first 4 KiB, matching the clients' fnv32a
 ---@return string digest eight lowercase hex digits
 local function fnv32a(s)
     local h = 2166136261

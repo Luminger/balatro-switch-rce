@@ -1,7 +1,7 @@
 -- List the filesystem mounts this process has, read straight out of the
 -- SDK's mount table.
 --
---   python3 rpc.py <ip> --payload payloads/mounts.lua
+--   loverce run <ip> --payload payloads/mounts.lua
 --
 -- Costs nothing but aligned memory reads: no native call, no service
 -- session, no handle. That makes it the one inspection that still works

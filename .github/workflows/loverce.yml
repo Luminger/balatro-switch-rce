@@ -1,0 +1,69 @@
+# Test the command-line client and build it for every platform it supports.
+name: loverce
+
+on:
+  push:
+    branches: [main, love2d-switch-rce]
+    tags: ["v*"]
+    paths: ["src/rust/**", "test/protocol_vectors.json", ".github/workflows/loverce.yml"]
+  pull_request:
+    paths: ["src/rust/**", "test/protocol_vectors.json", ".github/workflows/loverce.yml"]
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: src/rust
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x86_64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x86_64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: macos-x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # The tests run on every platform the binary is built for.
+      - if: matrix.target != 'x86_64-apple-darwin'
+        run: cargo test --target ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }} -p loverce
+      - name: Package
+        shell: bash
+        run: |
+          binary=loverce
+          [ "${{ runner.os }}" = Windows ] && binary=loverce.exe
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/$binary" dist/
+          cp ../../LICENSE dist/
+          tar -C dist -czf "loverce-${{ matrix.name }}.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loverce-${{ matrix.name }}
+          path: src/rust/loverce-${{ matrix.name }}.tar.gz
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: src/rust/loverce-${{ matrix.name }}.tar.gz

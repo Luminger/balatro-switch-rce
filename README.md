@@ -35,7 +35,7 @@ reported network error that the launcher retries, not a silent downgrade.
   Nintendo's DRM and cannot run commercial games.
 - **A research and instrumentation tool.** What you get on a supported
   console is an on-screen status console, a Lua REPL reachable over TCP
-  (`rpc.py`, port 9026) and an FTP server for the launcher's own files
+  (`loverce`, port 9026) and an FTP server for the launcher's own files
   (ports 5000/5001), enough to inspect, script and re-stage the title
   from your PC without re-flashing a save.
 - **Verified on hardware**: tested with the Balatro **physical cartridge
@@ -69,7 +69,7 @@ the save verbatim.
   id, per-file hashes, boot/network events) before any fingerprinting or
   SDK initialization.
 - **RPC**: evaluate Lua in the title's process,
-  `python3 rpc.py <console-ip> 'return 2+2'`.
+  `loverce run <console-ip> 'return 2+2'`.
 - **FTP**: read/replace the launcher's own files (`conf.lua`, `main.lua`,
   `launcher/*.lua`), so the launcher re-stages itself without a save restore.
 - An append-only savedata log of every RPC/FTP peer, command and transfer
@@ -238,7 +238,7 @@ other modification is needed on the Switch 2 itself.
    cartridge). The shadowed
    `conf.lua`/`main.lua` load from savedata, the fail-closed image checks
    pass in compatibility mode, and the launcher comes up. Verify the
-   status row and `python3 rpc.py <console-ip> 'return 2+2'`.
+   status row and `loverce run <console-ip> 'return 2+2'`.
 
 A separately released **native Switch 2 Balatro** binary is a different
 image and cannot inherit these Switch 1 gadget offsets; the resolver fails
@@ -250,14 +250,33 @@ The status bar shows the address of each service, for example
 `RPC 192.168.1.50:9026    FTP 192.168.1.50:5000`. The RPC and FTP
 services are unauthenticated and unencrypted, by choice.
 
+`loverce` is the command-line client, one binary for Windows, Linux and
+macOS. Build it with `cargo build --release` in `src/rust/` (the `rust` dev
+shell has the toolchain: `nix develop .#rust`).
+
 ```sh
-python3 rpc.py <console-ip> 'return 2+2'
+loverce status  <console-ip>                          # build, image, state
+loverce run     <console-ip> 'return 2+2'             # a Lua chunk
+loverce run     <console-ip> --payload payloads/mounts.lua
+loverce stage   <console-ip> my/modules --on worker   # until the title restarts
+loverce install <console-ip> love2d-balatro.zip --slot "Second user"
 curl --disable-epsv ftp://<console-ip>:5000/launcher_log.txt
-curl --disable-epsv -T local.lua ftp://<console-ip>:5000/launcher/local.lua
 ```
 
-Use RPC to inspect a newly uploaded Lua file immediately, or relaunch the
-title to load replacements for already-required modules.
+`run` evaluates in the RPC worker unless told `--on main`; a payload always
+runs in the launcher's own state. `stage` loads Lua modules into a running
+state and writes nothing to the save.
+
+## Updating
+
+`loverce install` writes a newly built archive into **another account's**
+save for the same title. The account the launcher is running as is never
+written: it is the way back in if the new build does not boot. Launch the
+title as the other account to run the new build. Nothing is deleted from the
+target save, and every file is read back and compared after writing.
+
+A console with only one account is updated the way it was installed, by
+restoring the archive with a save manager.
 
 If Wi-Fi is not ready, the screen stays responsive and network setup
 continues when an address arrives; a long update gap or repeated listener

@@ -6,8 +6,8 @@
 -- needed them, and appended them to the save's log file on every launch.
 -- Now it is asked for when wanted:
 --
---   python3 rpc.py <ip> --payload payloads/manifest.lua
---   python3 rpc.py <ip> --payload payloads/manifest.lua -- lines
+--   loverce run <ip> --payload payloads/manifest.lua
+--   loverce run <ip> --payload payloads/manifest.lua lines
 --
 -- `lines` formats it the way the console used to, in columns; the default
 -- returns one record per file, which is what a diff against build.py's

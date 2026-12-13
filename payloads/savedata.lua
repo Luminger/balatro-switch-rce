@@ -1,7 +1,7 @@
 -- What is in this title's save, and what kind of save it is.
 --
---   python3 rpc.py <ip> --payload payloads/savedata.lua
---   python3 rpc.py <ip> --payload payloads/savedata.lua files
+--   loverce run <ip> --payload payloads/savedata.lua
+--   loverce run <ip> --payload payloads/savedata.lua files
 --
 -- The work is launcher.savedata, not this file: classification is needed by
 -- anything that inspects a save, including the per-account survey that

@@ -35,6 +35,15 @@ on `love.timer`), wall time from one SDK reading (`launcher.wallclock`, a
 profile offset), and `launcher.stdtime` replaces Lua's own clock functions
 with ones built on those. `test/timekeeping.lua` enforces this.
 
+## Layout
+
+- `src/lua/` - the launcher payload that ships in the save (`launcher.*`).
+- `src/rust/` - `loverce`, the command-line client, and `loverce-proto`.
+- `build/` - Python: the archive builder, its registry, the gates, the API
+  doc generator and the emulator harness. Python is build and tooling only.
+- `clients/python/loverce_rpc.py` - the scripting client (`LauncherClient`).
+- `test/protocol_vectors.json` - what both clients must produce.
+
 ## Gates (run before claiming anything passes)
 
 ```sh
@@ -43,7 +52,13 @@ nix develop -c env LAUNCHER_TEST_ORDER=reverse luajit test/run.lua
 nix develop -c python3 build/lua_annotation_inventory.py --require-complete
 nix develop -c sh build/check_typed_lua.sh            # LuaLS types
 nix develop -c python3 -m unittest discover -s test -p 'test_*.py'
+nix develop .#rust -c sh -c 'cd src/rust && cargo fmt --check && cargo test \
+    && cargo-clippy clippy --all-targets -- -D warnings'
 ```
+
+Invoke clippy as `cargo-clippy clippy`: a `cargo clippy` finds a rustup
+proxy in `~/.cargo/bin` first, if there is one, and builds with a different
+compiler.
 
 Every live Lua function must carry a `@param`/`@return` contract; the build
 refuses otherwise. Exact-image and emulator tests need user-provisioned

@@ -18,7 +18,7 @@ return function(T, H)
                                   ffi = require("ffi")})
     end
 
-    -- Same wrapper as launcher_rpc.payload_chunk: a function body, so a
+    -- Same wrapper as the clients' payload_chunk: a function body, so a
     -- payload needs no quoting and keeps its own line numbers.
     ---@param path string payload path
     ---@return table? spec

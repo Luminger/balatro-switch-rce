@@ -6,8 +6,8 @@ console, so a payload can be changed, run and forgotten without rebuilding
 or re-restoring a save, and without costing savedata space or log lines.
 
 ```sh
-python3 rpc.py <ip> --payload payloads/manifest.lua
-python3 rpc.py <ip> --payload payloads/manifest.lua lines
+loverce run <ip> --payload payloads/manifest.lua
+loverce run <ip> --payload payloads/manifest.lua lines
 ```
 
 ## The format
@@ -45,7 +45,7 @@ Raising is fine - the RPC layer returns the error and a traceback. Returning
 
 ## Where payloads run
 
-On the **main thread**, always: `rpc.py` pushes with eval target `main`.
+On the **main thread**, always: `loverce run --payload` pushes with eval target `main`.
 
 The RPC server normally serves from a worker thread, and that worker's state
 is deliberately not the launcher's - `launcher.log` and

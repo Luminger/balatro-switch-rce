@@ -23,10 +23,24 @@
       sessionFixedRyubing = pkgs: pkgs.ryubing.overrideAttrs (old: {
         patches = (old.patches or []) ++ [ ./build/ryubing-closed-session.patch ];
       });
+      # The command-line client. Its tests read the protocol vectors both
+      # clients are held to, so those travel with the source.
+      loverce = pkgs: pkgs.rustPlatform.buildRustPackage {
+        pname = "loverce";
+        version = "0.1.0";
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [ ./src/rust ./test/protocol_vectors.json ];
+        };
+        cargoRoot = "src/rust";
+        buildAndTestSubdir = "src/rust";
+        cargoLock.lockFile = ./src/rust/Cargo.lock;
+      };
     in
     {
-      packages = forAllSystems (pkgs:
-        pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+      packages = forAllSystems (pkgs: {
+        loverce = loverce pkgs;
+      } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           ryubing-session-fixed = sessionFixedRyubing pkgs;
         });
       devShells = forAllSystems (pkgs: {
@@ -59,8 +73,9 @@
       } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         emulator = pkgs.mkShellNoCC {
           inputsFrom = [ self.devShells.${pkgs.stdenv.hostPlatform.system}.default ];
-          packages = [ (sessionFixedRyubing pkgs) pkgs.xorg-server pkgs.xauth
-                       pkgs.iproute2 pkgs.xdotool ];
+          # loverce is here so every emulator run also exercises it.
+          packages = [ (sessionFixedRyubing pkgs) (loverce pkgs) pkgs.xorg-server
+                       pkgs.xauth pkgs.iproute2 pkgs.xdotool ];
         };
       });
     };

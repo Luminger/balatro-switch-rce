@@ -514,7 +514,7 @@ function M.identify_build()
     -- matter only when something disagrees, and dumping them every launch
     -- put dozens of lines in front of every operator and appended them to
     -- the save's log file every time. They are a payload now:
-    --     rpc.py <ip> --payload payloads/manifest.lua
+    --     loverce run <ip> --payload payloads/manifest.lua
     -- M.manifest stays populated in memory, so the unknown-image path and
     -- the attest method still reach it without recomputing.
     return id

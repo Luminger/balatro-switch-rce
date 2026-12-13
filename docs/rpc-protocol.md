@@ -1,8 +1,10 @@
 # The launcher RPC protocol (JSONRPC/1)
 
 The launcher exposes an unauthenticated JSON-RPC 2.0 server on TCP 9026
-(FTP on 5000, PASV 5001). It is spoken by `clients/python/loverce_rpc.py` (library) and
-`rpc.py` (CLI) in this repository.
+(FTP on 5000, PASV 5001). Two clients in this repository speak it: `loverce`, the
+command-line client (`src/rust/`, with the protocol in the `loverce-proto`
+crate), and `clients/python/loverce_rpc.py`, a library for scripts. Both are
+tested against the same vectors, `test/protocol_vectors.json`.
 
 The server runs only in a dedicated worker thread, so it keeps answering
 while the main thread is busy, blocked in a native call, or wedged. There
@@ -130,5 +132,6 @@ with LauncherClient("192.168.131.152") as c:
     c.settle(lost_request)                # journal lookup, never a resend
 ```
 
-CLI: `rpc.py <ip> 'return 2+2'`, `rpc.py <ip> --file chunk.lua`,
-`rpc.py <ip> --file svc.lua --as fs.svc`, `rpc.py <ip> --method ping`.
+Command line: `loverce run <ip> 'return 2+2'`, `loverce run <ip> --file
+chunk.lua`, `loverce run <ip> --time 'return 1'` (also prints the
+console-side duration), `loverce status <ip> --journal`.

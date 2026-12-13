@@ -89,7 +89,7 @@ MANIFEST = [
             "A payload is a Lua file that returns `{payload=<name>, summary=<text>, "
             "run=function(ctx, args) ... end}`. `run` returns a value to send back, "
             "or `nil` plus a reason. It is pushed and run over RPC, e.g. "
-            "`rpc.py <ip> --file mything.lua --as my.payload`. The `ctx` it is "
+            "`loverce run <ip> --payload mything.lua`. The `ctx` it is "
             "handed is described below; every field may be nil, because the console "
             "serves RPC even when the running image was not recognised."
         ),
@@ -198,7 +198,7 @@ def render() -> str:
     md += [
         "## RPC methods",
         "",
-        "Reach these with `rpc.py`, or from Python with `clients/python/loverce_rpc.py`, on TCP 9026. See",
+        "Reach these with `loverce`, or from Python with `clients/python/loverce_rpc.py`, on TCP 9026. See",
         "[rpc-protocol.md](rpc-protocol.md) for params, results, error codes and",
         "the `host`/`worker`/`main` eval targets.",
         "",
@@ -208,8 +208,8 @@ def render() -> str:
         "- `journal` — replay recorded requests after a sequence number: `{after_seq}`.",
         "- `attest` — the launcher's own identity snapshot (build, image, serving state).",
         "",
-        "`eval` is how a payload file is pushed and run (`rpc.py <ip> --file x.lua",
-        "--as my.payload`), and how an operator flips a switch live, e.g. "
+        "`eval` is how a payload file is pushed and run (`loverce run <ip> --payload",
+        "x.lua`), and how an operator flips a switch live, e.g. "
         "`require(\"launcher.log\").set_file_logging(false)`.",
         "",
     ]

@@ -1,8 +1,8 @@
 -- Every account on this console, with its nickname, and what this title's
 -- save looks like for each of them.
 --
---   python3 rpc.py <ip> --payload payloads/accounts.lua
---   python3 rpc.py <ip> --payload payloads/accounts.lua contents
+--   loverce run <ip> --payload payloads/accounts.lua
+--   loverce run <ip> --payload payloads/accounts.lua contents
 --
 -- `contents` additionally walks each save and reports whether it carries
 -- the game's own save, the exploit, or both - the same flags the running
