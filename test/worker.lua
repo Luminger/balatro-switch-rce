@@ -4,6 +4,9 @@
 -- love.timer, no package.path into the save and no launcher table. None of that can be
 -- reproduced offline - but all of it is injected, so the logic is checked
 -- here and only the thread spawn itself stays hardware-only.
+---@param T table test harness
+---@param H table test host
+---@return nil
 return function(T, H)
     local ffi = require("ffi")
     local worker = require("launcher.worker")
@@ -14,6 +17,8 @@ return function(T, H)
             ["launcher/one.lua"] = "return {name='one'}",
             ["launcher/two.lua"] = "return {name='two', dep=package.loaded['launcher.one']}",
         }
+        ---@param name string module path
+        ---@return string? source
         local read = function(name) return sources[name] end
         local loaded = {}
         local mods, why = worker.load_modules(read, {
@@ -26,39 +31,31 @@ return function(T, H)
         T.check("a module can see those loaded before it",
                 mods["launcher.two"].dep == nil or mods["launcher.two"].dep.name == "one")
 
+        ---@return nil
         local none, why2 = worker.load_modules(function() return nil end,
                                                {{"launcher/missing.lua", "launcher.missing"}}, {})
         T.check("a missing module source is reported, not ignored",
                 none == nil and tostring(why2):find("cannot read", 1, true) ~= nil)
 
         local bad, why3 = worker.load_modules(
+            ---@return string invalid source
             function() return "this is not lua %%%" end,
             {{"launcher/bad.lua", "launcher.bad"}}, {})
         T.check("a module that will not compile names the file",
                 bad == nil and tostring(why3):find("launcher/bad.lua", 1, true) ~= nil)
 
         local raises, why4 = worker.load_modules(
+            ---@return string throwing source
             function() return "error('module exploded')" end,
             {{"launcher/boom.lua", "launcher.boom"}}, {})
         T.check("a module that raises while loading is reported",
                 raises == nil and tostring(why4):find("exploded", 1, true) ~= nil)
 
+        ---@return string empty source
         local empty = select(2, worker.load_modules(function() return "" end,
                                                     {{"launcher/e.lua", "launcher.e"}}, {}))
         T.check("an empty source is not a module",
                 tostring(empty):find("cannot read", 1, true) ~= nil)
-    end
-
-    -- ------------------------------------------------------- byte gates
-    do
-        local buf = ffi.new("uint8_t[?]", 64)
-        local base = tonumber(ffi.cast("uintptr_t", buf))
-        for i = 1, 8 do buf[i - 1] = tonumber(("20e03bd5c0035fd6"):sub(i*2-1, i*2), 16) end
-        T.check("a matching gadget passes its gate",
-                worker.gate(ffi, base, "20e03bd5c0035fd6") == true)
-        buf[0] = 0x21
-        T.check("one altered byte fails the gate",
-                worker.gate(ffi, base, "20e03bd5c0035fd6") == nil)
     end
 
     -- ----------------------------------------------------------- shims
@@ -70,6 +67,9 @@ return function(T, H)
         local launcher = worker.install_shims{
             love = love_tbl, victim = love_tbl.filesystem.getInfo,
             ffi = ffi, info = info, loaded = loaded, build_id = "test-worker",
+            ---@param k string global name
+            ---@param v any global value
+            ---@return nil
             setglobal = function(k, v) globals[k] = v end}
 
         -- The fs service chain reaches for love.graphics.present, and a
@@ -101,141 +101,120 @@ return function(T, H)
                 and #(H.channels[worker_log.SINK] or {}) == 2
                 and (H.log() or "") == before)
         T.check("the log still runs what it is handed",
+                ---@param x number input
+                ---@return number doubled
                 worker_log.try(nil, function(x) return x * 2 end, 21) == 42)
         T.check("launcher.fingerprint reports the worker build",
                 loaded["launcher.fingerprint"].compute() == "test-worker")
         T.check("shims refuse without a victim",
                 not pcall(worker.install_shims, {love = {}, info = {},
+                                                 ---@return nil
                                                  setglobal = function() end}))
     end
 
     -- ---------------------------------------------------------- timing
     do
-        -- A fake image with both gadgets planted, and a fake bridge whose
-        -- timer advances.
-        local img = ffi.new("uint8_t[?]", 1274432 + 16)
-        local base = tonumber(ffi.cast("uintptr_t", img))
-        local function plant(off, hex)
-            for i = 1, #hex / 2 do img[off + i - 1] = tonumber(hex:sub(i*2-1, i*2), 16) end
-        end
-        plant(worker.TICK.offset, worker.TICK.bytes)
-        plant(worker.SLEEP.offset, worker.SLEEP.bytes)
-
+        -- A worker receives the exact profile RVAs main selected. Neither
+        -- timer nor sleep inspects its code bytes in the worker VM.
+        local base, tick_offset, sleep_offset = 0x50000000, 0x124000, 0x123f00
+        local info = {sdk_base=base,
+                      off={system_tick=tick_offset, thread_sleep=sleep_offset}}
         local now_ticks, slept = 1000000, {}
+        ---@param target integer
+        ---@param args table
+        ---@return table? result
+        ---@return string? reason
         local function call(target, args)
-            if target == base + worker.TICK.offset then
-                now_ticks = now_ticks + 19200 -- 1 ms worth
+            if target == base + tick_offset then
+                now_ticks = now_ticks + 19200
                 return {raw = now_ticks}
             end
-            slept[#slept + 1] = args[1]
-            return {raw = 0}
-        end
-        -- The frequency is MEASURED by main, never assumed: Switch 1 runs
-        -- this timer at 19.2 MHz and this Switch 2 console at 31.25 MHz.
-        -- A hardcoded constant made a 4 second deadline fire at 2.5
-        -- seconds, which is a wrong answer rather than an error.
-        local measured = worker.measure_hz(ffi, call, base,
-            (function() local n = 0
-             return function() n = n + 0.001 return n end end)(), 0.01)
-        T.check("the timer frequency can be measured against a reference clock",
-                measured and measured > 0)
-        T.check("measuring reports a dispatch failure instead of a number",
-                worker.measure_hz(ffi, function() return nil end, base,
-                                  function() return 0 end, 0) == nil)
-        T.check("a frozen timer cannot be calibrated",
-                worker.measure_hz(ffi, function() return {raw = 7} end, base,
-                    (function() local n = 0
-                     return function() n = n + 1 return n end end)(), 0.01) == nil)
-
-        local HZ = 19200
-        local t, why = worker.timing(ffi, call, base, HZ)
-        T.check("timing binds against a matching image", t ~= nil, why)
-        T.check("a worker will not guess the timer frequency",
-                worker.timing(ffi, call, base) == nil)
-        T.check("the frequency it was given is the one it uses", t.hz == HZ)
-        T.check("the clock reports seconds, not ticks", t.now() > 0)
-        local first = t.now()
-        T.check("the clock advances", t.now() > first)
-        t.sleep(0.01)
-        T.check("sleep is requested in nanoseconds",
-                slept[#slept] == 10000000)
-        T.check("raw ticks are available for fine measurement",
-                t.ticks() > 1000000)
-
-        -- A timer that does not move means the gadget is not what we think.
-        local frozen = worker.timing(ffi, function() return {raw = 5} end, base, HZ)
-        T.check("a non-monotonic timer refuses to bind", frozen == nil)
-        T.check("a failed tick dispatch refuses to bind",
-                worker.timing(ffi, function() return nil end, base, HZ) == nil)
-        ---@param target integer
-        ---@param args table
-        ---@return nil
-        ---@return string
-        local function dispatch_failure(target, args)
-            return nil, "wrong SDK bytes at thunk_ptr"
-        end
-        local _, dispatch_why = worker.timing(ffi, dispatch_failure, base, HZ)
-        T.check("tick dispatch retains the native bridge failure",
-                tostring(dispatch_why):find("wrong SDK bytes at thunk_ptr", 1, true) ~= nil)
-
-        plant(worker.SLEEP.offset, "00000000")
-        T.check("a mismatched sleep gadget refuses to bind",
-                worker.timing(ffi, call, base, HZ) == nil)
-
-        -- Arco uses a different, image-verified timer and sleep RVA/encoding.
-        local profile_img = ffi.new("uint8_t[64]")
-        local profile_base = tonumber(ffi.cast("uintptr_t", profile_img))
-        local tick_offset, sleep_offset = 16, 32
-        local profile_info = {
-            off = {system_tick = tick_offset, thread_sleep = sleep_offset},
-            signatures = {thread_sleep = {"ac661214"}},
-        }
-        for i = 1, #worker.TICK.bytes / 2 do
-            profile_img[tick_offset + i - 1] = tonumber(worker.TICK.bytes:sub(i*2-1, i*2), 16)
-        end
-        for i = 1, 4 do
-            profile_img[sleep_offset + i - 1] = tonumber(("ac661214"):sub(i*2-1, i*2), 16)
-        end
-        local profile_ticks = 1000000
-        local profile_clock_now = 0
-        ---@param target integer
-        ---@param args table
-        ---@return table
-        local function profile_call(target, args)
-            if target == profile_base + tick_offset then
-                profile_ticks = profile_ticks + 19200
-                return {raw = profile_ticks}
+            if target == base + sleep_offset then
+                slept[#slept + 1] = args[1]
+                return {raw = 0}
             end
-            return {raw = 0}
+            return nil, "unexpected profile offset"
         end
+        local ref_now=0
         ---@return number
-        local function profile_clock()
-            profile_clock_now = profile_clock_now + 0.001
-            return profile_clock_now
+        local function reference_clock()ref_now=ref_now+0.001 return ref_now end
+        local measured = worker.measure_hz(ffi, call, base,
+                                            reference_clock,0.01,info)
+        T.check("the timer frequency can be measured from a profile RVA",
+                measured and measured > 0)
+        local absent, absent_why = worker.measure_hz(ffi, call, base,
+            function() return 0 end,0.01)
+        T.check("no timer offset is never guessed from another SDK",
+                absent==nil and tostring(absent_why):find("system_tick",1,true))
+        T.check("a failed native dispatch refuses calibration",
+                ---@return nil failed dispatch
+                worker.measure_hz(ffi,function()return nil end,base,
+                                  ---@return integer zero time
+                                  function()return 0 end,0,info)==nil)
+        local frozen_now=0
+        ---@return number
+        local function frozen_clock()frozen_now=frozen_now+1 return frozen_now end
+        T.check("a frozen timer refuses calibration",
+                worker.measure_hz(ffi,function()return {raw=7} end,base,
+                                  frozen_clock,0.01,info)==nil)
+
+        local HZ=19200
+        local t,why=worker.timing(ffi,call,base,HZ,info)
+        T.check("timing binds from declared timer/sleep RVAs",t~=nil,why)
+        T.check("a worker will not guess timer frequency",
+                worker.timing(ffi,call,base,nil,info)==nil)
+        T.check("a worker will not guess missing timer/sleep offsets",
+                worker.timing(ffi,call,base,HZ)==nil)
+        T.check("the measured frequency is the one the worker uses",t.hz==HZ)
+        local first=t.now()
+        T.check("the clock reports advancing seconds",first>0 and t.now()>first)
+        t.sleep(0.01)
+        T.check("sleep is requested in nanoseconds",slept[#slept]==10000000)
+        T.check("raw ticks are available",t.ticks()>1000000)
+        T.check("non-monotonic ticks refuse binding",
+                ---@return table raw tick result
+                worker.timing(ffi,function()return {raw=5} end,base,HZ,info)==nil)
+        T.check("failed tick dispatch refuses binding",
+                ---@return nil failed dispatch
+                worker.timing(ffi,function()return nil end,base,HZ,info)==nil)
+        local _,dispatch_why=worker.timing(ffi,
+            ---@return nil failed dispatch
+            ---@return string reason
+            function()return nil,"native dispatch failed" end,base,HZ,info)
+        T.check("the native bridge's failure reaches the worker",
+                tostring(dispatch_why):find("native dispatch failed",1,true))
+
+        local profile_base=0x60000000
+        local profile_info={sdk_base=profile_base,
+                            off={system_tick=16,thread_sleep=32}}
+        local profile_ticks=1000000
+        ---@param target integer
+        ---@param args table
+        ---@return table? result
+        ---@return string? reason
+        local function profile_call(target,args)
+            if target==profile_base+16 then
+                profile_ticks=profile_ticks+19200
+                return {raw=profile_ticks}
+            end
+            if target==profile_base+32 then return {raw=0} end
+            return nil,"foreign RVA"
         end
-        local profile_hz = worker.measure_hz(ffi, profile_call, profile_base,
-            profile_clock, 0.01, profile_info)
-        T.check("timer calibration uses the selected profile RVA", profile_hz ~= nil)
-        local profile_timing = worker.timing(ffi, profile_call, profile_base,
-                                               HZ, profile_info)
-        T.check("worker timing accepts the profile sleep encoding and RVAs",
-                profile_timing ~= nil)
-        T.check("worker ticks use the selected profile RVA",
-                profile_timing and profile_timing.ticks() > 0)
-        local gc_signatures = {
-            thunk_ptr = {"gc-thunk"}, thread_sleep = {"gc-sleep"},
-            launder = {"gc-launder-a", "gc-launder-b"},
-        }
-        local decoded = assert(loadstring(worker.serialize_signatures(gc_signatures)))()
-        T.check("worker signature serialization preserves title-specific gadgets",
-                decoded.thunk_ptr[1] == "gc-thunk"
-                and decoded.thread_sleep[1] == "gc-sleep"
-                and decoded.launder[2] == "gc-launder-b")
+        local clock_now=0
+        ---@return number
+        local function profile_clock()clock_now=clock_now+0.001 return clock_now end
+        local profile_hz=worker.measure_hz(ffi,profile_call,profile_base,
+                                            profile_clock,0.01,profile_info)
+        T.check("another image uses its own timer offset",profile_hz~=nil)
+        local other=worker.timing(ffi,profile_call,profile_base,HZ,profile_info)
+        T.check("another image uses its own sleep offset",other~=nil)
+        T.check("the worker ticks through that selected profile",other and other.ticks()>0)
     end
 
     -- ---------------------------------------------------------- config
     do
         local q = {}
+        ---@return any value
         local ch = {pop = function() return table.remove(q, 1) end}
         for _, v in ipairs({"sdk_base", 1234, "port", 9026, "go"}) do q[#q+1] = v end
         local cfg, why = worker.receive_config(ch, {"sdk_base", "port"})

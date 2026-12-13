@@ -3,19 +3,23 @@
 -- refusals, frame geometry, the metatype surface). The exact-image gadget
 -- bytes and the full chain replay live in test/test_ffi_call.py, and the
 -- marshaller is cross-checked against real ffi in test/ffi_call_oracle.lua.
+---@param T table test harness
+---@param H table test host
+---@return nil
 return function(T, H)
     local check = T.check
     local ffi = require("ffi")
     local fc = require("launcher.native_call")
     local off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk
 
-    -- A stand-in image: construct() only writes memory and reads the capture
-    -- gadget's first word, so no real SDK is needed to test the layout.
+    -- A stand-in image: construct() only writes its own frame, so no real
+    -- SDK is needed to test register and stack layout.
     local span = 0x600000
     local image = ffi.new("uint8_t[?]", span)
     local sdk = tonumber(ffi.cast("uintptr_t", image))
-    ffi.cast("uint32_t*", ffi.cast("uintptr_t", sdk + off.fiber_capture))[0] = 0xd63f02c0
     local info = { sdk_base = sdk, off = off }
+    local missing = setmetatable({fiber_switch = false}, {__index = off})
+    local unsafe_info = {sdk_base = sdk, off = missing}
     fc.reset()
     fc.prime(ffi)
 
@@ -44,6 +48,9 @@ return function(T, H)
     -- ------------------------------------------------------------- refusals
     -- Each of these would otherwise be silently mis-marshalled, which on
     -- hardware means a wrong value or a wild branch rather than an error.
+    ---@param what string check description
+    ---@param ... any callable and its arguments
+    ---@return string error
     local function refused(what, ...)
         local ok, err = pcall(...)
         check(what, not ok, ok and "ACCEPTED" or nil)
@@ -94,6 +101,9 @@ return function(T, H)
           tonumber(gpp[1]) == tonumber(ffi.cast("uintptr_t", probe)))
 
     -- -------------------------------------------------------------- decoding
+    ---@param ret string return type
+    ---@param raw any raw bits
+    ---@return any decoded value
     local function dec(ret, raw)
         return fc.decode(ffi, fc.compile({ ret = ret }).ret, ffi.cast("uint64_t", raw))
     end
@@ -117,7 +127,12 @@ return function(T, H)
     local ip = fc.compile({ ret = "int", args = { "int", "double" } })
     local igp, ifp = fc.marshal(ffi, ip, 7, 0.5)
     local s = fc.construct(ffi, info, ip, target, igp, ifp)
+    ---@param a integer address
+    ---@return cdata word
     local function rd(a) return ffi.cast("uint64_t*", ffi.cast("uintptr_t", a))[0] end
+    ---@param a integer address
+    ---@param v any expected word
+    ---@return boolean equal
     local function is(a, v) return fc.u64_eq(ffi, rd(a), v) end
     check("the target is entered 16-byte aligned", s.target_sp % 16 == 0)
     check("the fake fiber frame sits one frame below the pop stack",
@@ -194,7 +209,7 @@ return function(T, H)
     check("declare installs no metamethods at all",
           not code:match("function M%.declare.-metatype"))
     check("the module never calls ffi.cdef", not code:find("ffi%.cdef"))
-    local fn, fplan = fc.declare(ffi, nil, info, "double", { "double", "double" }, 0x1234)
+    local fn, fplan = fc.declare(ffi, nil, unsafe_info, "double", { "double", "double" }, 0x1234)
     check("declare returns a callable Lua function, not cdata",
           type(fn) == "function")
     check("declare also returns the compiled plan",
@@ -203,30 +218,35 @@ return function(T, H)
     check("a declared callable can be described for logs",
           desc == "native<0x1234>(double,double)->double" and d.addr == 0x1234)
     check("an undeclared function has no description",
+          ---@return nil
           fc.describe(function() end) == nil)
     local ok, err = pcall(fn, 2, 10)
     check("a failed preflight raises instead of transferring control",
           not ok and tostring(err):find("native call failed"), tostring(err))
-    check("preflight is what rejects the stand-in image",
-          tostring(err):find("wrong SDK bytes"), tostring(err))
+    check("missing profile offset refuses a native call before dispatch",
+          tostring(err):find("no fiber_switch offset"), tostring(err))
     check("a wrong argument count raises at the callable",
           not pcall(fn, 2))
 
     -- ------------------------------------------------- safe metatype guard
     -- The build's ->cont_dispatch has no FFI guard, so a Lua metamethod on a
     -- cdata branches to address 0. M.metatype refuses exactly those shapes.
+    ---@return nil
     local okmt, cterr = pcall(fc.metatype, ffi, "launcher_probe_mt_t", { __call = function() end })
     check("metatype refuses a Lua __call", not okmt and
           tostring(cterr):find("fatal on this LuaJIT build"), tostring(cterr))
     for _, mm in ipairs({"__tostring", "__add", "__eq", "__len", "__pairs", "__concat"}) do
+        ---@return nil
         local ok2, e2 = pcall(fc.metatype, ffi, "launcher_probe_mt_t", { [mm] = function() end })
         check("metatype refuses a Lua " .. mm, not ok2 and
               tostring(e2):find("fatal on this LuaJIT build"), tostring(e2))
     end
+    ---@return nil
     local ok3, e3 = pcall(fc.metatype, ffi, "launcher_probe_mt_t", { __index = function() end })
     check("metatype refuses a function __index", not ok3 and
           tostring(e3):find("must be a TABLE"), tostring(e3))
     check("every fatal metamethod carries a reason",
+          ---@return nil
           (function()
               for k, v in pairs(fc.FATAL_METAMETHODS) do
                   if type(v) ~= "string" or #v < 10 then return false end
@@ -236,6 +256,8 @@ return function(T, H)
     -- a table __index is the shape that survives, and it is passed through
     pcall(ffi.cdef, "typedef struct { int v; } launcher_probe_mt_t;")
     local okt, ct2 = pcall(fc.metatype, ffi, "launcher_probe_mt_t",
+                           ---@param self cdata receiver
+                           ---@return string marker
                            { __index = { konst = 42, m = function(self) return "M" end } })
     check("metatype allows a table __index", okt, tostring(ct2))
     if okt then
@@ -258,9 +280,16 @@ return function(T, H)
     do
         local call = require("launcher.native")
         local love_table = {}
+        ---@return string address
         local victim = setmetatable({}, { __tostring = function() return "function: 0x1234abcd" end })
         local backend_args = nil
-        local api = call.install(love_table, ffi, victim, info,
+        local api = call.install(love_table, ffi, victim, unsafe_info,
+                                 ---@param _ any unused backend arguments
+                                 ---@param _ any unused backend arguments
+                                 ---@param _ any unused backend arguments
+                                 ---@param target integer native address
+                                 ---@param a table argument list
+                                 ---@return table raw result
                                  function(_, _, _, target, a) backend_args = {target, a}; return {raw = 0} end)
         check("love.ffi is installed", love_table.ffi == api)
         check("declare is the primary surface", type(api.declare) == "function")
@@ -282,6 +311,7 @@ return function(T, H)
         check("declared callables are describable",
               tostring(api.describe(fn)):find("native<0x2000>"))
         check("the guarded metatype refuses a fatal shape through love.ffi",
+              ---@return nil
               not pcall(api.metatype, "launcher_probe_mt_t", { __call = function() end }))
     end
 
@@ -292,6 +322,13 @@ return function(T, H)
     do
         local seen = nil
         local saved = fc.invoke
+        ---@param _ any unused ffi
+        ---@param _ any unused victim
+        ---@param _ any unused info
+        ---@param plan table compiled plan
+        ---@param tgt integer native address
+        ---@param ... any native arguments
+        ---@return table raw result
         fc.invoke = function(_, _, _, plan, tgt, ...)
             seen = { plan = plan, target = tgt, args = { ... } }
             return { raw = ffi.cast("uint64_t", 4294967295) }
@@ -322,6 +359,7 @@ return function(T, H)
             local vals = {}
             for i = 1, n do vals[i] = i * 16 end
             local okm, gp = pcall(fc.marshal, ffi, plan, unpack(vals, 1, n))
+            ---@return boolean placed
             local placed = okm and (function()
                 for i = 1, n do
                     if tonumber(gp[i - 1]) ~= i * 16 then return false end
@@ -337,13 +375,13 @@ return function(T, H)
     -- ------------------------------------------------- bootstrap without a call
     -- The old mandatory snapshot is gone: x18 is scratch on this SDK, so the
     -- ctx template stays zero and no native call is needed to get started.
-    -- What must NOT be lost is the image validation that used to ride along
-    -- with it, so ensure_ready keeps the byte checks.
+    -- What must NOT be lost is rejection of incomplete profile offsets;
+    -- actual image identity was checked once in resolve.lua.
     fc.reset()
     check("not ready before the first use", fc.ready == nil)
-    local rok, rwhy = fc.ensure_ready(ffi, info)
-    check("ensure_ready refuses a stand-in image",
-          rok == nil and tostring(rwhy):find("wrong SDK bytes"), tostring(rwhy))
+    local rok, rwhy = fc.ensure_ready(ffi, unsafe_info)
+    check("ensure_ready refuses an incomplete native-call profile",
+          rok == nil and tostring(rwhy):find("no fiber_switch offset"), tostring(rwhy))
     check("a refused image does not latch ready", fc.ready == nil)
     local code2 = {}
     for line in io.lines("src/launcher/native_call.lua") do
@@ -356,23 +394,21 @@ return function(T, H)
           code2:find("ffi%.fill") and not code2:find("tmpl"))
     check("no per-process register snapshot remains",
           fc.snapshot == nil and fc.snapshot_ok == nil)
-    check("preflight is self-contained: it checks the whole chain",
+    check("preflight names the complete profile offset contract",
+          ---@return boolean complete
           (function()
               local registry = require("launcher.offsets")
               local need = { "ctx_restore", "ctx_save", "fp_capture",
                              "fiber_switch", "fiber_pop_gp", "thunk_ptr",
-                             "fiber_capture", "launder" }
+                             "fiber_capture", "fiber_capture_callee", "launder" }
               local declared = {}
               for _, k in ipairs(fc.CHAIN) do declared[k] = true end
               for _, k in ipairs(need) do
                   if not declared[k] then return false end
-                  -- every gadget the chain consumes must have accepted bytes
-                  local options = registry.signature(k)
-                  if not (options and #options >= 1) then return false end
               end
               return #fc.CHAIN == #need
-                     and #registry.signature("fiber_capture") == 2
-                     and #registry.signature("launder") == 2
+                     and select(1, registry.require(info, fc.CHAIN)) == true
+                     and off.fiber_capture_callee == 22
           end)())
     -- a missing offset for any inherited chain piece must fail closed too
     for _, k in ipairs({ "fiber_switch", "fiber_pop_gp", "thunk_ptr", "launder" }) do

@@ -9,16 +9,23 @@
 --
 -- The other party is simulated by writing its words directly, which is
 -- precisely what it would be doing.
+---@param T table test harness
+---@param H table test host
+---@return nil
 return function(T, H)
     local ffi = require("ffi")
     local lock = require("launcher.lock")
 
+    ---@return table aligned region
     local function region()
         local buf = ffi.new("uint8_t[?]", lock.SIZE + 64)
         local raw = tonumber(ffi.cast("uintptr_t", buf))
         local base = raw + ((64 - raw % 64) % 64)
         return {address = base, size = lock.SIZE, buf = buf}
     end
+    ---@param r table region
+    ---@param off integer offset
+    ---@return cdata word pointer
     local function word(r, off)
         return ffi.cast("uint32_t *", ffi.cast("uintptr_t", r.address + off))
     end
@@ -34,6 +41,7 @@ return function(T, H)
         local r = region()
         local events = {}
         local l = lock.new(ffi, r, lock.PARTY_MAIN,
+                           ---@return nil
                            {barrier = function() events[#events+1] = "barrier" end})
         l:reset()
         T.check("a fresh lock is free",
@@ -63,6 +71,7 @@ return function(T, H)
         l:reset()
         word(r, FLAG1)[0] = 1              -- the worker wants in
         local now = 0
+        ---@return number time
         local clock = function() now = now + 0.01 return now end
         -- Our acquire sets turn to the OTHER party, so we must wait.
         T.check("a held lock with the turn against us times out",
@@ -79,6 +88,7 @@ return function(T, H)
         l:reset()
         word(r, FLAG1)[0] = 1
         local spins = 0
+        ---@return number time
         local got = l:acquire(10, function()
             spins = spins + 1
             if spins == 3 then word(r, FLAG1)[0] = 0 end  -- the worker leaves
@@ -99,6 +109,7 @@ return function(T, H)
         l:reset()
         word(r, FLAG1)[0] = 1           -- the worker wants in too
         local now, spins = 0, 0
+        ---@return number time
         local got = l:acquire(1, function()
             spins = spins + 1
             -- Mid-spin the worker runs its own acquire, which hands the
@@ -120,11 +131,14 @@ return function(T, H)
         local r = region()
         local l = lock.new(ffi, r, lock.PARTY_MAIN)
         l:reset()
+        ---@param x number input
+        ---@return number doubled
         local ok, value = l:guard(function(x) return x * 2 end, nil, nil, 21)
         T.check("guard runs the function under the lock and returns its value",
                 ok == true and value == 42)
         T.check("guard released the lock", word(r, FLAG0)[0] == 0)
 
+        ---@return nil
         local ok2, why = l:guard(function() error("inside exploded") end)
         T.check("a raising function is reported, not swallowed",
                 ok2 == false and tostring(why):find("exploded", 1, true) ~= nil)
@@ -134,7 +148,9 @@ return function(T, H)
         word(r, FLAG1)[0] = 1
         local now = 0
         local ran = false
+        ---@return nil
         local ok3, why3 = l:guard(function() ran = true end, 0.02,
+                                  ---@return number time
                                   function() now = now + 0.01 return now end)
         T.check("a function that could not take the lock does not run",
                 ok3 == false and ran == false)

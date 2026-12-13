@@ -6,7 +6,8 @@
 -- in a way that releases its listeners.
 --
 -- Everything is injected, so the failure paths - which are the ones that
--- matter, since a caller falls back to in-process on nil - run offline.
+-- matter, since a caller reports a network error on nil and retries - run
+-- offline.
 local M = {}
 
 -- EVERY THREAD EVER STARTED, HELD FOR THE LIFE OF THE PROCESS.
@@ -75,7 +76,7 @@ M.READY_TIMEOUT = 8
 -- spec.config    array of {key, value} pairs; nil values are skipped
 --
 -- Returns a host table, or nil plus the reason. Every failure is
--- RETURNED, never raised: the caller's fallback depends on it.
+-- RETURNED, never raised: the caller reports it as a network error.
 ---@param deps launcher.worker_host.deps
 ---@param spec launcher.worker_host.spec
 ---@return launcher.worker_host.host? host

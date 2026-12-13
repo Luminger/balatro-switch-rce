@@ -22,6 +22,10 @@ int memcmp(const void *, const void *, size_t);
 ]]
 
 local fails, checks = 0, 0
+---@param what string
+---@param got any
+---@param want any
+---@return nil
 local function eq(what, got, want)
     checks = checks + 1
     -- A 64-bit return decodes to cdata, exactly as real ffi does for size_t,
@@ -39,6 +43,11 @@ end
 -- x_i and fp[i] in d_i, then call through a real ffi function pointer whose
 -- declared type matches the plan. Returns the RAW 64-bit result the capture
 -- gadget would have stored.
+---@param plan table
+---@param cfunc any
+---@param gp table
+---@param fp table
+---@return any raw
 local function raw_call(plan, cfunc, gp, fp)
     local gpv, fpv = {}, {}
     for i = 0, 7 do
@@ -83,6 +92,13 @@ local function raw_call(plan, cfunc, gp, fp)
     return ffi.cast("uint64_t", ffi.cast(plan.ret.signed and "int64_t" or "uint64_t", ret))
 end
 
+---@param what string
+---@param ret string
+---@param args string[]
+---@param cfunc any
+---@param vals any[]
+---@param expect any
+---@return any result
 local function roundtrip(what, ret, args, cfunc, vals, expect)
     local plan = fc.compile({ ret = ret, args = args })
     local gp, fp = fc.marshal(ffi, plan, unpack(vals, 1, #args))

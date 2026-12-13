@@ -43,7 +43,7 @@ local M = {}
 -- The gadget addresses a frame is assembled from, and the thread
 -- lifecycle calls that run it. Named as the profile names them.
 M.GADGET_KEYS = { "frame_longjmp", "frame_load_table", "frame_call4",
-                  "frame_save_result", "thread_exit" }
+                  "frame_save_result", "svc_exit_thread" }
 
 M.PAGE = 4096
 M.STEP = 0x140            -- bytes of register frame per step
@@ -100,10 +100,9 @@ local function align_page(n)
     return math.ceil(n / M.PAGE) * M.PAGE
 end
 
--- Resolve the gadget addresses for an image, verifying each against the
--- profile's declared bytes first. An image that does not declare them has
--- no frames rather than a chain built from another image's addresses -
--- which at native speed is not a failure, it is a wild jump.
+-- Resolve addresses from the profile selected centrally by resolve.lua.
+-- An image that does not declare them has no native frames; no code bytes
+-- are read here because image identity was checked once at resolution.
 ---@param ffi table
 ---@param info table resolved image
 ---@return table? gadgets absolute addresses by key, plus memcpy
@@ -112,22 +111,19 @@ function M.gadgets(ffi, info)
     if not (info and info.sdk_base and info.off) then
         return nil, "unresolved image"
     end
+    local ok, why = offsets.require(info, M.GADGET_KEYS)
+    if not ok then return nil, why end
     local out = {}
     for _, key in ipairs(M.GADGET_KEYS) do
-        local ok, why = offsets.verify(ffi, info, key)
-        if not ok then return nil, why end
         out[key] = info.sdk_base + info.off[key]
     end
     -- Some SDK builds load the dispatch target from a different slot in
     -- the table. The profile stores the effective offset after the table's
     -- self pointer, so frames can keep one layout builder for every image.
     out.call_target = info.off.frame_call_target or M.CALL_TARGET
-    -- memcpy is only needed for dynamic arguments, so its absence is not
-    -- fatal here; build() refuses those calls specifically.
-    if info.off.memcpy then
-        local ok = offsets.verify(ffi, info, "memcpy")
-        if ok then out.memcpy = info.sdk_base + info.off.memcpy end
-    end
+    -- memcpy is only needed for dynamic arguments. Without its profile
+    -- offset build() refuses those calls rather than silently dropping them.
+    if info.off.memcpy then out.memcpy = info.sdk_base + info.off.memcpy end
     return out
 end
 
@@ -188,6 +184,10 @@ local function expand(calls, memcpy)
     end
     return steps, logical, patches
 end
+
+-- One logical-call expander for both the direct and context frame backends.
+-- Dynamic loads must have identical width and result-index semantics.
+M.expand = expand
 
 -- Build the frame.
 --
@@ -283,7 +283,7 @@ function M.build(opts)
             put(sp + M.SP.link, gadgets.frame_load_table)
         else
             -- The last step returns into exit, carrying its result in x0.
-            put(sp + M.SP.link, gadgets.thread_exit)
+            put(sp + M.SP.link, gadgets.svc_exit_thread)
         end
     end
 
@@ -325,6 +325,32 @@ function M.render(built)
         out[offset / 8 + 1] = table.concat(word)
     end
     return table.concat(out)
+end
+
+-- Choose by declared profile offsets, not title name. A profile that
+-- declares the direct backend but omits a required offset must refuse; it
+-- may not silently fall through. This selects a constructor, not proof
+-- that its native thread has run on a console.
+---@param ffi table
+---@param info launcher.resolve.image
+---@return table? backend {mode, gadgets, build, render}
+---@return string? reason
+function M.for_image(ffi, info)
+    if not (info and info.off) then return nil, "frame image is unresolved" end
+    if info.off.frame_call4 then
+        local gadgets, why = M.gadgets(ffi, info)
+        if not gadgets then return nil, why end
+        return {mode = "direct", gadgets = gadgets,
+                build = M.build, render = M.render}
+    end
+    if info.off.frame_ctx_loader or info.off.frame_capture64 then
+        local context = require("launcher.frames_ctx")
+        local gadgets, why = context.gadgets(ffi, info)
+        if not gadgets then return nil, why end
+        return {mode = "context", gadgets = gadgets,
+                build = context.build, render = context.render}
+    end
+    return nil, "this image declares neither frame call backend"
 end
 
 return M

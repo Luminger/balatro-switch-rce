@@ -75,7 +75,7 @@ function M.list(ffi, call, info)
     local ok, why = M.available(info)
     if not ok then return nil, why end
 
-    local gated, gate_why = offsets.verify_all(ffi, info, M.OFFSET_KEYS)
+    local gated, gate_why = offsets.require(info, M.OFFSET_KEYS)
     if not gated then return nil, gate_why end
 
     local count_out = ffi.new("uint32_t[1]")

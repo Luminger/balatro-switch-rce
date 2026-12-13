@@ -8,16 +8,29 @@
 -- The canvas episode is the reason this matters: three defects that the
 -- harness could not see shipped to hardware because the code under test
 -- was reachable only on the device.
+---@param T table|{check: fun(string, any, any?): nil}
+---@param H table
+---@return nil
 return function(T, H)
     local services = require("launcher.services")
 
     -- A socket adapter stand-in that records every listener and close.
+    ---@param fail_on integer?
+    ---@return table
     local function fake_socket(fail_on)
         local mod = {}
+        ---@param ffi table
+        ---@param victim function
+        ---@param info table
+        ---@param dispatch table?
+        ---@return table
         function mod.new(ffi, victim, info, dispatch)
             local self = {ffi=ffi, victim=victim, info=info, dispatch=dispatch,
                           initialized=false, ip=nil,
                           opened={}, closed={}, next_fd=10}
+            ---@param port integer
+            ---@param backlog integer?
+            ---@return integer?, string?
             function self:listener(port, backlog)
                 if fail_on and port == fail_on then return nil, "EADDRINUSE" end
                 local fd = self.next_fd
@@ -25,15 +38,22 @@ return function(T, H)
                 self.opened[#self.opened+1] = {fd=fd, port=port, backlog=backlog}
                 return fd
             end
+            ---@param fd integer
+            ---@return nil
             function self:close(fd) self.closed[#self.closed+1] = fd end
+            ---@return table
             function self:transport() return {kind="transport"} end
             return self
         end
         return mod
     end
 
+    ---@param sockmod table
+    ---@return table
     local function deps(sockmod)
-        return {socket=sockmod, ffi={}, victim=function() end,
+        return {socket=sockmod, ffi={},
+                ---@return nil
+                victim=function() end,
                 info={sdk_base=0x1000, off={socket=1}}}
     end
 
@@ -64,7 +84,9 @@ return function(T, H)
     end
 
     T.check("adapter refuses a missing socket module",
-            not pcall(services.adapter, {ffi={}, victim=function() end, info={}}))
+            not pcall(services.adapter, {ffi={},
+                ---@return nil
+                victim=function() end, info={}}))
     T.check("adapter refuses a missing victim",
             not pcall(services.adapter, {socket=fake_socket(), ffi={}, info={}}))
 
@@ -106,7 +128,9 @@ return function(T, H)
         T.check("unbind is safe to call twice", ok)
         T.check("unbind tolerates a nil set", pcall(services.unbind, a, nil))
         T.check("unbind tolerates a nil adapter", pcall(services.unbind, nil, order))
-        local raising = {close=function() error("close exploded") end}
+        local raising = {
+            ---@return nil
+            close=function() error("close exploded") end}
         T.check("unbind survives a raising close",
                 pcall(services.unbind, raising, {1,2}))
     end
@@ -116,15 +140,24 @@ return function(T, H)
     -- (os.clock instead of love.timer, a channel sink instead of the log).
     do
         local captured
-        local rpcmod = {new=function(io, listener, opts)
+        local rpcmod = {
+            ---@param io table
+            ---@param listener integer
+            ---@param opts table
+            ---@return table
+            new=function(io, listener, opts)
             captured = {io=io, listener=listener, opts=opts}
             return {kind="rpc"}
         end}
+        ---@return number
         local clock = function() return 7 end
+        ---@return nil
         local env = function() end
         local server = services.rpc({io={kind="t"}, rpc=rpcmod}, 42,
             {clock=clock, idle_timeout=30, max_clients=2, eval_env=env,
-             eval_quota=123, dispatch={attest=function() end}})
+             eval_quota=123, dispatch={
+                 ---@return nil
+                 attest=function() end}})
         T.check("rpc server is constructed on the given listener",
                 server.kind=="rpc" and captured.listener==42)
         T.check("rpc options cross unchanged",
@@ -136,6 +169,7 @@ return function(T, H)
         -- eval_target and eval_forward when they were added, so a worker
         -- server reported itself as main-hosted and refused to forward -
         -- a silent wrong answer rather than an error.
+        ---@return nil
         local fwd = function() end
         services.rpc({io={}, rpc=rpcmod}, 1,
                      {eval_target="worker", eval_forward=fwd, future_option=7})
@@ -152,7 +186,18 @@ return function(T, H)
 
     do
         local captured
-        local ftpmod = {new=function(io, fs, control, passive, ip, port, clock, on_event, sopts)
+        local ftpmod = {
+            ---@param io table
+            ---@param fs table
+            ---@param control integer
+            ---@param passive integer
+            ---@param ip string
+            ---@param port integer
+            ---@param clock function?
+            ---@param on_event function?
+            ---@param sopts table?
+            ---@return table
+            new=function(io, fs, control, passive, ip, port, clock, on_event, sopts)
             captured = {io=io, fs=fs, control=control, passive=passive, ip=ip,
                         port=port, clock=clock, on_event=on_event, sopts=sopts}
             return {kind="ftp"}
@@ -186,16 +231,31 @@ return function(T, H)
     -- owns one client (close).
     do
         local closed
-        services.close_server({close_all=function(self, why) closed="all:"..why end,
+        services.close_server({
+            ---@param self table
+            ---@param why string
+            ---@return nil
+            close_all=function(self, why) closed="all:"..why end,
+                               ---@return nil
                                close=function() closed="wrong" end}, "bye")
         T.check("an ftp server is closed through close_all", closed=="all:bye")
-        services.close_server({close=function(self, why) closed="one:"..why end}, "bye")
+        services.close_server({
+            ---@param self table
+            ---@param why string
+            ---@return nil
+            close=function(self, why) closed="one:"..why end}, "bye")
         T.check("an rpc server is closed through close", closed=="one:bye")
         T.check("closing nil is a no-op", pcall(services.close_server, nil))
         T.check("close_server survives a raising server",
-                pcall(services.close_server, {close=function() error("boom") end}))
+                pcall(services.close_server, {
+                    ---@return nil
+                    close=function() error("boom") end}))
         closed=nil
-        services.close_server({close=function(self, why) closed=why end})
+        services.close_server({
+            ---@param self table
+            ---@param why string
+            ---@return nil
+            close=function(self, why) closed=why end})
         T.check("close_server supplies a default reason", closed=="server stopped")
     end
 end

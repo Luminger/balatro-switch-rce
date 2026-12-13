@@ -1,16 +1,9 @@
--- Starting the RPC service: in a worker thread if possible, in this thread
--- if not.
---
--- The worker is the point - main blocks for any native call it makes, for
--- a console repaint, and indefinitely if the research tooling wedges it,
--- and a recovery channel that shares that fate is not one.
---
--- The in-process fallback is not a hedge against that design. It exists
--- because "console with no RPC and no FTP" is the single state this
--- project cannot recover from over the network: the save would have to be
--- re-pushed over hardware. Both paths build the same launcher.rpc server from
--- the same module, so the fallback is wiring rather than a second
--- implementation.
+-- Starting the RPC service in its own worker thread. There is no
+-- main-thread server: the worker is the point, because main blocks for any
+-- native call it makes, for a console repaint, and indefinitely if the
+-- research tooling wedges it, and a recovery channel that shares that fate
+-- is not one. A worker that cannot start returns nil, which the caller
+-- reports and retries - it never degrades to serving in this thread.
 --
 -- Everything is injected, so the whole decision - including the failure
 -- paths that matter most - runs offline against fakes.
@@ -26,8 +19,8 @@ M.RING_CAPACITY = 128 * 1024
 -- Spawn the worker and wait for it to report READY.
 --
 -- Returns a host table, or nil plus the reason it could not start - the
--- caller falls back on nil, so every failure here must be returned rather
--- than raised.
+-- caller reports nil as a network error, so every failure here must be
+-- returned rather than raised.
 ---@param deps table love.thread as deps.thread, ffi, the native call pair
 ---                  (call and call_api), resolved image info, the worker,
 ---                  sync, shared_memory and cross_thread modules, a clock,
@@ -53,10 +46,8 @@ function M.start_worker(deps)
 
     -- Ordering primitives for the eval rings. The rings ARE the worker's
     -- transport, so without them there is nothing to serve over and the
-    -- worker does not start. That is not fatal to the launcher: the caller
-    -- degrades to serving RPC from the main thread, loudly. The comment
-    -- here used to claim the worker could still serve, which the next line
-    -- has always contradicted.
+    -- worker does not start. The caller reports that failure and retries;
+    -- there is no main-thread service to fall back to.
     local sync, sync_why = deps.sync.bind(ffi, deps.call_api, info)
     if not sync then return nil, "sync primitives: " .. tostring(sync_why) end
 
@@ -110,15 +101,11 @@ function M.start_worker(deps)
             {"identity", info.identity},
             {"profile", info.profile},
             {"off", "return {" .. table.concat(offsets, ",") .. "}"},
-            {"signatures", worker.serialize_signatures(info.signatures)},
-            {"sleep_bytes", info.signatures and info.signatures.thread_sleep
-                and info.signatures.thread_sleep[1] or worker.SLEEP.bytes},
             {"version", info.version},
             {"port", deps.port},
             {"ip", deps.ip},
             {"build_id", deps.build_id},
             {"timer_hz", hz},
-            {"barrier_offset", sync.barrier_offset},
             {"eval_request", request.address},
             {"eval_reply", reply.address},
             {"ring_capacity", capacity},

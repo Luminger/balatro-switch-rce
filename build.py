@@ -17,10 +17,11 @@ source, which was proven on hardware:
     require(savedata)=SHADOWED-FROM-SAVEDATA  path=?.lua;?/init.lua
     read-precedence: savedata WINS romfs
 
-Every title ships the SAME payload; see games.py. Gravity Circuit
-(`--game gravity-circuit`) and Arco (`--game arco`) differ from Balatro
-only in their JKSV metadata and save-identity directory, so a converged
-tree reports one fingerprint for all of them.
+Every supported edition ships the SAME payload; see games.py. Gravity
+Circuit's Western and Japanese editions (`--game gravity-circuit` and
+`--game gravity-circuit-japan`) have different app IDs and save sizes even
+though they share a save-identity directory; Arco has its own identity.
+A converged tree reports one fingerprint for every archive.
 
 JKSV metadata is generated from the documented packed struct, with a zero
 account UID. No exported ZIP, personal profile or game .jkr files are
@@ -29,7 +30,8 @@ intentionally not retained by this launcher.
 
 Usage:
   build.py -o work/love2d-balatro.zip
-  build.py --game gravity-circuit -o work/GC-new.zip
+  build.py --game gravity-circuit -o work/GC-eshop.zip
+  build.py --game gravity-circuit-japan -o work/GC-japan.zip
 """
 from __future__ import annotations
 
@@ -110,47 +112,39 @@ def fingerprint(files: dict[str, Path]) -> tuple[str, int, int, list[tuple[str, 
 
 
 def annotation_gate() -> None:
-    """Refuse a build that adds an untyped function declaration.
+    """Require @param/@return coverage for every live Lua function.
 
-    The launcher sources are migrating to LuaLS contracts, and the explicit
-    debt in tools/lua_untyped_baseline.json is what remains. This gate does
-    not require the migration to be finished; it requires it not to go
-    backwards, which is the only property a build can enforce cheaply. The
-    type check itself is tools/check_typed_lua.sh, which needs the language
-    server and is run on demand rather than per build.
+    No legacy debt allowance or missing-tool bypass: the separate LuaLS
+    checker validates launcher source types, while this inventory keeps
+    test callbacks and mocks from regressing to untyped declarations.
     """
     script = HERE / "tools" / "lua_annotation_inventory.py"
     if not script.is_file():
-        return
-    out = subprocess.run([sys.executable, str(script), "--enforce-new"],
+        raise SystemExit("Lua annotation gate script is missing")
+    out = subprocess.run([sys.executable, str(script), "--require-complete"],
                          cwd=HERE, capture_output=True, text=True)
     if out.returncode != 0:
         print(out.stdout.strip())
-        raise SystemExit("new untyped Lua declarations; annotate them or "
-                         "update the baseline deliberately")
-    print("  no new untyped Lua declarations")
+        raise SystemExit("untyped Lua function declarations; annotate every function")
+    print("  all live Lua function declarations are annotated")
 
 
 def check_identity(game: game_registry.Game) -> None:
     """Require the launcher's profiles to agree with games.py on the title.
 
-    One payload now serves every supported title, and the launcher uses the
-    save identity as independent evidence that the code signature selected
-    the right game (see resolve.identity_conflict). That evidence is only
-    worth anything while the two declarations agree, and they live in
-    different languages, so the agreement is checked every build rather than
-    maintained by hand. A game with no profile of its own yet is not an
-    error; a profile that contradicts games.py is.
+    One payload now serves every supported title. Main and SDK identity
+    anchors select a profile; the save identity is an archive path,
+    not independent runtime evidence about the image. Keep the two registry
+    declarations consistent across languages, checking every build rather
+    than maintaining them by hand. Every buildable game must have at least one
+    matching profile, and any contradiction is a build error.
     """
     lj = luajit()
     if not lj:
-        return
+        raise SystemExit("luajit is required to cross-check every game's native profile")
     registry_path = game.src / "launcher" / "offsets.lua"
-    if not registry_path.exists():
-        # A tree that predates the shared launcher carries its own offsets;
-        # there is nothing here to agree with yet.
-        print(f"  note: {game.id} ships no launcher/offsets.lua; identity not cross-checked")
-        return
+    if not registry_path.is_file():
+        raise SystemExit(f"{game.id} ships no launcher/offsets.lua")
     src_dir = game.src.relative_to(HERE).as_posix()
     driver = f"""
 package.path = "{src_dir}/?.lua;" .. package.path
@@ -170,18 +164,17 @@ end
         if identity != game.identity:
             raise SystemExit(
                 f"profile {profile_id} declares identity {identity!r} but games.py "
-                f"says {game.identity!r}; the launcher's cross-game check relies "
-                "on these agreeing")
+                f"says {game.identity!r}; the archive prefix must agree "
+                "with the selected title profile")
         if app_id != f"{game.app_id:016x}":
             raise SystemExit(
                 f"profile {profile_id} declares app id {app_id} but games.py says "
                 f"{game.app_id:016x}; the per-account save survey names saves by "
                 "this id, so a wrong one would ask about another title")
-    if rows:
-        print(f"  identity and app id cross-checked against {len(rows)} "
-              f"profile(s): {game.identity}")
-    else:
-        print(f"  note: no launcher profile declares game {game.id!r} yet")
+    if not rows:
+        raise SystemExit(f"no native image profile declares game {game.id!r}")
+    print(f"  identity and app id cross-checked against {len(rows)} "
+          f"profile(s): {game.identity}")
 
 
 def crosscheck(game: game_registry.Game, files: dict[str, Path], expect: str) -> None:

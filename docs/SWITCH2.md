@@ -15,16 +15,14 @@ before entering them. Unknown images fail closed without
 performing a guessed SDK call. UI layout uses the live window dimensions,
 with offline tests at 1280x720 and 1920x1080.
 
-**Switch 2 success is not yet verified.** [Switchbrew compatibility analysis](https://switchbrew.org/wiki/Switch_2:_Compatibility_Mode)
-says original modules are not directly modified, but additional modules,
-SDK symbol interposition and game-specific patches can change runtime
-behavior. Its [mitigation notes](https://switchbrew.org/wiki/Security_Mitigations)
-report PAC enabled for Switch 1 compatibility processes; they do not prove
-our GCfunc/fiber transitions work or fail. Nintendo [also limits its
-backward-compatibility claims](https://www.nintendo.com/us/gaming-systems/switch-2/transfer-guide/compatible-games/).
+**The Switch 1 Balatro edition has been verified on Switch 2 in
+compatibility mode**, using an officially transferred save; see the README.
+That observation applies to its tested patch images, not every future
+compatibility update. [Switchbrew compatibility analysis](https://switchbrew.org/wiki/Switch_2:_Compatibility_Mode)
+notes that additional modules, SDK interposition and title patches can
+change behavior. A separately released *native* Switch 2 title requires its
+own recovered image and profile; do not reuse Switch 1 offsets for it.
 
-To establish “as-is” on Switch 2: confirm this is the Switch **1** title and
-its exact ExeFS build; observe an initial UI frame and image byte checks;
-then verify SDK service setup and actual RPC `return 2+2`, FTP log download,
-Lua upload/readback and RPC `require` of that file. A native Switch 2 port
-needs its own recovered image/profile; do not reuse this profile on it.
+For a new patch, confirm its exact executable image and repeat UI boot,
+RPC evaluation and FTP round-trip checks. A host emulator run alone does
+not substitute for this hardware observation.

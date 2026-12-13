@@ -101,8 +101,8 @@ Ghidra's PseudoDisassembler over SDK `+0x76410` established
 in `ctrl+0x38` to its fake-context slot. The old `call1`/`call2` experiment
 wrappers were deleted once the full GP/x0 bridge was hardware-confirmed.
 
-RPC and FTP modules include bounded main-thread protocol engines and
-`launcher/socket.lua` typed SDK transport through `fiber_call.invoke`. The initial
+RPC and FTP are bounded protocol engines run only in dedicated worker VMs,
+over `launcher/socket.lua`'s typed SDK transport. The initial
 `--serve` marker was only a deployment switch; current source starts network
 by default after the first visible frame. The production suite was rewritten
 after deleting experiment code; it retains independent Lua and Python tests

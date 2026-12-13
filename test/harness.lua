@@ -5,24 +5,34 @@
 local H = { files = {}, channels = {}, threads = {}, drawn = 0, presented = 0,
             printed = {}, rects = {} }
 
+---@param name string
+---@return table
 local function channel(name)
     H.channels[name] = H.channels[name] or {}
     -- Resolve the queue by NAME on every call: closing over the table meant a
     -- test replacing H.channels[name] was invisible to an already-handed-out
     -- channel object, which is not how love.thread channels behave.
+    ---@return any[]
     local function q() H.channels[name] = H.channels[name] or {}; return H.channels[name] end
     return {
+        ---@param _ table
+        ---@param v any
+        ---@return nil
         push = function(_, v) local t = q(); t[#t + 1] = v end,
+        ---@return any?
         pop = function() return table.remove(q(), 1) end,
         ---@return any value the head of the queue, without taking it
         peek = function() return q()[1] end,
+        ---@return any?
         demand = function() return table.remove(q(), 1) end,
         ---@return nil
         clear = function() H.channels[name] = {} end,
+        ---@return integer
         getCount = function() return #q() end,
     }
 end
 
+---@return table
 function H.install()
     H.files, H.channels, H.threads = {}, {}, {}
     H.identity = ".lovegame"
@@ -54,6 +64,8 @@ function H.install()
     H.canvas_blits, H.deny_canvas, H.active_canvas = 0, false, nil
     _G.love = {
         filesystem = {
+            ---@param n string
+            ---@return table?
             getInfo = function(n)
                 local v = H.files[n]
                 if v == nil then return nil end
@@ -61,14 +73,27 @@ function H.install()
                 if type(v) == "table" then return v end
                 return { size = #v, type = "file" }
             end,
+            ---@param n string
+            ---@return string?
             read = function(n) return H.files[n] end,
+            ---@param n string
+            ---@param d string
+            ---@return boolean
             write = function(n, d) H.files[n] = d; return true end,
+            ---@param n string
+            ---@param d string
+            ---@return boolean
             append = function(n, d) H.files[n] = (H.files[n] or "") .. d; return true end,
+            ---@param n string
+            ---@return boolean
             remove = function(n) H.files[n] = nil; return true end,
+            ---@return boolean
             createDirectory = function() return true end,
             -- Directory-aware, because the launcher now deliberately lists
             -- only its own directories (the real love.filesystem merges
             -- savedata with the romfs game source).
+            ---@param dir string?
+            ---@return string[]
             getDirectoryItems = function(dir)
                 local out, seen = {}, {}
                 local prefix = (dir or "") == "" and "" or (dir .. "/")
@@ -88,22 +113,29 @@ function H.install()
                 table.sort(out)
                 return out
             end,
+            ---@return string
             getSaveDirectory = function() return "save:/.lovegame" end,
             -- The real love.filesystem merges savedata with the romfs game
             -- source, and getRealDirectory is the only thing that tells
             -- them apart. H.romfs[path] marks an entry as the game's.
+            ---@param p string
+            ---@return string
             getRealDirectory = function(p)
                 if H.romfs and H.romfs[p] then return "romfs:/" end
                 return "save:/.lovegame"
             end,
             -- Set by the title, not by us: the launcher uses it as
             -- independent evidence of which game it booted inside.
+            ---@return string
             getIdentity = function() return H.identity end,
         },
         graphics = {
             -- Mirrors the hardware signatures: newFont(size) and
             -- newFont(path,size). Per-glyph widths vary so forced-monospace
             -- cell math is exercised, with "W" widest as on the real face.
+            ---@param a string|number
+            ---@param b number?
+            ---@return table
             newFont = function(a, b)
                 local s = tonumber(b) or tonumber(a) or 14
                 local path = (type(a) == "string") and a or nil
@@ -114,7 +146,11 @@ function H.install()
                 end
                 return {
                     path = path,
+                    ---@return number
                     getHeight = function() return s end,
+                    ---@param _ table
+                    ---@param text any
+                    ---@return number
                     getWidth = function(_, text)
                         text = tostring(text)
                         local total = 0
@@ -129,12 +165,21 @@ function H.install()
                     end,
                 }
             end,
+            ---@param f table
+            ---@return table
             newText = function(f)
                 local obj = {font = f, glyphs = {}}
+                ---@param self table
+                ---@param ch string
+                ---@param x number
+                ---@param y number
+                ---@return integer
                 obj.add = function(self, ch, x, y)
                     self.glyphs[#self.glyphs+1] = {ch=ch,x=x,y=y}
                     return #self.glyphs
                 end
+                ---@param self table
+                ---@return number
                 obj.getWidth = function(self)
                     local right = 0
                     for _, gl in ipairs(self.glyphs) do
@@ -144,6 +189,10 @@ function H.install()
                 end
                 return obj
             end,
+            ---@param obj table
+            ---@param x number
+            ---@param y number
+            ---@return nil
             draw = function(obj,x,y)
                 H.drawn = H.drawn + 1
                 local on_canvas = H.active_canvas ~= nil
@@ -159,27 +208,54 @@ function H.install()
                                              baked=true,glyphs=#(obj.glyphs or {}),
                                              on_canvas=on_canvas,color=H.color}
             end,
-            setFont = function() end, setShader = function() end,
+            ---@return nil
+            setFont = function() end,
+            ---@return nil
+            setShader = function() end,
+            ---@param w number
+            ---@param h number
+            ---@return table
             newCanvas = function(w, h)
                 if H.deny_canvas then error("canvas unavailable", 0) end
                 return { is_canvas = true, w = w, h = h }
             end,
+            ---@param c table?
+            ---@return nil
             setCanvas = function(c) H.active_canvas = c end,
-            setBlendMode = function() end, origin = function() end,
+            ---@return nil
+            setBlendMode = function() end,
+            ---@return nil
+            origin = function() end,
             setColor = record_color,
             ---@return nil
             clear = function() end,
             -- Recorded so layout tests can assert bands and rules, not just text.
+            ---@param mode string
+            ---@param x number
+            ---@param y number
+            ---@param w number
+            ---@param hh number
+            ---@return nil
             rectangle = function(mode,x,y,w,hh)
                 H.rects[#H.rects+1]={mode=mode,x=x,y=y,w=w,h=hh,
                                       on_canvas=H.active_canvas~=nil}
             end,
+            ---@param text any
+            ---@param x number
+            ---@param y number
+            ---@return nil
             print = function(text,x,y)
                 H.drawn = H.drawn + 1
                 local on_canvas = H.active_canvas ~= nil
                 H.printed[#H.printed+1] = {text=tostring(text),x=x,y=y,
                                           on_canvas=on_canvas,color=H.color}
             end,
+            ---@param text any
+            ---@param x number
+            ---@param y number
+            ---@param limit number
+            ---@param align string
+            ---@return nil
             printf = function(text,x,y,limit,align)
                 H.drawn = H.drawn + 1
                 local on_canvas = H.active_canvas ~= nil
@@ -187,23 +263,53 @@ function H.install()
                                              limit=limit,align=align,
                                              on_canvas=on_canvas,color=H.color}
             end,
+            ---@return nil
             present = function() H.presented = H.presented + 1 end,
+            ---@return boolean
             isActive = function() return true end,
-            getWidth = function() return 1280 end, getHeight = function() return 720 end,
+            ---@return number
+            getWidth = function() return 1280 end,
+            ---@return number
+            getHeight = function() return 720 end,
             present_marker = true,
         },
-        timer = { getTime = function() return 1.5 end, step = function() return 1/60 end, sleep = function() end },
-        event = { pump = function() end, poll = function() return function() end end, quit = function() end },
-        system = { getOS = function() return "Nintendo Switch" end },
-        keyboard = { isDown = function() return false end },
+        timer = {
+            ---@return number
+            getTime = function() return 1.5 end,
+            ---@return number
+            step = function() return 1/60 end,
+            ---@return nil
+            sleep = function() end },
+        event = {
+            ---@return nil
+            pump = function() end,
+            ---@return fun(): nil
+            poll = function()
+                ---@return nil
+                return function() end
+            end,
+            ---@return nil
+            quit = function() end },
+        system = {
+            ---@return string
+            getOS = function() return "Nintendo Switch" end },
+        keyboard = {
+            ---@return boolean
+            isDown = function() return false end },
         thread = {
             getChannel = channel,
+            ---@param file string
+            ---@return table
             newThread = function(file)
                 local t = { file = file, args = nil, err = nil,
                             running = false }
+                ---@param _ table
+                ---@param ... any
+                ---@return boolean
                 t.start = function(_, ...)
                     t.args = { ... }; t.running = true; return true
                 end
+                ---@return string?
                 t.getError = function() return t.err end
                 ---@return boolean running
                 t.isRunning = function() return t.running end
@@ -213,23 +319,31 @@ function H.install()
                 return t
             end,
         },
+        ---@return integer, integer, integer, string
         getVersion = function() return 11, 4, 0, "Mysterious Mysteries" end,
     }
+    ---@return nil
     love.graphics.present = function() H.presented = H.presented + 1 end
     return H
 end
 
 -- The module cache must be cleared between tests or state leaks across them.
+---@return nil
 function H.reset_modules()
     for _, name in ipairs({ "launcher.app", "launcher.log", "launcher.console", "launcher.hooks",
                             "launcher.native", "launcher.native_call", "launcher.jank_ffi", "launcher.fingerprint",
                             "launcher.rpc", "launcher.ftp", "launcher.ftp_server",
+                            "launcher.rpc_host", "launcher.ftp_host", "launcher.worker_host",
+                            "launcher.eval_bridge", "launcher.locked_filesystem",
+                            "launcher.frames", "launcher.frames_ctx", "launcher.threads",
+                            "launcher.mem", "launcher.thread_demo",
                             "launcher.socket", "launcher.offsets", "launcher.resolve", "launcher.awake" }) do
         package.loaded[name] = nil
     end
     _G.__LAUNCHER = nil
 end
 
+---@return string
 function H.log()
     return H.files["launcher_log.txt"] or ""
 end

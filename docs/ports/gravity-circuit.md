@@ -1,9 +1,16 @@
 # Gravity Circuit
 
-Image notes for Gravity Circuit (`01008D9019128000`). The launcher itself
-is the shared tree under `src/`; what is specific to this title lives in
-two places only, its entry in [`games.py`](../../games.py) and its profiles
-in [`src/launcher/offsets.lua`](../../src/launcher/offsets.lua).
+Image notes for Gravity Circuit's Western eShop application
+(`01008D9019128000`, Plug In Digital) **and** Japanese publishing edition
+(`010030F01AF7E000`, Oizumi Amuzio). The exact Japanese image below came
+from a physical cartridge. [Japanese title metadata](https://tinfoil.io/Title/010030F01AF7E000)
+links this app ID to the JP digital store, and the
+[publisher lists package and download editions](https://www.o-amuzio.co.jp/games/gravity-circuit/index.html).
+An untested JP download or later update still needs to match the pinned
+**code image**; a title ID alone is not proof of byte identity.
+The launcher is one shared tree under `src/`; edition-specific metadata
+lives in [`games.py`](../../games.py) and exact-image profiles in
+[`src/launcher/offsets.lua`](../../src/launcher/offsets.lua).
 
 ## Origin
 
@@ -17,52 +24,87 @@ they now drive the shared launcher. The port's hardware verification
 
 ## Images
 
-| Game version | Title version | `present`  | `got_memcpy` | nnSdk                 |
-| ------------ | ------------- | ---------- | ------------ | --------------------- |
-| 1.0.0        | v0            | `0x239360` | `0x51a6e8`   | 14.3.1.0              |
-| 1.2.1        | v655360       | `0x289c40` | `0x54d9e0`   | 14.3.1.0 (byte-equal) |
+| Edition              | App ID             | Profile / version   | `present`  | `got_memcpy` | nnSdk         |
+| -------------------- | ------------------ | ------------------- | ---------- | ------------ | ------------- |
+| Western eShop        | `01008D9019128000` | v0 image (1.0.0)    | `0x239360` | `0x51a6e8`   | 14.3.1.0      |
+| Western eShop        | `01008D9019128000` | v655360 (1.2.1)     | `0x289c40` | `0x54d9e0`   | same SDK      |
+| Japan (cart-derived) | `010030F01AF7E000` | v0 image (1.0.8)    | `0x239370` | `0x51a6e8`   | same SDK SHA  |
 
-The nnSdk NSO is byte-identical between the two builds, so both profiles
-share one SDK offset table and only the main module's two RVAs differ. One
-archive therefore boots both; `resolve.lua` picks the profile whose
-`present` prologue is actually in memory.
+The dumped Japanese `main` image is **not** the Western eShop main: its
+SHA-256 differs from both eShop pins. Its SDK SHA-256 is identical to the
+existing GC SDK, so all three profiles share one SDK offset table. The first
+16 bytes of `love.graphics.present` are identical on the Western base and
+the Japanese cartridge but begin 0x10 bytes apart. The ONE image selection
+in `resolve.lua` checks their first differing instruction at function +0x64
+before calculating an ASLR module base. This avoids the
+old, false Western selection, which refused the Japanese image as misaligned.
+Image code, **not** a save label or displayed game version, picks a profile.
 
-The exact-image regression gate now checks both main image SHA256 hashes and
-the shared SDK hash. It verifies both `present` heads, confirms each
+The exact-image regression gate checks the Western base/update and
+cartridge-derived Japanese main SHA-256 pins plus the shared SDK hash. It
+verifies each `present` head (and the disambiguating tail), confirms each
 `got_memcpy` RVA is the main image's `memcpy` relocation, resolves every
 declared NIFM/socket, account, service, filesystem, applet, light-event and
-thread function RVA to its SDK export, and checks all declared native-call
-gadget bytes plus the worker timer and sleep exports. The SDK contains the
-first `thunk_ptr` and `launder` encodings; the profile overrides now accept
-only those recovered variants. The exact `system_tick` and `thread_sleep`
-RVAs replace the previous fallback byte-gate mismatch.
+thread function RVA to its SDK export, and checks native-call/frame code
+OFFLINE against private exact images. At runtime the profile is selected
+once by the main anchor plus its SDK GOT/code anchor; no native subsystem
+compares individual gadget bytes. Worker timer and sleep RVAs come directly
+from that selected profile.
 The gate also follows the SDK `Register`, `Find`, and `Unregister` wrappers
 through their GOT entries to `MountTable` methods and decodes the common
 `save_mount_head` address from all three wrappers. A live read-only check on
 Gravity Circuit 1.2.1 followed that address and found the circular `rom` and
-`save` mounts; the 48 checked SDK code ranges matched the exact dump in
-memory.
-Run it with `LAUNCHER_GC_FLAT_DIR=/path/to/gc-flat` where `base/` and `update/`
-each contain `main.flat.bin` and `sdk.flat.bin`.
+`save` mounts. Earlier research checked 48 SDK code ranges in that live
+process; the current launcher does not repeat those per-gadget checks.
+Run the Western eShop exact-image gate with
+`LAUNCHER_GC_FLAT_DIR=/private/gc-flat` (`base/` and `update/` image pairs).
+For the Japanese image use `LAUNCHER_GC_JAPAN_FLAT_DIR=/private/jp-flat`:
+the user-owned `main.flat.bin` and `sdk.flat.bin` must match their pinned
+hashes. An optional private `control.nacp` checks the independently parsed
+app ID and save sizes. None of those inputs are tracked.
+
+The locally tested Western eShop base NSP displayed **1.0.1** while loading
+the pinned v0 code image; a displayed version is not an executable signature.
+The Japanese cartridge displayed **1.0.8**. Both editions passed the shared
+launcher in the patched emulator: worker-hosted RPC and FTP, main/worker
+image-profile checks, native calls, account survey, 128 KiB FTP stress and
+focus-triggered rebind. The Japanese cartridge's control metadata declares a
+**4 MiB data / 1 MiB journal** save, versus the Western edition's
+**16 MiB / 16 MiB**, so it needs a separate archive despite an identical
+payload and `.Gravity Circuit` save prefix. Emulator success is not a
+hardware verification of the Japanese-edition launcher.
 
 ## Open items
 
-- **The generic `frame_call4` gadget is not available in this SDK.** The only
-  four-argument candidate is inside `nn::friends::AddFacedFriendRequest`; it
-  dispatches through the first argument's vtable and reduces the return to a
-  32-bit value. It cannot provide the generic function-pointer call contract
-  used by `frames.lua`, so that feature remains unavailable. All declared GC
-  offsets are exact-image checked, and the shared SDK code plus mount list
-  have also been verified in a live Gravity Circuit 1.2.1 process.
+- **There is no direct GC `frame_call4` gadget.** The candidate in
+  `nn::friends::AddFacedFriendRequest` reduces its result to 32 bits. Instead,
+  `frames_ctx.lua` uses four SDK fragments from the selected profile per call:
+  a context-pointer loader, GP register pop, partial context restore (skipping
+  `x18`/`x19`), and an indirect call that stores the full 64-bit `x0`. The
+  actual Lua-built frame ran two consecutive SDK `memcpy` calls against the
+  pinned GC SDK in Unicorn: both copies succeeded, both returned high-address
+  pointers intact, and `x18` retained its per-thread sentinel. The emulator's
+  `frames` probe **only reports profile-driven construction**; it does
+  not spawn a native frame thread. Live emulator and OLED native-thread runs
+  remain open. The shared SDK code and mount list have separately been
+  verified in a live Gravity Circuit 1.2.1 process.
+- **The Western 1.2.1 eShop update was not available for a local emulator rerun.**
+  Its exact-image profile and the porter's live observations remain the
+  evidence for that patch. The physical cartridge was tested in the
+  emulator, not yet with the shared launcher on the OLED itself.
 
 ## Build
 
 ```sh
-python3 build.py --game gravity-circuit -o love2d-gravcirc.zip
+python3 build.py --game gravity-circuit      -o love2d-gravcirc-eshop.zip
+python3 build.py --game gravity-circuit-japan -o love2d-gravcirc-japan.zip
 ```
 
-The output carries `.Gravity Circuit/conf.lua`, `.Gravity Circuit/main.lua`
-and the launcher under `.Gravity Circuit/launcher/`, with generated
-`.nx_save_meta.bin` for `01008D9019128000` and a zero account UID. Copy it
-to `JKSV/Gravity Circuit/` on the SD card and restore; the restore wipes
-the current Gravity Circuit save.
+Both outputs carry the **same** `.Gravity Circuit/` launcher payload. Their
+JKSV metadata differs: the Western archive names `01008D9019128000` with a
+16 MiB/16 MiB save, while the Japanese archive names
+`010030F01AF7E000` with a 4 MiB/1 MiB save. Account UID is zero in both.
+Use the archive for the edition being restored; either JKSV restore replaces
+that edition's existing progress. On the tested Japanese cartridge, its romfs `conf.lua`
+loads before the save, so shared `main.lua` opens the window before booting
+the common console.

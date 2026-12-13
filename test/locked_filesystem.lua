@@ -3,11 +3,21 @@
 -- The thing being prevented is a crash, so the checks are about whether
 -- the lock is actually taken - a call that slips past it is not a wrong
 -- answer, it is a dead console.
+---@param T table test harness
+---@param H table test host
+---@return nil
 return function(T, H)
     local locked_filesystem = require("launcher.locked_filesystem")
 
+    ---@return table lock
     local function fake_lock()
         local l = {held = false, calls = 0, refuse = false}
+        ---@param f function guarded operation
+        ---@param timeout number? lock timeout
+        ---@param clock function? clock
+        ---@param ... any operation arguments
+        ---@return boolean ok
+        ---@return any value
         function l:guard(f, timeout, clock, ...)
             self.calls = self.calls + 1
             if self.refuse then return false, "lock timeout: the other thread did not release" end
@@ -20,14 +30,31 @@ return function(T, H)
         return l
     end
 
+    ---@param log table call records
+    ---@return table filesystem
+    ---@return table files
     local function fake_fs(log)
         local files = {}
         return {
+            ---@param n string path
+            ---@return string? contents
             read = function(n) log[#log+1] = {"read", n} return files[n] end,
+            ---@param n string path
+            ---@param d string contents
+            ---@return boolean written
             write = function(n, d) log[#log+1] = {"write", n, d} files[n] = d return true end,
+            ---@param n string path
+            ---@param d string contents
+            ---@return boolean appended
             append = function(n, d) log[#log+1] = {"append", n} files[n] = (files[n] or "") .. d return true end,
+            ---@param n string path
+            ---@return boolean removed
             remove = function(n) log[#log+1] = {"remove", n} files[n] = nil return true end,
+            ---@param n string path
+            ---@return table? file info
             getInfo = function(n) log[#log+1] = {"getInfo", n} return files[n] and {size = #files[n]} end,
+            ---@param n string directory path
+            ---@return string[] entries
             getDirectoryItems = function(n) log[#log+1] = {"items", n} return {"a", "b"} end,
         }, files
     end
@@ -60,11 +87,13 @@ return function(T, H)
     -- silently forwarded: an unlocked call is the failure being prevented.
     do
         local fs = fake_fs({})
+        ---@return string raw handle
         fs.newFile = function() return "raw handle" end
         local wrapped = locked_filesystem.wrap(fs, fake_lock())
         T.check("an unknown method is not exposed unlocked",
                 wrapped.newFile == nil)
         T.check("a method the filesystem lacks is not invented",
+                ---@return nil
                 locked_filesystem.wrap({read = function() end}, fake_lock()).write == nil)
     end
 
@@ -88,6 +117,7 @@ return function(T, H)
     do
         local lock = fake_lock()
         local wrapped = locked_filesystem.wrap(
+            ---@return nil
             {write = function() error("disk exploded") end}, lock)
         local ok, why = wrapped.write("f", "d")
         T.check("a raising filesystem call is reported",
@@ -103,6 +133,7 @@ return function(T, H)
         local wrapped = locked_filesystem.wrap(fs, lock)
         fs.write("f.txt", "one")
         local inside
+        ---@return string contents
         local ok, value = wrapped:atomic(function()
             inside = lock.held
             local old = fs.read("f.txt")

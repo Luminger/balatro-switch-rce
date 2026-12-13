@@ -1,4 +1,4 @@
-"""Exact-image gates for the recovered Gravity Circuit base/update NSOs."""
+"""Exact-image gates for Western and cartridge-derived Japanese GC NSOs."""
 from __future__ import annotations
 
 import hashlib
@@ -12,6 +12,8 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parents[1]
 FLAT_ROOT = pathlib.Path(os.environ.get(
     "LAUNCHER_GC_FLAT_DIR", HERE / "dumps" / "gravity-circuit"))
+JAPAN_ROOT = pathlib.Path(os.environ.get(
+    "LAUNCHER_GC_JAPAN_FLAT_DIR", HERE / "dumps" / "gravity-circuit-japan"))
 
 IMAGES = {
     "base": {
@@ -32,6 +34,23 @@ IMAGES = {
         "got_addend": 0x386730,
         "present_head": "fd7bbea9f44f01a9fd030091481600d0",
     },
+}
+
+ESHOP_BASE_TAIL = "eb54f7979ab60494"
+
+JAPAN_IMAGE = {
+    "profile": "gravity-circuit-japan-v1.0.8",
+    "main_sha256": "a10bbdb72af631e610022ef12786d4fc848378e9c6636b11b76e3b7d204798b0",
+    "sdk_sha256": IMAGES["base"]["sdk_sha256"],
+    "present": 0x239370,
+    "present_head": IMAGES["base"]["present_head"],
+    "present_tail_offset": 0x64,
+    "present_tail": "e754f7979ab60494",
+    "got_memcpy": 0x51A6E8,
+    "got_addend": 0x366540,
+    "app_id": 0x010030F01AF7E000,
+    "save_size": 4 * 1024 * 1024,
+    "journal_size": 1 * 1024 * 1024,
 }
 
 # The exported SDK symbols are independently checked at every function RVA
@@ -67,9 +86,6 @@ SDK_EXPORTS = {
     "light_event_clear": (0x1239A0, "_ZN2nn2os15ClearLightEventEPNS0_14LightEventTypeE"),
     "light_event_finalize": (0x123830, "_ZN2nn2os18FinalizeLightEventEPNS0_14LightEventTypeE"),
     "auto_sleep_getter": (0x1ACB00, "_ZN2nn2am17GetSelfControllerEv"),
-    "thread_create": (0x128140, "_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi"),
-    "thread_join": (0x128550, "_ZN2nn2os10WaitThreadEPNS0_10ThreadTypeE"),
-    "thread_try_wait": (0x128530, "_ZN2nn2os13TryWaitThreadEPNS0_10ThreadTypeE"),
     "frame_longjmp": (0x5B5534, "longjmp"),
 }
 FS_WRAPPERS = {
@@ -110,41 +126,23 @@ SDK_GADGETS = {
     "light_event_clear": (0x1239A0, "08100091bf3903d509fd5f883f090071a10000541ffd0988"),
     "light_event_finalize": (0x123830, "1f040039c0035fd6"),
     "auto_sleep_getter": (0x1ACB00, "fd7bbea9f30b00f9fd030091685a00d008b145f913f941f9330100b4680240f9e00313aa080140f9"),
-    "thread_create": (0x128140, "fd7bbfa9fd030091885e00d008cd41f9e603052ae50304aae40303aae30302aa"),
-    "thread_join": (0x128550, "885e00d008cd41f9e10300aa0081039134621214"),
-    "thread_try_wait": (0x128530, "885e00d008cd41f9e10300aa0081039138621214"),
-    "thread_exit": (0x1589F8, "e10000d4c0035fd6"),
-    "svc_wait": (0x158BF0, "810600d4c0035fd6"),
-    "svc_signal": (0x158BF8, "a10600d4c0035fd6"),
+    "svc_create_thread": (0x158A00, "e00f1ff8010100d4e20340f9410000b9ff430091c0035fd6"),
+    "svc_start_thread": (0x158A18, "210100d4c0035fd6"),
+    "svc_exit_thread": (0x158A20, "410100d4c0035fd6"),
+    "svc_get_priority": (0x158A30, "e00f1ff8810100d4e20340f9410000b9ff430091c0035fd6"),
+    "svc_get_core_mask": (0x158A50, "e007bfa9c10100d4e30340f9610000b9e30740f9620000f9ff430091c0035fd6"),
+    "svc_set_core_mask": (0x158A70, "e10100d4c0035fd6"),
+    "svc_wait_sync": (0x158AC8, "e00f1ff8010300d4e20340f9410000b9ff430091c0035fd6"),
     "frame_longjmp": (0x5B5534, "135040a9155841a9176042a9196843a91b7044a91d7845a9023440f95f0000910824476d0a2c486d0c34496d0e3c4a6de00301aa410000b5200080d2c0031fd6"),
     "frame_load_table": (0x4ADEC, "a80240f90041348bf44f42a9f50b40f9fd7bc3a8c0035fd6"),
+    "frame_ctx_loader": (0x56F260, "e00313aae10315aaf44f41a9fe57c2a8c0035fd6"),
+    "frame_ctx_partial": (0x567304, "14544aa9"),
+    "frame_capture64": (0x8FAD4, "a0023fd6600200f920008052f44f42a9f65741a9fd7bc3a8c0035fd6"),
     "frame_save_result": (0x18B8B0, "600200f9f30b40f9fd7bc2a8c0035fd6"),
-}
-PROFILE_SIGNATURES = {
-    "memcpy": SDK_GADGETS["memcpy"][1],
-    "thunk_ptr": "000c40f902078052080040f9040d40f90301805280001fd6",
-    "launder": "fd7bbea9f30b00f9fd030091a00100b4011c40f9f30300aa410100b4682640f9080100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd6",
-    "thread_sleep": "3c621214",
-    "save_find": SDK_GADGETS["save_find"][1],
-    "save_commit": SDK_GADGETS["save_commit"][1],
-    "account_user_count": SDK_GADGETS["account_user_count"][1],
-    "account_list_users": SDK_GADGETS["account_list_users"][1],
-    "svc_get_service": SDK_GADGETS["svc_get_service"][1],
-    "svc_send_sync": SDK_GADGETS["svc_send_sync"][1],
-    "svc_close_handle": SDK_GADGETS["svc_close_handle"][1],
-    "light_event_signal": SDK_GADGETS["light_event_signal"][1],
-    "light_event_wait": SDK_GADGETS["light_event_wait"][1],
-    "light_event_clear": SDK_GADGETS["light_event_clear"][1],
-    "auto_sleep_getter": SDK_GADGETS["auto_sleep_getter"][1],
-    "thread_create": SDK_GADGETS["thread_create"][1],
-    "thread_join": SDK_GADGETS["thread_join"][1],
-    "thread_try_wait": SDK_GADGETS["thread_try_wait"][1],
-    "thread_exit": SDK_GADGETS["thread_exit"][1],
-    "frame_longjmp": SDK_GADGETS["frame_longjmp"][1],
 }
 SDK_LAYOUT = {"mod0": 0x8, "launder_arg1": 0x38,
               "launder_callee": 0x48, "launder_arg0": 0x50,
-              "sdk_scan_limit": 0x5DC540,
+              "barrier": 0x1239BC,
               "save_mount_head": 0xCFF8F8}
 GC_CALL_CANDIDATE = (
     0x342EB8,
@@ -201,6 +199,11 @@ class GravityCircuitImageTests(unittest.TestCase):
                 self.assertIn(f'present_head = "{expected["present_head"]}"', profile)
                 self.assertEqual(main[expected["present"]:expected["present"] + 16].hex(),
                                  expected["present_head"])
+                if version == "base":
+                    self.assertIn("present_tail_offset = 0x64", profile)
+                    self.assertIn(f'present_tail = "{ESHOP_BASE_TAIL}"', profile)
+                    self.assertEqual(main[expected["present"] + 0x64:
+                                          expected["present"] + 0x6C].hex(), ESHOP_BASE_TAIL)
                 self.assertEqual(struct.unpack_from("<Q", main, expected["got_memcpy"])[0],
                                  expected["got_addend"])
                 info = self.symbol_tool.mod0(main)
@@ -228,11 +231,12 @@ class GravityCircuitImageTests(unittest.TestCase):
         for name, (rva, signature) in SDK_GADGETS.items():
             with self.subTest(gadget=name):
                 self.assertRegex(self.sdk_block, rf"(?m)^\s*{name}\s*=\s*0x{rva:x},")
-                self.assertIn(f'"{signature}"', self.offsets_lua)
+                # Expected opcodes live only in this offline oracle; the
+                # shipped registry carries RVAs and two identity anchors.
                 self.assertEqual(sdk[rva:rva + len(bytes.fromhex(signature))].hex(), signature)
         for profile in self.profile_blocks.values():
-            for name, signature in PROFILE_SIGNATURES.items():
-                self.assertIn(f'{name} = {{ "{signature}" }}', profile)
+            self.assertIn("sdk = GRAVITY_CIRCUIT_SDK,", profile)
+            self.assertNotIn("signatures =", profile)
 
     def test_context_restore_loads_the_declared_register_state(self):
         _, sdk, _ = self.read_image_pair("base")
@@ -324,6 +328,64 @@ class GravityCircuitImageTests(unittest.TestCase):
         self.assertEqual(words[10], 0xD63F0100)  # blr x8
         self.assertIn(0x92407C08, words[11:])  # zero extend the return
         self.assertNotRegex(self.sdk_block, r"(?m)^\s*frame_call4\s*=")
+
+
+class JapaneseEditionImageTests(unittest.TestCase):
+    """The dumped Japanese 1.0.8 image is NOT the Western main image."""
+
+    def setUp(self):
+        main_path, sdk_path = JAPAN_ROOT / "main.flat.bin", JAPAN_ROOT / "sdk.flat.bin"
+        if not main_path.is_file() or not sdk_path.is_file():
+            self.skipTest("exact Japanese-edition flats unavailable")
+        self.main, self.sdk = main_path.read_bytes(), sdk_path.read_bytes()
+        self.assertEqual(hashlib.sha256(self.main).hexdigest(), JAPAN_IMAGE["main_sha256"])
+        self.assertEqual(hashlib.sha256(self.sdk).hexdigest(), JAPAN_IMAGE["sdk_sha256"])
+
+    def test_japanese_main_has_distinct_present_tail_and_memcpy_import(self):
+        import games
+
+        source = (HERE / "src/launcher/offsets.lua").read_text()
+        block = source.split(f'id = "{JAPAN_IMAGE["profile"]}"', 1)[1].split("\n    },", 1)[0]
+        for field in ("present", "got_memcpy", "app_id"):
+            self.assertRegex(block, rf"(?im)^\s*{field}\s*=\s*0x0*{JAPAN_IMAGE[field]:x},")
+        self.assertIn('sdk = GRAVITY_CIRCUIT_SDK,', block)
+        self.assertNotIn('signatures =', block)
+        self.assertIn(f'present_tail = "{JAPAN_IMAGE["present_tail"]}"', block)
+        pos = JAPAN_IMAGE["present"]
+        self.assertEqual(self.main[pos:pos + 16].hex(), JAPAN_IMAGE["present_head"])
+        at = pos + JAPAN_IMAGE["present_tail_offset"]
+        self.assertEqual(self.main[at:at + 8].hex(), JAPAN_IMAGE["present_tail"])
+        self.assertNotEqual(self.main[at:at + 8].hex(), ESHOP_BASE_TAIL)
+        tool = load_symbol_tool()
+        info = tool.mod0(self.main)
+        self.assertEqual(info["mod0"], 0x8)
+        dyn = tool.dynamic(self.main, info["dynamic"])
+        self.assertEqual(tool.got_slots(self.main, dyn, tool.symbols(self.main, dyn))
+                         .get(JAPAN_IMAGE["got_memcpy"]), "memcpy")
+        self.assertEqual(struct.unpack_from("<Q", self.main, JAPAN_IMAGE["got_memcpy"])[0],
+                         JAPAN_IMAGE["got_addend"])
+        japan = games.GAMES["gravity-circuit-japan"]
+        self.assertEqual((japan.app_id, japan.save_size, japan.journal_size),
+                         (JAPAN_IMAGE["app_id"], JAPAN_IMAGE["save_size"],
+                          JAPAN_IMAGE["journal_size"]))
+
+    def test_japanese_sdk_gadgets_are_the_exact_shared_sdk(self):
+        for name, (rva, signature) in SDK_GADGETS.items():
+            with self.subTest(gadget=name):
+                self.assertEqual(self.sdk[rva:rva + len(bytes.fromhex(signature))].hex(),
+                                 signature)
+
+    def test_japanese_control_declares_its_own_app_id_and_save_sizes(self):
+        path = JAPAN_ROOT / "control.nacp"
+        if not path.is_file():
+            self.skipTest("private Japanese-edition control metadata unavailable")
+        data = path.read_bytes()
+        self.assertEqual(len(data), 0x4000)
+        owner, size, journal = struct.unpack_from("<QQQ", data, 0x3078)
+        self.assertEqual((owner, size, journal),
+                         (JAPAN_IMAGE["app_id"], JAPAN_IMAGE["save_size"],
+                          JAPAN_IMAGE["journal_size"]))
+        self.assertEqual(data[0x3060:0x3070].split(b"\0", 1)[0], b"1.0.8")
 
 
 if __name__ == "__main__":

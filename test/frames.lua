@@ -14,7 +14,7 @@ return function(T, H)
     local BASE = 0x40000000
     local G = {frame_longjmp = 0x5000, frame_load_table = 0x5100,
                frame_call4 = 0x5200, frame_save_result = 0x5300,
-               thread_exit = 0x5400, memcpy = 0x5500}
+               svc_exit_thread = 0x5400, memcpy = 0x5500}
 
     ---@param built launcher.frames.built
     ---@param offset integer
@@ -69,7 +69,7 @@ return function(T, H)
           word(one, frames.RESULT)[1] == frames.SENTINEL[1]
           and word(one, frames.RESULT)[2] == frames.SENTINEL[2])
     check("the last step returns into exit",
-          word(one, sp + frames.SP.link) == G.thread_exit)
+          word(one, sp + frames.SP.link) == G.svc_exit_thread)
 
     -- --------------------------------------------------- a chain of calls
     local many = frames.build{base = BASE, gadgets = G, calls = {
@@ -101,7 +101,7 @@ return function(T, H)
           and word(many, many.stack_offset + frames.STEP + frames.SP.next_x0) == 3)
     check("only the final step returns into exit",
           word(many, many.stack_offset + 2 * frames.STEP + frames.SP.link)
-              == G.thread_exit)
+              == G.svc_exit_thread)
     check("every step has its own result word",
           many.result_offsets[3] == frames.RESULT + 16
           and #many.result_offsets == 3)
@@ -198,13 +198,29 @@ return function(T, H)
     -- than a chain built from another image's addresses.
     local ffi = require("ffi")
     local registry = require("launcher.offsets")
-    local bare = {sdk_base = 0x1000, off = registry.by_id("balatro-1.0.1f").sdk}
+    local bare = {sdk_base = 0x1000, off = {}}
     local none, none_why = frames.gadgets(ffi, bare)
     check("an image without the frame gadgets is refused",
           none == nil and tostring(none_why):find("frame_longjmp", 1, true))
     local unresolved, unresolved_why = frames.gadgets(ffi, {})
     check("an unresolved image is refused",
           unresolved == nil and tostring(unresolved_why):find("unresolved", 1, true))
+
+    -- Balatro f and Arco declare the same direct frame RVAs. Selection is
+    -- central: the builder does not inspect opcodes at those addresses.
+    local f = registry.by_id("balatro-1.0.1f")
+    local sdk_base = 0x50000000
+    local info = {sdk_base = sdk_base, off = f.sdk}
+    local backend, backend_why = frames.for_image(ffi, info)
+    check("Balatro f selects its declared direct frame backend",
+          backend and backend.mode == "direct" and backend.gadgets.call_target == 0x78
+          and backend.gadgets.memcpy == sdk_base + f.sdk.memcpy, backend_why)
+    local omitted = setmetatable({frame_load_table=false},{__index=f.sdk})
+    local unsafe, unsafe_why = frames.for_image(ffi,
+        {sdk_base=sdk_base,off=omitted})
+    check("a missing direct gadget offset does not fall back to GC",
+          unsafe == nil and tostring(unsafe_why):find("frame_load_table", 1, true))
+
     -- A dynamic argument states its width. A load wider than the field reads
     -- whatever sits above it, and that value is then used AS an argument: a
     -- four-byte length loaded as eight, with a neighbouring flag set, is a

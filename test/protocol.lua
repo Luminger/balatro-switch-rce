@@ -1,3 +1,6 @@
+---@param T table
+---@param H table
+---@return nil
 return function(T,H)
     local check=T.check
 
@@ -7,6 +10,8 @@ return function(T,H)
     H.files[".lovegame/x"]="junk"
     local fs=love.filesystem
     local getInfo=fs.getInfo
+    ---@param p string
+    ---@return table? info
     fs.getInfo=function(p)
         if p=="" or p=="launcher" or p=="workers" or p=="launcher/assets" or p=="payload" then
             return {type="directory",size=0} end
@@ -48,6 +53,8 @@ return function(T,H)
     H.files["uidA:/profile"]="dir-marker"
     local backend_calls={}
     local uidafs={
+        ---@param p string
+        ---@return table? info
         getInfo=function(p)
             backend_calls[#backend_calls+1]="getInfo:"..p
             if p=="profile" then return {type="directory",size=0} end
@@ -57,10 +64,21 @@ return function(T,H)
             if type(v)=="table" then return v end
             return {type="file",size=#v}
         end,
+        ---@param p string
+        ---@return string? data
         read=function(p) return p=="profile/settings.meta" and "uidA settings" or nil end,
+        ---@param p string
+        ---@param d string
+        ---@return boolean success
         write=function(p,d) H.files["uidA:/"..p]=d; return true end,
+        ---@param p string
+        ---@return boolean success
         remove=function(p) H.files["uidA:/"..p]=nil; return true end,
+        ---@param p string
+        ---@return boolean success
         createDirectory=function(p) H.files["uidA:/"..p]={type="directory"}; return true end,
+        ---@param p string
+        ---@return string[] items
         getDirectoryItems=function(p)
             return p=="" and {"profile"} or {"settings.meta"}
         end,
@@ -133,18 +151,31 @@ return function(T,H)
         local fake_core_new
         local okm,mod=pcall(require,"launcher.ftp")
         local saved_new=mod.new
+        ---@param fsi table
+        ---@param opts table?
+        ---@return table session
         mod.new=function(fsi,opts)
             mounted_core={fs=fsi,mounts=opts and opts.mounts}
             return saved_new(fsi,opts)
         end
         local io3={
+            ---@return integer fd
+            ---@return string peer
             accept=function() return 60,"192.168.131.20:9" end,
+            ---@return nil data
+            ---@return string reason
             recv=function() return nil,"would_block" end,
+            ---@param _ any
+            ---@param d string
+            ---@return integer bytes
             send=function(_,d) return #d end,
+            ---@return nil
             close=function() end,
         }
         local srv3=require("launcher.ftp_server").new(io3,fs,100,101,
-            "192.168.131.151",5001,nil,function()end,
+            "192.168.131.151",5001,nil,
+            ---@return nil
+            function()end,
             {mounts={{prefix="save/account/0123abcd",fs=uidafs}}})
         for _=1,4 do srv3:step() end
         mod.new=saved_new
@@ -162,11 +193,15 @@ return function(T,H)
     -- A real client opens its data socket only AFTER it reads the 227
     -- reply, and the listener reports would_block until then. Modelling
     -- that is what makes stale-backlog handling testable at all.
+    ---@return boolean available
     local function passive_offers()
         local sent=select(2,output:gsub("227 ",""))
         return sent>data_clients
     end
     local fake={
+        ---@param fd integer
+        ---@return integer? client
+        ---@return string peer_or_reason
         accept=function(fd)
             if fd==100 then
                 if got_ctl then return nil,"would_block" end
@@ -176,6 +211,9 @@ return function(T,H)
             data_clients=data_clients+1
             return 11+data_clients,"192.168.131.20:12346"
         end,
+        ---@param fd integer
+        ---@return string? data
+        ---@return string? reason
         recv=function(fd)
             if fd==11 then
                 if ctl=="" then return nil,"would_block" end
@@ -184,16 +222,24 @@ return function(T,H)
             if fd==12 then return table.remove(uploaded,1) or "" end
             return "","eof"
         end,
+        ---@param fd integer
+        ---@param text string
+        ---@return integer bytes
         send=function(fd,text)
             local n=fd==11 and #text or math.min(3,#text)
             if fd==11 then output=output..text:sub(1,n)
             else data_output=data_output..text:sub(1,n) end
             return n
         end,
+        ---@param fd integer
+        ---@return nil
         close=function(fd)closedfds[#closedfds+1]=fd end,
     }
     local server=require("launcher.ftp_server").new(fake,fs,100,101,
         "192.168.131.151",5001,nil,
+        ---@param kind string
+        ---@param detail string
+        ---@return nil
         function(kind,detail)events_ftp[#events_ftp+1]=kind.." "..detail end)
     for _=1,120 do server:step();if closedfds[#closedfds]==11 then break end end
     check("FTP serves more than one control session",server.max_sessions>=2)
@@ -223,6 +269,9 @@ return function(T,H)
         local queue={{fd=70,peer="10.0.0.9:5555"},
                      {fd=71,peer="192.168.131.20:6001"}}
         local io2={
+            ---@param fd integer
+            ---@return integer? client
+            ---@return string peer_or_reason
             accept=function(fd)
                 if fd==100 then
                     if accepted_ctl then return nil,"would_block" end
@@ -233,6 +282,9 @@ return function(T,H)
                 if not nxt then return nil,"would_block" end
                 return nxt.fd,nxt.peer
             end,
+            ---@param fd integer
+            ---@return string? data
+            ---@return string? reason
             recv=function(fd)
                 if fd==11 then
                     if ctl2=="" then return nil,"would_block" end
@@ -240,22 +292,32 @@ return function(T,H)
                 end
                 return nil,"would_block"
             end,
+            ---@param fd integer
+            ---@param text string
+            ---@return integer bytes
             send=function(fd,text)
                 sent[fd]=(sent[fd] or "")..text
                 if fd==11 and text:find("227 ") then offered=true end
                 return #text
             end,
+            ---@param fd integer
+            ---@return nil
             close=function(fd)closed[#closed+1]=fd end,
         }
         local srv2=require("launcher.ftp_server").new(io2,fs,100,101,
             "192.168.131.151",5001,nil,
+            ---@param k string
+            ---@param d string
+            ---@return nil
             function(k,d)evts[#evts+1]=k.." "..d end)
         for _=1,80 do srv2:step();if (sent[71] or ""):find("return 7") then break end end
         local log2=table.concat(evts,"\n")
         check("stale queued data connection is never written to",sent[70]==nil)
         check("stale queued data connection is reported and closed",
               log2:find("stale queued data connection")~=nil
-              and (function() for _,fd in ipairs(closed) do
+              and (
+              ---@return boolean found
+              function() for _,fd in ipairs(closed) do
                      if fd==70 then return true end end return false end)())
         check("transfer binds the data connection from its own address",
               (sent[71] or ""):find("return 7",1,true)~=nil)
@@ -266,18 +328,30 @@ return function(T,H)
     do
         local now,closed,accepted=0,{},0
         local io_idle={
+            ---@param fd integer
+            ---@return integer? client
+            ---@return string peer_or_reason
             accept=function(fd)
                 if fd==100 and accepted==0 then
                     accepted=1;return 81,"192.168.131.20:4000"
                 end
                 return nil,"would_block"
             end,
+            ---@return nil data
+            ---@return string reason
             recv=function()return nil,"would_block" end,
+            ---@param _ any
+            ---@param data string
+            ---@return integer bytes
             send=function(_,data)return #data end,
+            ---@param fd integer
+            ---@return nil
             close=function(fd)closed[#closed+1]=fd end,
         }
         local server=require("launcher.ftp_server").new(io_idle,fs,100,101,
-            "192.168.131.151",5001,function()return now end)
+            "192.168.131.151",5001,
+            ---@return number time
+            function()return now end)
         server:step();server:step() -- accept and write greeting
         now=89;server:step()
         check("FTP keeps a control session before its idle timeout",
@@ -293,18 +367,30 @@ return function(T,H)
         local sent,closed={},{}
         local next_fd=20
         local io3={
+            ---@param fd integer
+            ---@return integer? client
+            ---@return string peer_or_reason
             accept=function(fd)
                 if fd~=100 then return nil,"would_block" end
                 next_fd=next_fd+1
                 if next_fd>26 then return nil,"would_block" end
                 return next_fd,("192.168.131.%d:5000"):format(next_fd)
             end,
+            ---@return nil data
+            ---@return string reason
             recv=function() return nil,"would_block" end,
+            ---@param fd integer
+            ---@param text string
+            ---@return integer bytes
             send=function(fd,text) sent[fd]=(sent[fd] or "")..text;return #text end,
+            ---@param fd integer
+            ---@return nil
             close=function(fd) closed[#closed+1]=fd end,
         }
         local srv3=require("launcher.ftp_server").new(io3,fs,100,101,
-            "192.168.131.151",5001,nil,function()end)
+            "192.168.131.151",5001,nil,
+            ---@return nil
+            function()end)
         for _=1,60 do srv3:step() end
         check("multiple control sessions are served concurrently",
               srv3:sessions_open()==srv3.max_sessions and srv3.max_sessions>1)
@@ -326,14 +412,20 @@ return function(T,H)
     do
         local json=require("launcher.json")
         local OPENER="JSONRPC/1\n"
+        ---@param n integer
+        ---@return string bytes
         local function le32(n)
             return string.char(n%256,math.floor(n/256)%256,
                 math.floor(n/65536)%256,math.floor(n/16777216)%256)
         end
+        ---@param t string
+        ---@return integer length
         local function rd32(t)
             local a,b,c,d=t:byte(1,4)
             return a+b*256+c*65536+d*16777216
         end
+        ---@param stream string
+        ---@return string[] frames
         local function frames_of(stream)
             local out={}
             while #stream>=4 do
@@ -344,6 +436,8 @@ return function(T,H)
             end
             return out
         end
+        ---@param stream string
+        ---@return table[] replies
         local function decode_replies(stream)
             local out={}
             for _,f in ipairs(frames_of(stream)) do
@@ -353,6 +447,8 @@ return function(T,H)
             end
             return out
         end
+        ---@param request table
+        ---@return string frame
         local function jrq(request)
             local payload=json.encode(request)
             return OPENER..le32(#payload)..payload
@@ -360,23 +456,35 @@ return function(T,H)
 
         local feed,sent,idx,accepted_once={},"",0,false
         local jio={
+            ---@return integer? fd
+            ---@return string peer_or_reason
             accept=function()
                 if accepted_once then return nil,"would_block" end
                 accepted_once=true;return 7,"192.168.131.20:21000"
             end,
+            ---@return string? data
+            ---@return string? reason
             recv=function()
                 idx=idx+1
                 local c=feed[idx]
                 return (c==nil) and nil or c,(c==nil) and "would_block" or nil
             end,
+            ---@param _ any
+            ---@param text string
+            ---@return integer bytes
             send=function(_,text) sent=sent..text;return #text end,
+            ---@return nil
             close=function() end,
         }
         local srv=require("launcher.rpc").new(jio,99,
+            ---@return integer time
             {clock=function() return 0 end,
+             ---@return table response
              dispatch={attest=function()
                  return {result={identity="test-attest"}} end}})
         local magic_sent=false
+        ---@param requests table[]
+        ---@return table[] replies
         local function drive(requests)
             feed={};idx=0;sent=""
             for i,r in ipairs(requests) do feed[i]=jrq(r) end
@@ -440,6 +548,8 @@ return function(T,H)
               #r==1 and r[1].error.code==-32700 and r[1].id==json.null)
 
         -- notifications are executed but never answered
+        ---@param request table
+        ---@return string frame
         local function bare(request)
             local payload=json.encode(request)
             return le32(#payload)..payload
@@ -499,13 +609,23 @@ return function(T,H)
         -- answered with one readable line, then closed
         do
             local closed,sentb,accepted={},{},0
+            ---@return integer? fd
+            ---@return string peer_or_reason
             local bad={accept=function()
                     accepted=accepted+1
                     if accepted>1 then return nil,"would_block" end
                     return 11,"192.168.131.20:23000" end,
+                ---@return string data
+                ---@return nil reason
                 recv=function() return "GET / HTTP/1.1",nil end,
+                ---@param _ any
+                ---@param text string
+                ---@return integer bytes
                 send=function(_,text) sentb[#sentb+1]=text;return #text end,
+                ---@param fd integer
+                ---@return nil
                 close=function(fd) closed[#closed+1]=fd end}
+            ---@return integer time
             local bsrv=require("launcher.rpc").new(bad,99,{clock=function() return 0 end})
             for _=1,8 do bsrv:step() if not bsrv.client then break end end
             check("non-JSON-RPC connection is answered and closed",
@@ -517,14 +637,22 @@ return function(T,H)
         do
             local time=0
             local closed2,stalled_accepts=0,0
+            ---@return integer? fd
+            ---@return string peer_or_reason
             local stalled={accept=function()
                     stalled_accepts=stalled_accepts+1
                     if stalled_accepts>1 then return nil,"would_block" end
                     return 12,"192.168.131.20:23001" end,
+                ---@return nil data
+                ---@return string reason
                 recv=function() return nil,"would_block" end,
+                ---@return integer bytes
                 send=function() return 1 end,
+                ---@param fd integer
+                ---@return nil
                 close=function(fd) closed2=closed2+1 end}
             local ssrv=require("launcher.rpc").new(stalled,99,
+                ---@return number time
                 {clock=function() return time end,idle_timeout=5})
             ssrv:step() -- accept
             time=4;ssrv:step()
@@ -546,12 +674,15 @@ return function(T,H)
                   log.stage("probe-begin","x=1")=="probe-begin"
                   and H.files["launcher_stage.txt"]:find("STAGE probe%-begin x=1") ~= nil
                   and #committed==0)
+            ---@return boolean success
             log.set_committer(function()
                 committed[#committed+1]=true
                 return true
             end)
             check("stage calls the injected committer",
                   log.stage("probe-mid")=="probe-mid" and #committed==1)
+            ---@return nil success
+            ---@return string reason
             log.set_committer(function() return nil,"commit result 0x5" end)
             check("a failed commit is recorded, not fatal",
                   log.stage("probe-end")==nil
@@ -567,20 +698,14 @@ return function(T,H)
             local save_commit=require("launcher.save_commit")
             local registry=require("launcher.offsets")
             local sdk_off=registry.by_id("balatro-1.0.1o").sdk
-            local FIND,COMMIT=sdk_off.save_find,sdk_off.save_commit
-            -- fake SDK region with the two signatures and a mount table
+            -- Fake SDK region with a mount table at this profile's RVA.
             -- the real RVAs reach ~0xb35870, so the fake image must too
             local base=ffi.new("uint8_t[?]",0xb40000+0x2000)
             local raw=tonumber(ffi.cast("uintptr_t",base))
             local sdk=raw+(0x1000-raw%0x1000)%0x1000
-            local function put(off,hex)
-                local p=ffi.cast("uint8_t*",ffi.cast("uintptr_t",sdk+off))
-                for i=0,#hex/2-1 do
-                    p[i]=tonumber(hex:sub(i*2+1,i*2+2),16)
-                end
-            end
-            put(FIND,registry.signature("save_find")[1])
-            put(COMMIT,registry.signature("save_commit")[1])
+            ---@param a integer
+            ---@param v integer
+            ---@return nil
             local function u64at(a,v)
                 local p=ffi.cast("uint64_t*",ffi.cast("uintptr_t",a))
                 p[0]=ffi.cast("uint64_t",v)
@@ -596,22 +721,24 @@ return function(T,H)
             u64at(acc1+40,sdk+0x700)
             ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",acc2+24)),"save\0",5)
             u64at(acc2+40,sdk+0x600)
+            ---@param a any
+            ---@return boolean valid
             local host_ok=function(a)
                 return type(a)=="number" and a>0x10000 and a%8==0
             end
             local info={sdk_base=sdk,off=sdk_off}
-            local got,why=save_commit.find_save_accessor(ffi,info,nil,host_ok)
+            local got,why=save_commit.find_save_accessor(ffi,info,host_ok)
             check("mount-table walk finds the save accessor",
                   got==acc2, "why="..tostring(why).." got="..tostring(got))
-            -- a corrupted signature refuses
-            put(COMMIT,"00000000000000000000000000000000")
-            local got2,why2=save_commit.find_save_accessor(ffi,info,nil,host_ok)
-            check("a corrupted commit signature refuses the walk",
-                  got2==nil and tostring(why2):find("save_commit code",1,true))
-            -- restore the signature, then test a saveless table
-            put(COMMIT,registry.signature("save_commit")[1])
+            -- An omitted profile capability refuses without reading code.
+            local dropped=setmetatable({save_commit=false},{__index=sdk_off})
+            local got2,why2=save_commit.find_save_accessor(
+                ffi,{sdk_base=sdk,off=dropped},host_ok)
+            check("a missing commit offset refuses the walk",
+                  got2==nil and tostring(why2):find("save_commit offset",1,true))
+            -- A fully declared profile can still lack a save mount.
             ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",acc2+24)),"tmp\0",4)
-            local got3,why3=save_commit.find_save_accessor(ffi,info,nil,host_ok)
+            local got3,why3=save_commit.find_save_accessor(ffi,info,host_ok)
             check("a table without a save mount refuses",
                   got3==nil and tostring(why3):find("mount in table",1,true) ~= nil,
                   "why3="..tostring(why3))
@@ -619,7 +746,7 @@ return function(T,H)
             -- reads anything, rather than borrow another image's RVAs.
             local f_off=registry.by_id("balatro-1.0.1f").sdk
             local got4,why4=save_commit.find_save_accessor(
-                ffi,{sdk_base=sdk,off=f_off},nil,host_ok)
+                ffi,{sdk_base=sdk,off=f_off},host_ok)
             check("an image without save-commit offsets has no committer",
                   got4==nil and tostring(why4):find("declares no",1,true)~=nil,
                   "why4="..tostring(why4))
@@ -630,28 +757,45 @@ return function(T,H)
             local stages={}
             local feed2,idx2,once2={},0,false
             local jio2={
+                ---@return integer? fd
+                ---@return string peer_or_reason
                 accept=function()
                     if once2 then return nil,"would_block" end
                     once2=true;return 7,"192.168.131.20:25000"
                 end,
+                ---@return string? data
+                ---@return string? reason
                 recv=function()
                     idx2=idx2+1
                     local c=feed2[idx2]
                     return (c==nil) and nil or c,(c==nil) and "would_block" or nil
                 end,
+                ---@param _ any
+                ---@param text string
+                ---@return integer bytes
                 send=function(_,text) return #text end,
+                ---@return nil
                 close=function() end,
             }
             local srv2=require("launcher.rpc").new(jio2,99,
+                ---@return integer time
                 {clock=function() return 0 end,
+                 ---@param entry table
+                 ---@param event string
+                 ---@return nil
                  on_stage=function(entry,event)
                      stages[#stages+1]=event..":"..tostring(entry.method)
                  end})
             local json=require("launcher.json")
+            ---@param n integer
+            ---@return string bytes
             local function le32(n)
                 return string.char(n%256,math.floor(n/256)%256,
                     math.floor(n/65536)%256,math.floor(n/16777216)%256)
             end
+            ---@param id integer
+            ---@param chunk string
+            ---@return string frame
             local function req(id,chunk)
                 local payload=json.encode({jsonrpc="2.0",id=id,method="eval",
                                            params={chunk=chunk}})
@@ -675,6 +819,8 @@ return function(T,H)
             local accepted={}
             local s2={}
             local cio={
+                ---@return integer? fd
+                ---@return string peer_or_reason
                 accept=function()
                     if #accepted<2 then
                         accepted[#accepted+1]=true
@@ -682,6 +828,9 @@ return function(T,H)
                     end
                     return nil,"would_block"
                 end,
+                ---@param fd integer
+                ---@return string? data
+                ---@return string? reason
                 recv=function(fd)
                     per_fd[fd]=per_fd[fd] or 0
                     per_fd[fd]=per_fd[fd]+1
@@ -691,10 +840,15 @@ return function(T,H)
                     end
                     return nil,"would_block"
                 end,
+                ---@param fd integer
+                ---@param text string
+                ---@return integer bytes
                 send=function(fd,text) s2[fd]=(s2[fd] or "")..text;return #text end,
+                ---@return nil
                 close=function() end,
             }
             local csrv=require("launcher.rpc").new(cio,99,
+                ---@return integer time
                 {clock=function() return 0 end})
             for _=1,30 do csrv:step() end
             local a=decode_replies(s2[7] or "")
@@ -713,22 +867,36 @@ return function(T,H)
         -- unreachable target is an error: silently running a chunk in the
         -- wrong state would read the wrong globals and answer wrongly.
         do
+            ---@param opts table
+            ---@return table rig
             local function rig(opts)
                 local fed, out, taken = {}, "", 0
                 local io2={
+                    ---@return integer? fd
+                    ---@return string peer_or_reason
                     accept=function()
                         if taken>0 then return nil,"would_block" end
                         taken=1;return 5,"10.0.0.9:1"
                     end,
+                    ---@return string? data
+                    ---@return string? reason
                     recv=function()
                         local c=table.remove(fed,1)
                         return c or nil, c and nil or "would_block"
                     end,
+                    ---@param _ any
+                    ---@param t string
+                    ---@return integer bytes
                     send=function(_,t) out=out..t;return #t end,
+                    ---@return nil
                     close=function() end}
+                ---@return integer time
                 opts.clock=opts.clock or function() return 0 end
                 local srv2=require("launcher.rpc").new(io2,99,opts)
                 return {srv=srv2,
+                        ---@param req table
+                        ---@param steps integer?
+                        ---@return table[] replies
                         ask=function(req,steps)
                             local text=jrq(req)
                             if taken>0 then text=text:sub(#OPENER+1) end
@@ -736,6 +904,8 @@ return function(T,H)
                             for _=1,(steps or 60) do srv2:step() end
                             return decode_replies(out)
                         end,
+                        ---@param n integer?
+                        ---@return table[] replies
                         pump=function(n)
                             for _=1,(n or 1) do srv2:step() end
                             return decode_replies(out)
@@ -763,9 +933,14 @@ return function(T,H)
             -- Worker-hosted server with a forwarder to main.
             local release
             local w=rig({eval_target="worker",
+                ---@param params table
+                ---@return fun(): table? poll
                 eval_forward=function(params)
                     local answered=false
+                    ---@param v any
+                    ---@return nil
                     release=function(v) answered=v end
+                    ---@return table? response
                     return function()
                         if answered then return {result=answered} end
                         return nil
@@ -795,6 +970,8 @@ return function(T,H)
             -- A forwarder that cannot reach main at all fails immediately
             -- rather than parking forever.
             local dead=rig({eval_target="worker",
+                ---@return nil callback
+                ---@return string reason
                 eval_forward=function() return nil,"channel gone" end})
             local d=dead.ask({jsonrpc="2.0",id=1,method="eval",
                               params={chunk="return 1",target="main"}})
@@ -807,8 +984,10 @@ return function(T,H)
             -- must never reach across a thread boundary by accident.
             local forwarded=false
             local dflt=rig({eval_target="worker",
+                ---@return fun(): table callback
                 eval_forward=function()
                     forwarded=true
+                    ---@return table response
                     return function() return {result="from-main"} end
                 end})
             local dr=dflt.ask({jsonrpc="2.0",id=1,method="eval",

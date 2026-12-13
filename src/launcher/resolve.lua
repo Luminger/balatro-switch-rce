@@ -53,11 +53,11 @@ function M.table_for(version)
     return offsets.for_version(version)
 end
 
--- Pick the profile whose `present` prologue really is in memory. Declared
--- order decides, so the choice is reproducible; `pairs` over the registry
--- would not be. A profile without a signature is a programming error and
--- refuses the whole resolve rather than being tried blind: an unsignatured
--- profile would match ANY image and then compute bases from wrong offsets.
+-- Identify the main image once from the running `present` code. Declared
+-- order makes selection reproducible. The Japanese and Western GC bases
+-- share the first 16 bytes at DIFFERENT RVAs; their distinguishing tail
+-- keeps the profiles separate. The SDK is identified below from the
+-- selected main's memcpy GOT target and its own fixed code anchor.
 ---@param ffi table
 ---@param anchor integer address of the running `present`, from jit.util.funcinfo
 ---@return table? profile one of offsets.profiles
@@ -66,8 +66,15 @@ local function select_profile(ffi, anchor)
     local widest = 0
     for _, profile in ipairs(offsets.profiles) do
         local signature = profile.expect and profile.expect.present_head
-        if type(signature) ~= "string" or #signature == 0 then
-            return nil, ("profile %s declares no present_head signature")
+        if type(signature) ~= "string" or #signature < 32
+            or #signature % 2 ~= 0 then
+            return nil, ("profile %s declares no full main identity anchor")
+                :format(tostring(profile.id))
+        end
+        local tail = profile.expect.present_tail
+        if tail ~= nil and (type(tail) ~= "string" or #tail == 0
+            or #tail % 2 ~= 0 or type(profile.expect.present_tail_offset) ~= "number") then
+            return nil, ("profile %s declares an invalid present tail")
                 :format(tostring(profile.id))
         end
         if #signature > widest then widest = #signature end
@@ -79,7 +86,14 @@ local function select_profile(ffi, anchor)
     local tried = {}
     for _, profile in ipairs(offsets.profiles) do
         local signature = profile.expect.present_head
-        if actual:sub(1, #signature) == signature then return profile end
+        if actual:sub(1, #signature) == signature then
+            local expect = profile.expect
+            local tail = expect.present_tail
+            if tail == nil or
+                bytes.read_hex(ffi, anchor + expect.present_tail_offset, #tail / 2) == tail then
+                return profile
+            end
+        end
         tried[#tried + 1] = profile.id
     end
     return nil, ("unsupported present code image %s (tried: %s)")
@@ -106,10 +120,9 @@ function M.detection(profile, version, build)
     return ("%s %s / launcher %s"):format(game, found, build)
 end
 
--- What a successful resolve hands to every native module: which image is
--- running, where its two modules are, and the per-image tables the byte
--- gates downstream are held to. `off`, `expect` and `signatures` are the
--- selected profile's own, never another image's.
+-- What a successful resolve hands to every native module: the one selected
+-- image profile, its two module bases, and its SDK offset table. No native
+-- module re-identifies an individual gadget at its address.
 ---@class launcher.resolve.image
 ---@field profile string      profile id, e.g. "balatro-1.0.1o"
 ---@field game string?        game key the profile names, e.g. "balatro"
@@ -119,8 +132,6 @@ end
 ---@field main_base integer   resolved base of the main module
 ---@field sdk_base integer    resolved base of the nnSdk module
 ---@field off table           the profile's sdk offsets, by key
----@field expect table?       expected code bytes, by key
----@field signatures table?   per-image accepted encodings; see offsets.signature
 
 ---@param ffi table
 ---@return launcher.resolve.image? image
@@ -162,8 +173,12 @@ function M.resolve(ffi)
         return nil, "memcpy GOT slot does not hold a readable address"
     end
     local memcpy_head = b.expect and b.expect.memcpy_head
-    if memcpy_head and bytes.read_hex(ffi, slot_address, #memcpy_head / 2) ~= memcpy_head then
-        return nil, "memcpy GOT points to a different or interposed code image"
+    if type(memcpy_head) ~= "string" or #memcpy_head < 32
+        or #memcpy_head % 2 ~= 0 then
+        return nil, "selected profile declares no full SDK identity anchor"
+    end
+    if bytes.read_hex(ffi, slot_address, #memcpy_head / 2) ~= memcpy_head then
+        return nil, "memcpy GOT points to a different or interposed SDK image"
     end
     local sdk_base = slot_address - b.sdk.memcpy
     if sdk_base % 0x1000 ~= 0 then
@@ -184,10 +199,7 @@ function M.resolve(ffi)
              -- from the outside is rooted above it (launcher.savedata).
              identity = b.identity,
              main_base = main_base, sdk_base = sdk_base,
-             off = b.sdk, expect = b.expect,
-             -- Carried so every byte gate downstream uses THIS image's
-             -- accepted encodings, not another image's.
-             signatures = b.signatures }
+             off = b.sdk }
 end
 
 return M

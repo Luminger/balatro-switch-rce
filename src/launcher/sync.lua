@@ -7,8 +7,8 @@
 --   wake(address, count)      wake threads blocked on an address
 --   wait(address, value, ns)  block on an address while it still reads value
 --
--- All three come from the exact title image, byte-gated like every other
--- native entry point here: a mismatch refuses rather than calls.
+-- All three use offsets from the profile chosen by resolve.lua. Unknown
+-- main/SDK images refuse centrally, before a worker can bind them.
 --
 -- WHY THE ADDRESS ARBITER AND NOT AN EVENT OBJECT. svcCreateEvent hands
 -- back handles, and a leaked handle in this project means a service-level
@@ -17,17 +17,9 @@
 -- nothing to create, nothing to close, and nothing to leak. A thread that
 -- dies mid-wait leaves no residue.
 --
--- The barrier is a `dmb ish; ret` pair found in the SDK text rather than a
--- syscall. A syscall would also order memory, but it costs a kernel round
--- trip on every publish, which would defeat the point of a shared-memory
--- transport. The scan below locates the gadget at runtime and verifies the
--- instruction bytes before it is ever called.
+-- The barrier is a `dmb ish; ret` pair in the selected SDK, not a syscall.
+-- Every supported image declares its RVA; nothing scans executable text.
 local M = {}
-
-local offsets = require("launcher.offsets")
-
--- AArch64 encodings, matched as whole instruction words.
-local DMB_ISH, RET = 0xd5033bbf, 0xd65f03c0
 
 -- One arbiter stub as this module declares it: the offset key that names it
 -- in an image profile, and the ABI syscall number it wraps.
@@ -39,18 +31,16 @@ local DMB_ISH, RET = 0xd5033bbf, 0xd65f03c0
 ---@class launcher.sync.resolved_stub : launcher.sync.stub
 ---@field offset integer from sdk_base
 
--- What bind() hands back: the three primitives plus the barrier offset it
--- used, so a sibling worker can bind without rescanning the image.
+-- What bind() hands back: the three primitives and the profiled barrier RVA.
 ---@class launcher.sync.primitives
 ---@field barrier_offset integer offset from sdk_base of the dmb ish; ret gadget
 ---@field barrier fun():nil
 ---@field wake fun(address: integer, count: integer?): number? result
 ---@field wait fun(address: integer, value: integer, timeout_ns: integer?): number? result
 
--- svcWaitForAddress / svcSignalToAddress stubs: `svc #n; ret`. The addresses
--- come from the running image's profile and the accepted bytes from the
--- signature library, both in offsets.lua; the svc numbers below are ABI, not
--- image data. An image whose profile does not name these stubs has no
+-- svcWaitForAddress / svcSignalToAddress stubs: `svc #n; ret`. Their
+-- addresses come from the selected profile; syscall numbers below are ABI,
+-- not image data. An image whose profile does not name these stubs has no
 -- cross-thread primitives, and bind() says so instead of guessing.
 ---@type table<string, launcher.sync.stub>
 M.STUBS = {
@@ -85,113 +75,28 @@ M.SIGNAL = 0
 M.SIGNAL_AND_INCREMENT_IF_EQUAL = 1
 M.SIGNAL_AND_MODIFY_BY_WAITING_COUNT_IF_EQUAL = 2
 
--- Search the image for `dmb ish; ret`. The address is not hardcoded
--- because this is an ordinary compiler-emitted sequence whose position
--- carries no meaning; what matters is that the two words are exactly
--- these, which is verified here and again at bind time.
--- `limit` is how far into the image the scan may read, and it is required:
--- a default sized for one SDK walks off the end of a smaller one, which is
--- the same unsoundness the MOD0 page scan was removed for. Profiles declare
--- it as sdk_scan_limit.
----@param ffi table
----@param sdk_base integer address the image's SDK text starts at
----@param limit integer how many bytes from sdk_base the scan may read
----@return number? offset from sdk_base of the dmb ish
----@return string? reason
-function M.find_barrier(ffi, sdk_base, limit)
-    assert(ffi and sdk_base, "find_barrier needs ffi and the sdk base")
-    assert(type(limit) == "number" and limit > 0,
-           "find_barrier needs an explicit scan limit for this image")
-    local words = ffi.cast("const uint32_t *", ffi.cast("uintptr_t", sdk_base))
-    for i = 0, (limit / 4) - 2 do
-        if words[i] == DMB_ISH and words[i + 1] == RET then
-            return i * 4
-        end
-    end
-    return nil, "no dmb ish; ret sequence in the image"
-end
-
----@param ffi table
----@param address integer absolute address to read the bytes from
----@param want_hex string accepted encoding, lowercase hex
----@return boolean? ok
----@return string? reason
-local function gate(ffi, address, want_hex)
-    local p = ffi.cast("const uint8_t *", ffi.cast("uintptr_t", address))
-    local digits = {}
-    for i = 0, (#want_hex / 2) - 1 do
-        digits[#digits + 1] = ("%02x"):format(tonumber(p[i]))
-    end
-    -- The bytes read, as one string. Its own name, because the table they
-    -- were collected in is not the same thing as the text they spell.
-    local got = table.concat(digits)
-    if got ~= want_hex then
-        return nil, ("byte gate failed: %s, expected %s"):format(got, want_hex)
-    end
-    return true
-end
-
 -- Bind the primitives.
 --
 -- call  : a launcher.native api (declare)
 -- ffi   : the VM's ffi module
 -- info  : {sdk_base=...}
--- opts.barrier_offset : reuse an offset already found by another thread,
---                       so each worker does not rescan the image
---
 -- Returns {barrier=fn, wake=fn, wait=fn, barrier_offset=n} or nil, why.
 ---@param ffi table
 ---@param call table a launcher.native api: {declare = fun(ret, args, address)}
 ---@param info table resolved image, with sdk_base and off
----@param opts table? {barrier_offset = integer}
 ---@return launcher.sync.primitives? bound
 ---@return string? reason
-function M.bind(ffi, call, info, opts)
-    opts = opts or {}
+function M.bind(ffi, call, info)
     assert(ffi and call and info and info.sdk_base, "sync.bind needs ffi, call and info")
     local base = info.sdk_base
 
-    -- Resolve declarations BEFORE touching the image: an image that does not
-    -- name these stubs has no primitives to bind, and scanning or gating it
-    -- first would read addresses derived from another image's offsets.
+    -- All three offsets must belong to this already-selected SDK profile.
     local stubs, stub_why = M.stubs_for(info)
     if not stubs then return nil, stub_why end
 
-    local offset = opts.barrier_offset
-    if not offset then
-        local limit = info.off.sdk_scan_limit
-        if not limit then
-            return nil, "this image declares no sdk_scan_limit offset"
-        end
-        local found, why = M.find_barrier(ffi, base, limit)
-        if not found then return nil, why end
-        offset = found
-    end
-    -- A profile may REPLACE the shared signature list for its own image,
-    -- so a key it does not declare yields no list at all. Indexing that
-    -- directly would raise inside a module whose whole contract is that a
-    -- mismatch refuses rather than calls.
-    ---@param key string
-    ---@return string? encoding
-    local function expected(key)
-        local accepted = offsets.signature(key, info)
-        return accepted and accepted[1]
-    end
-
-    local barrier_bytes = expected("barrier")
-    if not barrier_bytes then
-        return nil, "this image declares no barrier signature"
-    end
-    local ok, why = gate(ffi, base + offset, barrier_bytes)
-    if not ok then return nil, "barrier gadget: " .. tostring(why) end
-
-    for name, stub in pairs(stubs) do
-        local stub_bytes = expected(stub.key)
-        if not stub_bytes then
-            return nil, ("this image declares no %s signature"):format(stub.key)
-        end
-        ok, why = gate(ffi, base + stub.offset, stub_bytes)
-        if not ok then return nil, name .. " stub: " .. tostring(why) end
+    local offset = info.off.barrier
+    if type(offset) ~= "number" then
+        return nil, "this image declares no barrier offset"
     end
 
     local barrier_fn = call.declare("void", {}, base + offset)

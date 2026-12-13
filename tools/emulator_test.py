@@ -1,0 +1,787 @@
+#!/usr/bin/env python3
+"""Private-profile, disposable emulator integration tests for the shared launcher.
+
+The repository contains no title content, key material, firmware, private
+profile or save. A user-provisioned JSON profile supplies all of those paths.
+This tool NEVER installs titles, keys or firmware and NEVER modifies its
+source template; each case uses a new, untracked clone.
+"""
+from __future__ import annotations
+
+import argparse
+import ftplib
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import build  # noqa: E402
+import games  # noqa: E402
+from launcher_rpc import BlRpcClient, RpcError, RpcTransportError, OPENER, frame  # noqa: E402
+
+# Per-image capability expectations are independent of what a running image
+# reports. Missing an offset cannot silently turn a release feature into an
+# optional skip. A newly supported image must be added explicitly here.
+CORE_FEATURES = ("service", "accounts", "mounts", "frames", "threads", "sync",
+                 "account_fsp")
+DEEP_ACCOUNT_FEATURES = ("account_count_ipc", "account_profile_trace", "account_profile_open",
+                         "account_nickname", "account_survey")
+FEATURES = CORE_FEATURES + DEEP_ACCOUNT_FEATURES
+PROFILE_FEATURES = {
+    # Balatro f has no recovered account offsets, but it does declare the
+    # direct frame backend and the raw-svc thread stubs, so the native-thread
+    # demo runs. account_fsp and the deep account probes stay unavailable.
+    "balatro-1.0.1f": {name: name in ("frames", "threads", "sync")
+                       for name in FEATURES},
+    "balatro-1.0.1o": {name: True for name in FEATURES},
+    # GC runs the context frame backend; the threads probe spawns raw kernel
+    # threads that execute those frames with no interpreter.
+    "gravity-circuit-v1.0": {name: True for name in FEATURES},
+    "gravity-circuit-v1.2.1": {name: True for name in FEATURES},
+    "gravity-circuit-japan-v1.0.8": {name: True for name in FEATURES},
+    "arco-v0+v1.2.0": {name: True for name in FEATURES},
+}
+PROBE_SOURCE = ROOT / "test" / "live_probes.lua"
+
+
+class TestFailure(RuntimeError):
+    pass
+
+
+def within(root: Path, relative: str) -> Path:
+    """Resolve a user-supplied profile-relative path, never outside the clone."""
+    parts = PurePosixPath(relative)
+    if not relative or parts.is_absolute() or any(p in ("", ".", "..") for p in relative.split("/")):
+        raise ValueError("profile path must be a nonempty relative path without dot components")
+    candidate = root.joinpath(*parts.parts)
+    if not candidate.resolve().is_relative_to(root.resolve()):
+        raise ValueError("profile path escapes its root through a symlink")
+    return candidate
+
+
+def _external_path(value: str, config: Path) -> Path:
+    p = Path(value).expanduser()
+    return (p if p.is_absolute() else config.parent / p).resolve()
+
+
+def load_profile(filename: Path) -> dict:
+    """All private paths and patch claims come from the user's ignored file."""
+    filename = filename.expanduser().resolve()
+    data = json.loads(filename.read_text())
+    if set(data) != {"executable", "runs", "keys", "firmware", "cases"}:
+        raise ValueError("profile requires executable, runs, keys, firmware and cases only")
+    for key in ("executable", "runs", "keys", "firmware"):
+        data[key] = _external_path(data[key], filename)
+    if not data["executable"].is_file() or not os.access(data["executable"], os.X_OK):
+        raise ValueError("emulator executable is absent or not executable")
+    if not data["keys"].is_file() or not zipfile.is_zipfile(data["firmware"]):
+        raise ValueError("private keys or firmware archive are absent/invalid")
+    if not isinstance(data["cases"], dict) or not data["cases"]:
+        raise ValueError("profile must declare at least one patch case")
+    for label, case in data["cases"].items():
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,40}", label):
+            raise ValueError("invalid case label")
+        if set(case) != {"game", "image", "image_sha256", "template", "save_relatives",
+                         "keys_relative", "system_content_relative", "emulator_log_relative",
+                         "title_label", "profile", "rpc_host", "rpc_mode", "ftp_mode",
+                         "baseline_ready_pattern"}:
+            raise ValueError(f"{label}: incomplete or unexpected case fields")
+        if case["game"] not in games.GAMES or not isinstance(case["title_label"], str) or not re.fullmatch(r"[\w.+-]{1,60}", case["title_label"]):
+            raise ValueError(f"{label}: unknown game or invalid emulator title label")
+        if not isinstance(case["image_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", case["image_sha256"]):
+            raise ValueError(f"{label}: exact game-image SHA-256 required")
+        for field in ("image", "template"):
+            case[field] = _external_path(case[field], filename)
+        if not case["template"].is_dir() or not case["image"].is_file():
+            raise ValueError(f"{label}: user-supplied template or game image absent")
+        if case["template"] == data["runs"] or data["runs"].is_relative_to(case["template"]):
+            raise ValueError(f"{label}: run output must not live inside the immutable template")
+        if case["profile"] not in PROFILE_FEATURES:
+            raise ValueError(f"{label}: no independently declared feature matrix for image profile")
+        for field in ("keys_relative", "system_content_relative", "emulator_log_relative"):
+            within(case["template"], case[field])
+        if (not isinstance(case["save_relatives"], list) or not case["save_relatives"]
+                or len(set(case["save_relatives"])) != len(case["save_relatives"])):
+            raise ValueError(f"{label}: expected distinct save-slot paths")
+        for relative in case["save_relatives"]:
+            if not isinstance(relative, str):
+                raise ValueError(f"{label}: save-slot path must be a string")
+            within(case["template"], relative)
+            if not (case["template"] / relative).is_dir():
+                raise ValueError(f"{label}: user must provision each save slot in the template")
+        if not (case["template"] / case["keys_relative"]).is_file():
+            raise ValueError(f"{label}: template has no provisioned keys")
+        content = case["template"] / case["system_content_relative"]
+        if not content.is_dir() or not any(content.iterdir()):
+            raise ValueError(f"{label}: template has no installed system content")
+        if not isinstance(case["rpc_host"], str) or not case["rpc_host"]:
+            raise ValueError(f"{label}: RPC host must be nonempty")
+        for field in ("rpc_mode", "ftp_mode"):
+            if case[field] not in ("main", "worker", "either"):
+                raise ValueError(f"{label}: {field} must be main, worker or either")
+        pattern = case["baseline_ready_pattern"]
+        if not isinstance(pattern, str) or not (4 <= len(pattern) <= 200):
+            raise ValueError(f"{label}: baseline needs a private, known-positive ready pattern")
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(f"{label}: invalid baseline readiness pattern") from exc
+        if "Application Loaded" in pattern:
+            raise ValueError(f"{label}: title-load marker is not a readiness oracle")
+    return data
+
+
+def stage_archive(archive: Path, target: Path, identity: str) -> dict[str, bytes]:
+    """Copy only the built save payload, excluding JKSV metadata and directories."""
+    if not target.is_dir():
+        raise TestFailure("user-provisioned save container absent")
+    staged: dict[str, bytes] = {}
+    with zipfile.ZipFile(archive) as source:
+        destinations = []
+        for member in source.infolist():
+            if member.filename == build.META:
+                continue
+            prefix = identity + "/"
+            if not member.filename.startswith(prefix) or member.is_dir():
+                raise TestFailure("archive contains a member outside the declared save identity")
+            rel = member.filename[len(prefix):]
+            # The save container is ABOVE LÖVE's identity directory. Keep
+            # that directory: dropping it boots the original game instead.
+            dest = within(target, member.filename)
+            if dest.exists() or rel in staged:
+                raise TestFailure("template already contains a launcher file or archive repeats one")
+            staged[rel] = source.read(member)
+            destinations.append((dest, rel))
+        # Validate the WHOLE archive before writing anything to the clone.
+        for dest, rel in destinations:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(staged[rel])
+    if not staged:
+        raise TestFailure("archive has no launcher payload")
+    return staged
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for part in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(part)
+    return digest.hexdigest()
+
+
+def _log_text(log: Path) -> str:
+    if log.is_dir():
+        return "\n".join(p.read_text(errors="replace") for p in log.iterdir()
+                         if p.is_file() and p.suffix in (".log", ".txt"))
+    return log.read_text(errors="replace") if log.exists() else ""
+
+
+def _log_delta(log: Path, cursor: dict[Path, int]) -> str:
+    """Consume only newly appended log bytes; a chatty guest stays O(n)."""
+    paths = ([p for p in log.iterdir() if p.is_file() and p.suffix in (".log", ".txt")]
+             if log.is_dir() else [log])
+    out = []
+    for path in paths:
+        if not path.is_file():
+            continue
+        start = cursor.get(path, 0)
+        with path.open("rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            if stream.tell() < start:
+                start = 0
+            stream.seek(start)
+            out.append(stream.read().decode("utf-8", "replace"))
+            cursor[path] = stream.tell()
+    return "\n".join(out)
+
+
+def _check_host_fatal(*logs: Path) -> None:
+    for log in logs:
+        text = _log_text(log)
+        if "Unhandled exception." in text or "ErrorOutOfHostMemory" in text:
+            raise TestFailure("emulator host reported a fatal error; consult the private log")
+
+
+def wait_for_log(process: subprocess.Popen, log: Path, app_id: int,
+                 title_label: str, deadline: float, fallback_log: Path | None = None) -> None:
+    # Emulator logs contain a display version, not the update CNMT integer.
+    # The resolved code profile is checked via RPC.
+    pattern = re.compile(r"Application Loaded:.*\bv" + re.escape(title_label)
+                         + r"\s*\[" + f"{app_id:016x}" + r"\]", re.IGNORECASE)
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise TestFailure("emulator exited before loading the expected image")
+        _check_host_fatal(*(p for p in (log, fallback_log) if p is not None))
+        text = _log_text(log)
+        if fallback_log and fallback_log != log:
+            text += "\n" + _log_text(fallback_log)
+        if pattern.search(text):
+            return
+        time.sleep(0.25)
+    raise TestFailure("emulator log never identified the requested application AND patch")
+
+
+def wait_for_baseline_ready(process: subprocess.Popen, log: Path,
+                            fallback: Path, pattern: str, deadline: float) -> None:
+    ready = re.compile(pattern)
+    cursor: dict[Path, int] = {}
+    overlap = ""
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise TestFailure("vanilla emulator title died before its readiness event")
+        delta = _log_delta(log, cursor) + "\n" + _log_delta(fallback, cursor)
+        if "Unhandled exception." in delta or "ErrorOutOfHostMemory" in delta:
+            raise TestFailure("vanilla emulator host reported a fatal error")
+        fresh = overlap + delta
+        if ready.search(fresh):
+            return
+        overlap = fresh[-4096:]  # retain split-line matches for the next append
+        time.sleep(0.25)  # poll the external event, never sleep a fixed observation window
+    raise TestFailure("vanilla title did not emit its declared readiness event")
+
+
+def wait_for_rpc(process: subprocess.Popen, host: str, build_id: str,
+                 profile: str, game: str, deadline: float,
+                 logs: tuple[Path, ...] = (), expected_mode: str = "either",
+                 expected_ftp_mode: str = "either", wait_serving: bool = False,
+                 timing=None) -> list[str]:
+    failures: list[str] = []
+    began = time.monotonic()
+    while time.monotonic() < deadline:
+        _check_host_fatal(*logs)
+        if process.poll() is not None:
+            raise TestFailure("emulator exited before RPC became ready")
+        try:
+            with BlRpcClient(host, timeout=2) as rpc:
+                attested = rpc.attest()
+                if attested.get("build") != build_id:
+                    raise TestFailure("RPC answered with a DIFFERENT archive fingerprint")
+                if timing is not None:
+                    timing["listener_to_attest"] = round(time.monotonic() - began, 3)
+                checked = time.monotonic()
+                found = rpc.eval("return __LAUNCHER.info.profile", target="main", timeout=4)
+                if found != profile:
+                    raise TestFailure("RPC selected a different native image profile")
+                if rpc.eval("return __LAUNCHER.info.game", target="main", timeout=4) != game:
+                    raise TestFailure("RPC reports a different game")
+                mode = rpc.ping().get("host")
+                if mode not in ("main", "worker") or (expected_mode != "either" and mode != expected_mode):
+                    raise TestFailure("RPC hosting mode differed from the declared image expectation")
+                ftp_running = rpc.eval("return __LAUNCHER.ftp_worker ~= nil", target="main", timeout=4)
+                ftp_mode = "worker" if ftp_running is True else "main"
+                if expected_ftp_mode != "either" and ftp_mode != expected_ftp_mode:
+                    raise TestFailure("FTP hosting mode differed from the declared image expectation")
+                state = rpc.eval("return __LAUNCHER.state", target="main", timeout=4)
+                if state != "serving":
+                    if wait_serving and state == "connecting":
+                        time.sleep(0.3)
+                        continue
+                    raise TestFailure("launcher does not report a serving main thread")
+                if rpc.eval("return love.ffi.native_ready()", target="main", timeout=4) is not True:
+                    raise TestFailure("native chain byte preflight did not pass")
+                if rpc.eval("return 21*2", target="main", timeout=4) != 42:
+                    raise TestFailure("main-thread evaluation returned a wrong result")
+                size = rpc.eval("return {w=love.graphics.getWidth(),h=love.graphics.getHeight()}",
+                                target="main", timeout=4)
+                if not isinstance(size, dict) or size.get("w", 0) <= 0 or size.get("h", 0) <= 0:
+                    raise TestFailure("title has no nonzero launcher display")
+                if timing is not None:
+                    timing["main_state_checks"] = round(time.monotonic() - checked, 3)
+                failures.append("RPC: attested build, image profile, serving state, native chain, display and main evaluation; RPC=" + mode + " FTP=" + ftp_mode)
+                return failures
+        except (OSError, RpcTransportError, RpcError):
+            time.sleep(0.4)
+    raise TestFailure("RPC was not ready before the deadline")
+
+
+def probe_chunk(name: str) -> str:
+    if name not in ("image", "memcpy", "savedata", *FEATURES):
+        raise ValueError("unrecognized live probe")
+    # The source never leaves this repository as a file: it is evaluated in
+    # one VM for this one request and disappears when the process exits.
+    return ("local probes = (function()\n" + PROBE_SOURCE.read_text() +
+            "\nend)()\nreturn probes[" + json.dumps(name) + "]()")
+
+
+def check_live_probes(host: str, profile: str, rpc_mode: str,
+                      record=None, build_id: str | None = None, timing=None) -> list[str]:
+    expected = PROFILE_FEATURES[profile]
+    checks = []
+    with BlRpcClient(host, timeout=30) as rpc:
+        actual_mode = rpc.ping().get("host") if rpc_mode == "either" else rpc_mode
+        if actual_mode not in ("main", "worker"):
+            raise TestFailure("RPC did not identify its actual serving VM")
+        targets = ("main", "worker") if actual_mode == "worker" else ("main",)
+        for target in targets:
+            for name in (("image", "memcpy", "savedata", *CORE_FEATURES)
+                         if target == "main" else ("image", "memcpy")):
+                probe_start = time.monotonic()
+                try:
+                    result = rpc.eval(probe_chunk(name), target=target, timeout=25)
+                except (RpcError, RpcTransportError) as exc:
+                    raise TestFailure(f"{target}/{name}: live RPC probe did not answer: {exc}") from exc
+                if not isinstance(result, dict) or result.get("ok") is not True:
+                    raise TestFailure(f"{target}/{name}: live image probe failed: {result!r}")
+                available = result.get("available")
+                required = expected[name] if name in expected else True
+                if name == "image" and (result.get("profile") != profile
+                                        or result.get("main_resolved") is not True
+                                        or result.get("sdk_resolved") is not True):
+                    raise TestFailure(f"{target}: resolved image differs from the selected profile: {result!r}")
+                if name == "savedata" and build_id and result.get("build") != build_id:
+                    raise TestFailure("running savedata build differs from tested archive")
+                if available is not required:
+                    raise TestFailure(f"{target}/{name}: declared capability disagrees with image: {result!r}")
+                if name == "sync" and required and (
+                    not isinstance(result.get("barrier_offset"), int)
+                    or result["barrier_offset"] <= 0
+                ):
+                    raise TestFailure("selected image did not resolve a barrier offset")
+                line = f"{target}/{name}: " + (
+                    f"validated ({result.get('count', result.get('bytes', 1))})" if required
+                    else "correctly unavailable")
+                if name == "sync" and required:
+                    line += f" barrier=+0x{result['barrier_offset']:x}"
+                checks.append(line)
+                if record:
+                    record(line)
+                if timing:
+                    timing(f"{target}/{name}", round(time.monotonic() - probe_start, 3))
+    return checks
+
+
+def check_account_session_reuse(host: str, record) -> None:
+    """Two identical benign reads isolate closed-session lifecycle from GetProfile."""
+    with BlRpcClient(host, timeout=20) as rpc:
+        for attempt in (1, 2):
+            try:
+                result = rpc.eval(probe_chunk("account_count_ipc"), target="main", timeout=12)
+            except (RpcError, RpcTransportError) as exc:
+                raise TestFailure(f"account count on session {attempt} did not answer: {exc}") from exc
+            if not isinstance(result, dict) or result.get("ok") is not True or result.get("available") is not True:
+                raise TestFailure(f"account count on session {attempt} failed: {result!r}")
+            record(f"account session {attempt}: count IPC returned")
+
+
+def check_rpc_protocol(host: str, mode: str) -> list[str]:
+    with BlRpcClient(host, timeout=25) as rpc:
+        actual_mode = rpc.ping().get("host") if mode == "either" else mode
+        if actual_mode not in ("main", "worker"):
+            raise TestFailure("RPC quota probe has no serving VM")
+        for method, params, code in (("unknown_integration_method", {}, -32601),):
+            try:
+                rpc.call(method, params)
+            except RpcError as exc:
+                if exc.code != code:
+                    raise TestFailure(f"unexpected RPC error code for {method}: {exc.code}") from exc
+            else:
+                raise TestFailure("unknown RPC method was accepted")
+        for chunk, target, code in (("return (", "host", 100),
+                                    ("return 1", "invalid", -32602)):
+            try:
+                rpc.eval(chunk, target=target)
+            except RpcError as exc:
+                if exc.code != code:
+                    raise TestFailure(f"wrong RPC error code: {exc.code}, expected {code}") from exc
+            else:
+                raise TestFailure(f"RPC did not reject invalid {target} request")
+        # A finite loop is deliberate: if the quota implementation fails,
+        # this terminates rather than leaving an infinite guest-side eval.
+        try:
+            rpc.eval("local x=0 for i=1,20000 do x=x+i end return x",
+                     quota=100, target=actual_mode)
+        except RpcError as exc:
+            if exc.code != 102:
+                raise TestFailure(f"RPC instruction budget returned {exc.code}, not 102") from exc
+        else:
+            raise TestFailure("RPC did not enforce an instruction budget")
+        loaded = rpc.load("launcher_integration_loaded", "return {answer=42}")
+        if loaded.get("loaded") != "launcher_integration_loaded":
+            raise TestFailure("RPC load did not register a module")
+        if rpc.eval('return require("launcher_integration_loaded").answer',
+                    target="host") != 42:
+            raise TestFailure("RPC loaded module could not be required")
+        staged = rpc.stage_module("launcher_integration_staged", "return {answer=43}",
+                                  target="main")
+        if staged != "launcher_integration_staged" or rpc.eval(
+                'return require("launcher_integration_staged").answer',
+                target="main", timeout=10) != 43:
+            raise TestFailure("main-thread module stage did not run")
+        journal = rpc.journal()
+        if not any(row.get("method") == "load" for row in journal):
+            raise TestFailure("RPC request journal did not record module load")
+    return ["RPC protocol: error taxonomy, finite quota, module load/stage, journal"]
+
+
+def check_rpc_pipeline(host: str) -> list[str]:
+    def recv_exact(sock: socket.socket, length: int) -> bytes:
+        parts = []
+        while length:
+            piece = sock.recv(length)
+            if not piece:
+                raise TestFailure("RPC pipelined connection closed early")
+            parts.append(piece)
+            length -= len(piece)
+        return b"".join(parts)
+
+    payloads = [json.dumps({"jsonrpc": "2.0", "id": i, "method": "ping"},
+                           separators=(",", ":")).encode() for i in (701, 702)]
+    with socket.create_connection((host, 9026), timeout=12) as sock:
+        sock.settimeout(12)
+        sock.sendall(OPENER + b"".join(frame(payload) for payload in payloads))
+        replies = []
+        for _ in payloads:
+            size = int.from_bytes(recv_exact(sock, 4), "little")
+            if size > 65536:
+                raise TestFailure("RPC pipelined reply too large")
+            replies.append(json.loads(recv_exact(sock, size)))
+    if [reply.get("id") for reply in replies] != [701, 702] or any(
+            reply.get("result", {}).get("protocol") != "JSONRPC/1" for reply in replies):
+        raise TestFailure("RPC pipelined replies were missing, invalid or out of order")
+    return ["RPC wire: opener, two pipelined frames and ordered replies"]
+
+
+def check_ftp(host: str, staged: dict[str, bytes],
+              probe_bytes: int = 16 * 1024, timing=None) -> list[str]:
+    # Even the fast transfer crosses several 4096-byte SDK send/recv calls. Two live
+    # sessions exercise concurrent control state, while RPC checks that the
+    # upload reached main's filesystem rather than only an FTP cache.
+    if probe_bytes < 4096 or probe_bytes > 1024 * 1024 or probe_bytes % 16:
+        raise ValueError("FTP probe size must fit the upload cap and cross SDK chunks")
+    previous = time.monotonic()
+
+    def mark(name: str) -> None:
+        nonlocal previous
+        now = time.monotonic()
+        if timing is not None:
+            timing[name] = round(now - previous, 3)
+        previous = now
+
+    probe_name = "launcher_transport_check.txt"
+    probe = b"0123456789abcdef" * (probe_bytes // 16)
+    with ftplib.FTP(timeout=25) as ftp, ftplib.FTP(timeout=25) as peer:
+        for client in (ftp, peer):
+            client.connect(host, 5000)
+            client.login("test", "")
+            client.voidcmd("TYPE I")
+        mark("two_control_sessions")
+        if ftp.size("main.lua") != len(staged["main.lua"]):
+            raise TestFailure("FTP SIZE disagreed with the archive")
+        if "main.lua" not in ftp.nlst():
+            raise TestFailure("FTP directory listing did not include launcher entry")
+        mark("size_and_directory_listing")
+        fetched = bytearray()
+        ftp.retrbinary("RETR main.lua", fetched.extend)
+        if bytes(fetched) != staged["main.lua"]:
+            raise TestFailure("FTP returned different launcher source bytes")
+        second = bytearray()
+        peer.retrbinary("RETR conf.lua", second.extend)
+        if bytes(second) != staged["conf.lua"]:
+            raise TestFailure("second FTP session returned wrong source")
+        mark("two_independent_passive_reads")
+        try:
+            ftp.sendcmd("SIZE ../../main.lua")
+        except ftplib.error_perm:
+            pass
+        else:
+            raise TestFailure("FTP accepted a traversing path")
+        mark("path_traversal_refusal")
+        try:
+            ftp.storbinary("STOR " + probe_name, io.BytesIO(probe))
+            mark("passive_store")
+            echoed = bytearray()
+            peer.retrbinary("RETR " + probe_name, echoed.extend)
+            if bytes(echoed) != probe or ftp.size(probe_name) != len(probe):
+                raise TestFailure("FTP transfer or SIZE differed")
+            mark("peer_passive_readback_and_size")
+            with BlRpcClient(host, timeout=25) as rpc:
+                observed = rpc.eval('local v=love.filesystem.getInfo("' + probe_name + '");'
+                                    'return v and v.size', target="main", timeout=10)
+                if observed != len(probe):
+                    raise TestFailure("main VM cannot see FTP's completed upload")
+            mark("main_vm_freshness")
+        finally:
+            ftp.delete(probe_name)
+        mark("delete")
+        with BlRpcClient(host, timeout=25) as rpc:
+            if rpc.eval('return love.filesystem.getInfo("' + probe_name + '") == nil',
+                        target="main", timeout=10) is not True:
+                raise TestFailure("FTP deletion was not visible to main VM")
+        mark("main_vm_deletion_visibility")
+    return [f"FTP: two sessions, listing/SIZE, traversal rejection, {probe_bytes // 1024} KiB passive transfer, cross-VM readback and delete"]
+
+
+def check_rebind(process: subprocess.Popen, root: Path, case: dict,
+                 identity: str, build_id: str, staged: dict[str, bytes],
+                 logs: tuple[Path, ...]) -> list[str]:
+    with BlRpcClient(case["rpc_host"], timeout=15) as rpc:
+        try:
+            rpc.eval("love.focus(false);love.focus(true);return true",
+                     target="main", timeout=10)
+        except RpcTransportError:
+            # The request is NOT retried: it may have triggered the rebind
+            # before its reply could cross the socket being closed.
+            pass
+    deadline = time.monotonic() + 40
+    marker = "rebinding after sleep/wake or focus resume"
+    while time.monotonic() < deadline:
+        _check_host_fatal(*logs)
+        if process.poll() is not None:
+            raise TestFailure("emulator stopped during focus-triggered rebind")
+        save_logs = [within(root, rel) / identity / "launcher_log.txt"
+                     for rel in case["save_relatives"]]
+        if any(marker in _log_text(p) for p in save_logs):
+            break
+        time.sleep(0.3)
+    else:
+        raise TestFailure("focus notification produced no observable rebind")
+    wait_for_rpc(process, case["rpc_host"], build_id, case["profile"],
+                 case["game"], time.monotonic() + 45, logs=logs,
+                 expected_mode=case["rpc_mode"], expected_ftp_mode=case["ftp_mode"],
+                 wait_serving=True)
+    with ftplib.FTP(timeout=20) as ftp:
+        ftp.connect(case["rpc_host"], 5000)
+        ftp.login("test", "")
+        fetched = bytearray()
+        ftp.retrbinary("RETR main.lua", fetched.extend)
+        if bytes(fetched) != staged["main.lua"]:
+            raise TestFailure("FTP failed to read archive source after rebind")
+    return ["focus/wake: observed rebind and recovered RPC/FTP endpoints"]
+
+
+def capture_screenshot(process: subprocess.Popen, root: Path) -> Path:
+    """Capture the actual guest window on this run's private X display.
+
+    This is evidence, not automatically a publishable screenshot: a person
+    must inspect and redact it before copying it into tracked documentation.
+    """
+    if process.poll() is not None:
+        raise TestFailure("cannot capture a stopped emulator")
+    output = root / "launcher-screen-private.png"
+    try:
+        subprocess.run(["import", "-silent", "-window", "root", str(output)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                       timeout=20)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise TestFailure("emulator screen capture failed; check the private X display") from exc
+    if not output.is_file() or output.stat().st_size < 4096:
+        raise TestFailure("emulator screen capture is empty")
+    return output
+
+
+def _stop(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=12)
+    except subprocess.TimeoutExpired:
+        # Only the Popen object we own, never an externally supplied PID.
+        process.kill()
+        process.wait(timeout=5)
+
+
+def run_case(data: dict, label: str, timeout: int = 150,
+             deep_account: bool = False, rebind: bool = False,
+             stress_io: bool = False, screenshot: bool = False,
+             account_control: bool = False) -> Path:
+    case = data["cases"][label]
+    game = games.get(case["game"])
+    data["runs"].mkdir(parents=True, exist_ok=True)
+    root = data["runs"] / (label + "-" + time.strftime("%Y%m%dT%H%M%S")
+                           + "-" + secrets.token_hex(4))
+    run_start = time.monotonic()
+    # Clone rather than mutate the private provisioned profile. cp --reflink
+    # avoids duplicating large firmware/title stores on supporting filesystems.
+    subprocess.run(["cp", "-a", "--reflink=auto", "--", str(case["template"]), str(root)],
+                   check=True)
+    log = root / "emulator-test.log"
+    guest_log = within(root, case["emulator_log_relative"])
+    # The clone may contain previous emulator logs from the seed. A stale
+    # title line must never be accepted as evidence for this run. Some
+    # emulators assign a new timestamped log name on each start.
+    if guest_log.is_dir():
+        for old in guest_log.iterdir():
+            if old.is_file() and old.suffix in (".log", ".txt"):
+                old.unlink()
+    else:
+        guest_log.unlink(missing_ok=True)
+    verdict = {"case": label, "game": case["game"], "title_label": case["title_label"],
+               "image_sha256": _sha256(case["image"]), "checks": [], "status": "incomplete",
+               "timings_seconds": {}, "probe_seconds": {}, "ftp_seconds": {},
+               "rpc_seconds": {}}
+    previous_step = run_start
+
+    def mark(name: str) -> None:
+        nonlocal previous_step
+        now = time.monotonic()
+        verdict["timings_seconds"][name] = round(now - previous_step, 3)
+        previous_step = now
+
+    mark("profile_clone_and_image_hash")
+    process = None
+    try:
+        if verdict["image_sha256"] != case["image_sha256"]:
+            raise TestFailure("user-supplied title image does not match the pinned SHA-256")
+        # Vanilla control: prove that this emulator/profile loads the title
+        # without the launcher before attributing a negative to our code.
+        baseline = root / "baseline.log"
+        env = os.environ.copy()
+        env["XDG_SESSION_TYPE"] = "x11"
+        with baseline.open("wb") as output:
+            process = subprocess.Popen([str(data["executable"]), "--root-data-dir", str(root),
+                                        str(case["image"])], stdout=output, stderr=subprocess.STDOUT,
+                                       stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+        wait_for_log(process, guest_log, game.app_id, case["title_label"],
+                     time.monotonic() + timeout, fallback_log=baseline)
+        mark("vanilla_title_load")
+        # Title loading alone is not readiness. The operator pins a known
+        # guest-side positive event from an untouched run of THIS patch.
+        wait_for_baseline_ready(process, guest_log, baseline,
+                                case["baseline_ready_pattern"], time.monotonic() + timeout)
+        _stop(process)
+        process = None
+        _check_host_fatal(baseline, guest_log)
+        mark("vanilla_ready_event_and_shutdown")
+        verdict["checks"].append("vanilla title reached its independent readiness event")
+        if guest_log.is_dir():
+            for old in guest_log.iterdir():
+                if old.is_file() and old.suffix in (".log", ".txt"):
+                    old.unlink()
+        elif guest_log != baseline:
+            guest_log.unlink(missing_ok=True)
+
+        archive = root / "launcher-test.zip"
+        with (root / "build-test.log").open("w") as output:
+            subprocess.run([sys.executable, str(ROOT / "build.py"), "--game", game.id,
+                            "--out", str(archive)], cwd=ROOT, stdout=output,
+                           stderr=subprocess.STDOUT, check=True, timeout=180)
+        build_id = build.fingerprint(build.collect(game))[0]
+        verdict["build"] = build_id
+        mark("archive_build_and_offline_suites")
+        for relative in case["save_relatives"]:
+            staged = stage_archive(archive, within(root, relative), game.identity)
+        verdict["checks"].append("archive built and staged in every declared disposable save slot")
+        mark("save_slot_staging")
+        with log.open("wb") as output:
+            process = subprocess.Popen([str(data["executable"]), "--root-data-dir", str(root),
+                                        str(case["image"])], stdout=output, stderr=subprocess.STDOUT,
+                                       stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+        deadline = time.monotonic() + timeout
+        wait_for_log(process, guest_log, game.app_id, case["title_label"],
+                     deadline, fallback_log=log)
+        verdict["checks"].append("emulator log confirms application and patch")
+        mark("launcher_title_load")
+        verdict["checks"].extend(wait_for_rpc(process, case["rpc_host"], build_id,
+                                              case["profile"], game.id, deadline,
+                                              logs=(log, guest_log),
+                                              expected_mode=case["rpc_mode"],
+                                              expected_ftp_mode=case["ftp_mode"],
+                                              timing=verdict["rpc_seconds"]))
+        mark("rpc_ready_and_attested")
+        if account_control:
+            if not PROFILE_FEATURES[case["profile"]]["accounts"]:
+                raise TestFailure("this image has no account IPC capability to control")
+            check_account_session_reuse(case["rpc_host"], verdict["checks"].append)
+            mark("account_session_lifecycle_control")
+        if screenshot:
+            capture_screenshot(process, root)
+            verdict["checks"].append("private emulator framebuffer captured for manual review")
+            mark("emulator_screenshot_capture")
+        check_live_probes(case["rpc_host"], case["profile"], case["rpc_mode"],
+                          record=verdict["checks"].append, build_id=build_id,
+                          timing=verdict["probe_seconds"].__setitem__)
+        mark("native_and_savedata_probes")
+        verdict["checks"].extend(check_rpc_protocol(case["rpc_host"], case["rpc_mode"]))
+        mark("rpc_protocol")
+        verdict["checks"].extend(check_rpc_pipeline(case["rpc_host"]))
+        mark("rpc_pipeline")
+        verdict["checks"].extend(check_ftp(case["rpc_host"], staged,
+                                            probe_bytes=128 * 1024 if stress_io else 16 * 1024,
+                                            timing=verdict["ftp_seconds"]))
+        mark("ftp_data_and_cross_vm")
+        if rebind:
+            verdict["checks"].extend(check_rebind(process, root, case, game.identity,
+                                                    build_id, staged, (log, guest_log)))
+            mark("focus_rebind")
+        if deep_account:
+            # This path sends profile/save IPC. On some emulator HLE builds,
+            # GetProfile never answers and main wedges; run it last, on a
+            # disposable instance, so network verification is not hidden.
+            for name in DEEP_ACCOUNT_FEATURES:
+                with BlRpcClient(case["rpc_host"], timeout=30) as rpc:
+                    try:
+                        result = rpc.eval(probe_chunk(name), target="main", timeout=25)
+                    except (RpcError, RpcTransportError) as exc:
+                        raise TestFailure(f"main/{name}: deep account IPC did not answer: {exc}") from exc
+                required = PROFILE_FEATURES[case["profile"]][name]
+                if not isinstance(result, dict) or result.get("ok") is not True or result.get("available") is not required:
+                    raise TestFailure(f"main/{name}: deep account IPC disagrees with image: {result!r}")
+                verdict["checks"].append(f"main/{name}: " +
+                                         ("validated" if required else "correctly unavailable"))
+            mark("deep_account_ipc")
+        elif PROFILE_FEATURES[case["profile"]]["accounts"]:
+            verdict["unexercised"] = list(DEEP_ACCOUNT_FEATURES)
+        verdict["status"] = "passed"
+    except Exception as exc:
+        verdict["status"] = "failed"
+        verdict["reason"] = str(exc)
+        raise
+    finally:
+        if process:
+            _stop(process)
+        verdict["timings_seconds"]["total"] = round(time.monotonic() - run_start, 3)
+        (root / "verdict.json").write_text(json.dumps(verdict, indent=2) + "\n")
+    return root
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", type=Path, required=True, help="private JSON profile")
+    parser.add_argument("command", choices=("plan", "run", "run-all"))
+    parser.add_argument("case", nargs="?", help="patch case for 'run'")
+    parser.add_argument("--timeout", type=int, default=150)
+    parser.add_argument("--deep-account", action="store_true",
+                        help="opt-in account profile/save IPC; may wedge emulator HLE")
+    parser.add_argument("--rebind", action="store_true",
+                        help="opt-in focus-triggered socket rebind and recovery")
+    parser.add_argument("--stress-io", action="store_true",
+                        help="use a 128 KiB FTP transfer instead of the 16 KiB default")
+    parser.add_argument("--screenshot", action="store_true",
+                        help="capture an untracked emulator screenshot for manual review")
+    parser.add_argument("--account-control", action="store_true",
+                        help="diagnose two identical acc:u0 count requests on fresh sessions")
+    args = parser.parse_args()
+    profile = load_profile(args.profile)
+    if args.command == "plan":
+        print("Private inputs checked; provisioned cases:", ", ".join(profile["cases"]))
+        return 0
+    if args.command == "run" and args.case not in profile["cases"]:
+        parser.error("run requires an existing case")
+    for label in ([args.case] if args.command == "run" else profile["cases"]):
+        result = run_case(profile, label, timeout=args.timeout,
+                          deep_account=args.deep_account, rebind=args.rebind,
+                          stress_io=args.stress_io, screenshot=args.screenshot,
+                          account_control=args.account_control)
+        print(f"{label}: PASS (private evidence: {result})")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (ValueError, TestFailure, subprocess.CalledProcessError, subprocess.TimeoutExpired,
+            ftplib.Error, OSError) as exc:
+        print(f"emulator test: {exc}", file=sys.stderr)
+        raise SystemExit(1)

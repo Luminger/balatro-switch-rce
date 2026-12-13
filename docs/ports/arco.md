@@ -17,21 +17,27 @@ the *pre-convergence* code.
 
 ## Images
 
-| Game version  | Title ID           | `present`  | `got_memcpy` | nnSdk                 |
-| ------------- | ------------------ | ---------- | ------------ | --------------------- |
-| v0 Base       | `0100E6601ACB6000` | `0x2cb800` | `0x550c18`   | 14.3.1.0              |
-| v1.2.0 Update | `0100E6601ACB6800` | `0x2cb800` | `0x550c18`   | 14.3.1.0 (byte-equal) |
+| Game version  | Title ID           | `present`  | `got_memcpy` | nnSdk / evidence                     |
+| ------------- | ------------------ | ---------- | ------------ | ------------------------------------ |
+| v0 Base       | `0100E6601ACB6000` | `0x2cb800` | `0x550c18`   | 16.2.6; locally SHA-gated           |
+| v1.1.0 Update | `0100E6601ACB6800` | `0x2cb800` | `0x550c18`   | Same main/SDK NSO build IDs as base |
+| v1.2.0 Update | `0100E6601ACB6800` | `0x2cb800` | `0x550c18`   | 16.2.6 per porter; no local image    |
 
-The base and the update ship byte-identical `main` and `sdk` NSOs, so one
-profile (`arco-v0+v1.2.0`) covers both.
+One profile (`arco-v0+v1.2.0`) covers the base and the tested v1.1.0
+update. The porter also reported byte-identical base/v1.2.0 NSOs, but that
+update was not part of this local image set and has not been rerun here.
 
-Both SDK images were flattened and compared directly and are byte-identical.
-The profile records the timer and cross-thread primitives, filesystem save
+The supplied v0 `main`/SDK flattened images match both SHA-256 pins in
+`test/test_ffi_call.py` and pass its native-call gadget gate. The supplied
+v1.1.0 update reports the same `main`/SDK build IDs as v0 in the emulator;
+this is not a full-byte comparison of its decrypted NSOs. The profile
+records the timer and cross-thread primitives, filesystem save
 entry points, service/account/light-event exports, and native frame/thread
 gadgets from this image. `frame_call4` reads its target at effective table
-offset `0x78` (Balatro uses `0x80`), so the frame builder uses the per-image
-slot. Every function pointer has an Arco-specific byte gate where its code
-differs from the shared signatures. The mount-list sentinel is at SDK RVA
+offset `0x78` (Balatro **1.0.1o** uses `0x80`; **1.0.1f** also uses `0x78`),
+so the frame builder uses the per-image slot. The main and SDK are identified
+once at boot; the other SDK offsets come from that selected Arco profile,
+without per-function byte guards. The mount-list sentinel is at SDK RVA
 `0xce7848`, the address used by the SDK's `Register`, `Find`, and `Unmount`
 wrappers. The live list contains `save` and `rom` nodes with valid links.
 
@@ -46,22 +52,27 @@ The port's note claimed byte-identity with Balatro 1.0.1f's nnSdk, with
 every gadget at the same address. That is *mostly* true and the difference
 matters, so the profile is kept separate rather than aliased onto Balatro's:
 
-- 24 of the 30 offsets are identical, including every nifm and nn::socket
-  veneer and all three fiber gadgets.
+- Most of the initially compared offsets match, including every nifm and
+  nn::socket veneer and all three fiber gadgets. A native `rp++` scan also
+  found the same complete `frame_call4`, four supporting frame/thread
+  fragments, and `0x78` dispatch slot in Balatro 1.0.1f.
 - `memcpy`, `ctx_restore`, `ctx_save` and `fp_capture` all sit exactly
   `0x10` later than in Balatro 1.0.1f.
 - Both profiles nevertheless declare the *same* `memcpy_head` bytes, and
   one byte sequence cannot be at both `0x5947b0` and `0x5947c0` in an
   identical image.
 
+Both pinned SDKs now pass `test/test_frame_direct.py`: the actual Lua-built
+frames make two SDK `memcpy` calls in Unicorn, return full-width pointers and
+preserve `x18`. Live emulator probes report the selected profile and frame
+backend but do not execute a native frame thread for either image.
+
 The port's own comment explains the `memcpy` case as a linker difference
 (Balatro's GOT slot resolves to the thunk, Arco's to the real body 16 bytes
-in, verified live against the runtime GOT target), but that does not explain
-the three gadget offsets. The numbers are most likely right, having been
-re-derived by signature scan against `arco_sdk.bin`; the *claim* is what is
-wrong. Settling it needs the Arco images run through
-`test/test_ffi_call.py` (`LAUNCHER_FLAT_DIR`), which is the gate that
-already proves Balatro's two profiles byte-for-byte.
+in), but that does not explain the three gadget offsets. The **base**
+`main` and SDK now match the pinned exact-image hashes and all Arco gadget
+bytes in `test/test_ffi_call.py`. They should not be aliased onto Balatro's
+SDK table merely because most offsets happen to coincide.
 
 ## Open items
 
@@ -70,10 +81,15 @@ already proves Balatro's two profiles byte-for-byte.
   launcher ships both entry points and requests window 0x0, which is what
   makes LÖVE use the console's native resolution.
 - **The unified worker path still needs a hardware pass on this profile.**
-  The prior archive reached the status screen and served RPC/FTP on the main
-  thread, but its shared timer offset was wrong for Arco. The image-specific
-  timer, sleep and synchronization entries are now recorded from the matching
-  NSOs.
+  The image-specific timer, sleep and synchronization entries are now
+  recorded from the matching NSOs. The v0 and v1.1.0 builds each passed
+  worker-hosted RPC **and** FTP, main/worker signature and native-call probes,
+  read-only account survey, 128 KiB FTP stress and focus-triggered rebind in
+  the patched emulator. Emulator success is not a device result.
+- **v1.2.0 has not been independently checked with an image supplied here.**
+  The available update was v1.1.0 (title version v262144), not v1.2.0
+  (v327680). Its executable identity must not be inferred solely from
+  the v1.1.0 result.
 - Arco's save is **4 MiB data / 1 MiB journal**, the smallest of the
   supported titles. The payload is ~320 KB, so there is room, but the
   append-only log lives in that budget too.

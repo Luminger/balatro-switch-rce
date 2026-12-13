@@ -34,7 +34,7 @@ function M.native_backend(launcher)
     if not (info and info.sdk_base and getter_rva) then
         return nil,'this image declares no auto_sleep_getter offset'
     end
-    local gated,gate_why=offsets.verify(ffi,info,'auto_sleep_getter')
+    local gated,gate_why=offsets.require(info, {'auto_sleep_getter'})
     if not gated then return nil,gate_why end
     local declare=love.ffi and love.ffi.declare
     if type(declare)~='function' then return nil,'native FFI unavailable' end

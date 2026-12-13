@@ -1,3 +1,6 @@
+---@param T table|{check: fun(string, any, any?): nil}
+---@param H table
+---@return nil
 return function(T,H)
     local check=T.check
     H.files["conf.lua"]="return 1"
@@ -20,7 +23,9 @@ return function(T,H)
           H.log():find("github.com/luminger",1,true)
           and not H.log():find("%[BOOT%]"))
     log.success("GAME", "Balatro 1.0.1f-FULL / launcher " .. log.build_id)
-    check("every log line carries a timestamp",(function()
+    check("every log line carries a timestamp",
+        ---@return boolean
+        (function()
         local n=0
         for line in H.log():gmatch("[^\n]+") do
             n=n+1
@@ -35,7 +40,9 @@ return function(T,H)
           and not H.log():find("%d%.%ds  "))
     -- Stamps must never run backwards: the sub-second part is anchored to
     -- the monotonic timer rather than sampled from a second clock.
-    check("timestamps are monotonic",(function()
+    check("timestamps are monotonic",
+        ---@return boolean
+        (function()
         local prev=nil
         for i=1,8 do
             local now=log.timestamp()
@@ -77,6 +84,8 @@ return function(T,H)
           and app_source:find("Crash breadcrumb commit deferred:",1,true)
           and app_source:find("state ~= \"armed\"",1,true))
     local getDirectoryItems=love.filesystem.getDirectoryItems
+    ---@param dir string
+    ---@return string[]
     love.filesystem.getDirectoryItems=function(dir)
         if dir=="workers" then error("directory does not exist") end
         return getDirectoryItems(dir)
@@ -86,14 +95,18 @@ return function(T,H)
     love.filesystem.getDirectoryItems=getDirectoryItems
     log.phase("network:socket")
     check("phase breadcrumb persists",H.files["launcher_phase.txt"]=="network:socket")
-    check("contained Lua errors are logged",log.try("synthetic",function()error("boom")end)==nil
+    check("contained Lua errors are logged",log.try("synthetic",
+          ---@return nil
+          function()error("boom")end)==nil
           and H.log():find("E %[APP%] synthetic")~=nil)
 
     -- When the image is unknown there is no RPC to push a payload over, so
     -- that one path still puts the manifest on screen - as ordinary log
     -- content, with no widget between the status bar and the first event.
     check("the manifest can still be dumped on demand",log.dump_manifest()
-          and (function()
+          and
+          ---@return boolean
+          (function()
         for _,line in ipairs(log.lines) do
             if line:find("[HASH]",1,true) then return true end
         end
@@ -102,6 +115,7 @@ return function(T,H)
     log.lines={}
     for i=1,180 do log.lines[i]=("event %03d"):format(i) end
     local console=require("launcher.console")
+    ---@return string
     console.clock=function() return "2026-11-08 12:34:56 UTC" end
     console.draw("RPC 192.168.131.151:9026    FTP 192.168.131.151:5000")
     local brand,credit,recent,evicted=false,false,false,true
@@ -179,7 +193,9 @@ return function(T,H)
           L.floor-L.last_bottom<L.step,
           ("floor %d last %d step %d"):format(L.floor,L.last_bottom,L.step))
     check("log fills the viewport",L.rows==L.capacity and L.capacity>10)
-    check("log viewport stops above the footer",(function()
+    check("log viewport stops above the footer",
+        ---@return boolean
+        (function()
         for _,item in ipairs(H.printed) do
             if item.text:find("^event ") and item.y>=footer_item.y then return false end
         end
@@ -194,7 +210,9 @@ return function(T,H)
           and footer_item.text=="Free and open source, download at: "..
               "https://github.com/luminger/love2d-switch-rce"
           and not footer_item.text:lower():find("brakhane",1,true))
-    check("credits are not a log event",(function()
+    check("credits are not a log event",
+        ---@return boolean
+        (function()
         for _,line in ipairs(log.lines) do
             if line:find("CREDIT",1,true) then return false end
         end
@@ -208,7 +226,9 @@ return function(T,H)
           and clock_item.x>1280*0.75
           and clock_item.x+#clock_item.text*cellw<=1280-math.floor(1280*0.012)+1)
     check("brand sits left of the clock",brand_item and brand_item.x<clock_item.x)
-    check("no LIVE label is rendered",(function()
+    check("no LIVE label is rendered",
+        ---@return boolean
+        (function()
         for _,item in ipairs(H.printed) do
             if item.text:find("LIVE",1,true) then return false end
         end
@@ -235,7 +255,9 @@ return function(T,H)
     console.draw("RPC 192.168.131.151:9026    FTP 192.168.131.151:5000")
     check("status bar stays pinned when events advance",H.printed[1].y==bar_y)
     H.printed={}
+    ---@return number
     love.graphics.getWidth=function()return 1920 end
+    ---@return number
     love.graphics.getHeight=function()return 1080 end
     console.draw("RPC 192.168.131.151:9026    FTP 192.168.131.151:5000")
 
@@ -289,6 +311,7 @@ return function(T,H)
 
     -- The real app clock carries the date and the process timezone
     check("app clock shows date, time and timezone",
+          ---@return boolean
           (function()
               local app=require("launcher.app")
               local c=app.clock()
@@ -311,6 +334,7 @@ return function(T,H)
         check("a clean frame is not needed",
               console.needs_frame(status)==false,
               "needs_frame after draw")
+        ---@return string
         console.clock=function() return "12:34:57" end
         check("a clock tick needs a frame again",
               console.needs_frame(status)==true)
@@ -321,6 +345,7 @@ return function(T,H)
         console.draw(status)
         check("idle again after the draw",
               console.needs_frame(status)==false)
+        ---@return string
         console.clock=function() return "12:34:58" end
         -- the hooks wrapper must skip the WHOLE draw on a gated frame
         -- (including the clear in the shadowed main.lua) and report it,
@@ -328,11 +353,15 @@ return function(T,H)
         local real_calls,frame_drawn=0,0
         local hooks=require("launcher.hooks")
         hooks.install({
+            ---@return string
             status=function() return status end,
+            ---@return nil
             frame_drawn=function() frame_drawn=frame_drawn+1 end,
         })
         local drew
-        local hooked=hooks.wrappers.draw(function()
+        local hooked=hooks.wrappers.draw(
+            ---@return nil
+            function()
             real_calls=real_calls+1
             love.graphics.clear(0,0,0,1)
         end)

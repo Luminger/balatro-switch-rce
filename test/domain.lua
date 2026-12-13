@@ -17,14 +17,8 @@ return function(T, H)
 
     local profile = offsets.by_id("balatro-1.0.1o")
     local sdk_off = profile.sdk
-    local SPAN = 0x1a4000
-    local image = ffi.new("uint8_t[?]", SPAN)
-    ffi.fill(image, SPAN, 0)
+    local image = ffi.new("uint8_t[16]")
     local sdk_base = tonumber(ffi.cast("uintptr_t", image))
-    for _, key in ipairs(service.OFFSET_KEYS) do
-        local bytes = service.unhex(offsets.signature(key)[1])
-        ffi.copy(image + sdk_off[key], bytes, #bytes)
-    end
     local console_limit = service.ADDRESS_LIMIT
     service.ADDRESS_LIMIT = 2 ^ 63
     local info = {sdk_base = sdk_base, off = sdk_off}

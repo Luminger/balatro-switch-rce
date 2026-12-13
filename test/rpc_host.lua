@@ -4,17 +4,29 @@
 -- cannot start must degrade to an in-process server rather than leaving
 -- the console unreachable: "no RPC and no FTP" is the one state this
 -- project cannot recover from over the network.
+---@param T table|{check: fun(string, any, any?): nil}
+---@param H table
+---@return nil
 return function(T, H)
     local rpc_host = require("launcher.rpc_host")
 
+    ---@return table
     local function channel()
         local q = {}
-        return {push = function(_, v) q[#q+1] = v end,
-                pop = function() return table.remove(q, 1) end,
-                peek = function() return q[1] end,
-                queue = q}
+        return {
+            ---@param _ table
+            ---@param v any
+            ---@return nil
+            push = function(_, v) q[#q+1] = v end,
+            ---@return any?
+            pop = function() return table.remove(q, 1) end,
+            ---@return any?
+            peek = function() return q[1] end,
+            queue = q}
     end
 
+    ---@param over table?
+    ---@return table, table, table
     local function rig(over)
         -- Forward-declared: the wait callback below closes over it, and a
         -- local is not in scope inside its own initialiser.
@@ -24,37 +36,65 @@ return function(T, H)
         local now = 0
         deps = {
             thread = {
+                ---@param name string
+                ---@return table
                 getChannel = function(name)
                     channels[name] = channels[name] or channel()
                     return channels[name]
                 end,
+                ---@param program string
+                ---@return table
                 newThread = function(program)
                     started.program = program
-                    return {start = function() started.ran = true end}
+                    return {
+                        ---@return nil
+                        start = function() started.ran = true end}
                 end,
             },
-            worker = {measure_hz = function() return 31250000 end,
-                      serialize_signatures = require("launcher.worker").serialize_signatures},
-            sync = {bind = function()
-                return {barrier = function() end, wake = function() end,
+            worker = {
+                ---@return number
+                measure_hz = function() return 31250000 end},
+            sync = {
+                ---@return table
+                bind = function()
+                    return {
+                        ---@return nil
+                        barrier = function() end,
+                        ---@return nil
+                        wake = function() end,
                         -- The worker can only speak AFTER it is spawned: start_worker
-            -- clears stale channel contents first, so anything pushed
-            -- before the spawn is correctly discarded.
-            wait = function() if deps.on_wait then deps.on_wait() end end, barrier_offset = 0x132664}
-            end},
-            shared_memory = {create = function(_, size) return {address = 4096, size = size} end},
+                        -- clears stale channel contents first, so anything pushed
+                        -- before the spawn is correctly discarded.
+                        ---@return nil
+                        wait = function() if deps.on_wait then deps.on_wait() end end,
+                        barrier_offset = 0x132664}
+                end},
+            shared_memory = {
+                ---@param _ table
+                ---@param size integer
+                ---@return table
+                create = function(_, size) return {address = 4096, size = size} end},
             cross_thread = {OVERHEAD = 256,
+                       ---@return nil
                        format = function() end,
+                       ---@return table
                        producer = function() return {kind = "tx"} end,
+                       ---@return table
                        consumer = function() return {kind = "rx"} end},
-            ffi = {}, info = {sdk_base = 0x400, off = {a = 1, b = 2},
-                              signatures = {thread_sleep = {"ac661214"}, thunk_ptr = {"gc-thunk"}},
+            ffi = {}, info = {sdk_base = 0x400,
+                              off = {a = 1, b = 2, system_tick = 0x12fc00,
+                                     thread_sleep = 0x12fd90,barrier = 0x132664},
                               version = "1.0.1o-FULL"},
-            call = function() end, call_api = {declare = function() end},
+            ---@return nil
+            call = function() end, call_api = {
+                ---@return nil
+                declare = function() end},
+            ---@return number
             clock = function() now = now + 0.01 return now end,
             -- The worker can only speak AFTER it is spawned: start_worker
             -- clears stale channel contents first, so anything pushed
             -- before the spawn is correctly discarded.
+            ---@return nil
             wait = function() if deps.on_wait then deps.on_wait() end end,
             port = 9026, ip = "10.0.0.5", build_id = "testbuild",
             ready_timeout = 1,
@@ -67,6 +107,7 @@ return function(T, H)
     -- and READY is awaited rather than assumed.
     do
         local deps, channels, started = rig()
+        ---@return nil
         deps.on_wait = function()
             deps.thread.getChannel(rpc_host.STATUS_CHANNEL):push("READY")
         end
@@ -87,11 +128,11 @@ return function(T, H)
         T.check("config terminates with go", ctl[#ctl] == "go")
         T.check("the worker is told where the image is",
                 cfg.sdk_base == 0x400 and cfg.off:find("%[\"a\"%]=1"))
-        T.check("the worker receives the profile's sleep signature",
-                cfg.sleep_bytes == "ac661214")
-        T.check("worker config carries all resolved profile signatures",
-                cfg.signatures and loadstring(cfg.signatures)().thread_sleep[1] == "ac661214"
-                and loadstring(cfg.signatures)().thunk_ptr ~= nil)
+        local selected = assert(loadstring(cfg.off))()
+        T.check("the worker receives the selected timer and sleep RVAs",
+                selected.system_tick == 0x12fc00 and selected.thread_sleep == 0x12fd90)
+        T.check("worker config carries no per-gadget byte signatures",
+                cfg.signatures == nil and cfg.sleep_bytes == nil)
         T.check("the worker is told the ring addresses and size",
                 cfg.eval_request ~= nil and cfg.eval_reply ~= nil
                 and cfg.ring_capacity == rpc_host.RING_CAPACITY)
@@ -99,14 +140,15 @@ return function(T, H)
                 cfg.timer_hz == 31250000)
         T.check("the worker is told where to listen",
                 cfg.port == 9026 and cfg.ip == "10.0.0.5")
-        T.check("the barrier offset is reused, not rescanned per thread",
-                cfg.barrier_offset == 0x132664)
+        T.check("the worker inherits the barrier from the selected profile",
+                selected.barrier == 0x132664 and cfg.barrier_offset == nil)
     end
 
     -- A READY left over from a previous worker must not be mistaken for
     -- this one's: the channel is cleared before the new worker is told
     -- anything at all.
     T.check("a stale READY from a previous run is not accepted",
+            ---@return boolean
             (function()
                 local deps = rig()
                 deps.thread.getChannel(rpc_host.STATUS_CHANNEL):push("READY")
@@ -121,36 +163,47 @@ return function(T, H)
     end
 
     T.check("a timer that cannot be calibrated stops the worker starting",
+            ---@return boolean
             (function()
                 local host, why = rpc_host.start_worker(rig({
-                    worker = {measure_hz = function() return nil, "gadget mismatch" end}}))
+                    worker = {
+                        ---@return nil, string
+                        measure_hz = function() return nil, "gadget mismatch" end}}))
                 return host == nil and tostring(why):find("calibration", 1, true) ~= nil
             end)())
 
     T.check("missing sync primitives stop the worker starting",
+            ---@return boolean
             (function()
                 local host, why = rpc_host.start_worker(rig({
-                    sync = {bind = function() return nil, "no gadget" end}}))
+                    sync = {
+                        ---@return nil, string
+                        bind = function() return nil, "no gadget" end}}))
                 return host == nil and tostring(why):find("sync", 1, true) ~= nil
             end)())
 
     T.check("a thread that will not spawn is reported",
+            ---@return boolean
             (function()
                 local deps = rig()
+                ---@return nil
                 deps.thread.newThread = function() error("spawn refused") end
                 local host, why = rpc_host.start_worker(deps)
                 return host == nil and tostring(why):find("newThread", 1, true) ~= nil
             end)())
 
     T.check("a worker that never reports ready times out",
+            ---@return boolean
             (function()
                 local host, why = rpc_host.start_worker(rig())
                 return host == nil and tostring(why):find("READY", 1, true) ~= nil
             end)())
 
     T.check("a worker that reports FATAL does not become a host",
+            ---@return boolean
             (function()
                 local deps = rig()
+                ---@return nil
                 deps.on_wait = function()
                     deps.thread.getChannel(rpc_host.STATUS_CHANNEL)
                         :push("FATAL listener: EADDRINUSE")
@@ -160,6 +213,7 @@ return function(T, H)
             end)())
 
     T.check("a non-numeric offset is refused before spawning a thread",
+            ---@return boolean
             (function()
                 local deps, _, started = rig()
                 deps.info.off.bad = "nonsense"
@@ -173,6 +227,7 @@ return function(T, H)
         local deps, channels = rig()
         local ctl = deps.thread.getChannel(rpc_host.CTL_CHANNEL)
         ctl:push("leftover") ctl:push("junk")
+        ---@return nil
         deps.on_wait = function()
             deps.thread.getChannel(rpc_host.STATUS_CHANNEL):push("READY")
         end
@@ -187,20 +242,29 @@ return function(T, H)
         local host = {status = status}
         status:push("conn 1") status:push("conn 2")
         local lines = {}
-        local n = rpc_host.drain_status(host, function(l) lines[#lines+1] = l end)
+        local n = rpc_host.drain_status(host,
+            ---@param l string
+            ---@return nil
+            function(l) lines[#lines+1] = l end)
         T.check("status lines are drained for the log",
                 n == 2 and lines[1] == "conn 1")
         T.check("an empty channel drains nothing",
-                rpc_host.drain_status(host, function() end) == 0)
+                rpc_host.drain_status(host,
+                    ---@return nil
+                    function() end) == 0)
 
         status:push("STOPPED stopped")
-        rpc_host.drain_status(host, function() end)
+        rpc_host.drain_status(host,
+            ---@return nil
+            function() end)
         T.check("a stopped worker is noticed", host.stopped == true)
 
         local flood = channel()
         for i = 1, 100 do flood:push("line " .. i) end
         T.check("draining is bounded: this runs on the thread that draws",
-                rpc_host.drain_status({status = flood}, function() end, 8) == 8)
+                rpc_host.drain_status({status = flood},
+                    ---@return nil
+                    function() end, 8) == 8)
     end
 
     do
@@ -221,12 +285,19 @@ return function(T, H)
         local lockmod = require("launcher.lock")
         local ffi = require("ffi")
 
+        ---@param over table?
+        ---@return table
         local function ftp_rig(over)
             local deps = rig()
-            deps.worker = {measure_hz = function() return 31250000 end,
-                           serialize_signatures = require("launcher.worker").serialize_signatures}
+            deps.worker = {
+                ---@return number
+                measure_hz = function() return 31250000 end}
             deps.lock = lockmod
-            deps.shared_memory = {create = function(_, size)
+            deps.shared_memory = {
+                ---@param _ table
+                ---@param size integer
+                ---@return table
+                create = function(_, size)
                 local buf = ffi.new("uint8_t[?]", size + 64)
                 local raw = tonumber(ffi.cast("uintptr_t", buf))
                 local base = raw + ((64 - raw % 64) % 64)
@@ -241,6 +312,7 @@ return function(T, H)
         end
 
         local deps = ftp_rig()
+        ---@return nil
         deps.on_wait = function()
             deps.thread.getChannel(ftp_host.STATUS_CHANNEL):push("READY")
         end
@@ -264,21 +336,26 @@ return function(T, H)
                 cfg.lock_address ~= nil)
         T.check("the worker is told both ports",
                 cfg.port == 5000 and cfg.passive_port == 5001)
-        local ftp_signatures = loadstring(cfg.signatures)()
-        T.check("ftp worker receives resolved profile signatures",
-                ftp_signatures.thread_sleep[1] == "ac661214"
-                and ftp_signatures.thunk_ptr[1] == "gc-thunk")
+        local ftp_offsets = assert(loadstring(cfg.off))()
+        T.check("ftp worker receives only selected profile RVAs",
+                ftp_offsets.system_tick == 0x12fc00
+                and ftp_offsets.thread_sleep == 0x12fd90
+                and cfg.signatures == nil and cfg.sleep_bytes == nil)
 
         -- Without ordering primitives there is no lock, and without a lock
         -- a second writer is the crash. Refuse rather than start.
-        local nosync = ftp_rig({sync = {bind = function()
-            return nil, "no barrier gadget" end}})
+        local nosync = ftp_rig({sync = {
+            ---@return nil, string
+            bind = function()
+                return nil, "no barrier gadget" end}})
         local h2, why2 = ftp_host.start_worker(nosync)
         T.check("no sync primitives means no ftp worker at all",
                 h2 == nil and tostring(why2):find("sync", 1, true) ~= nil)
 
-        local nohz = ftp_rig({worker = {measure_hz = function()
-            return nil, "gadget mismatch" end}})
+        local nohz = ftp_rig({worker = {
+            ---@return nil, string
+            measure_hz = function()
+                return nil, "gadget mismatch" end}})
         T.check("an uncalibrated timer stops the ftp worker starting",
                 ftp_host.start_worker(nohz) == nil)
 
@@ -291,11 +368,18 @@ return function(T, H)
     -- silently cost the very service being restored.
     do
         local worker_host = require("launcher.worker_host")
+        ---@return table
         local function channel()
             local q = {}
-            return {push = function(_, v) q[#q+1] = v end,
-                    pop = function() return table.remove(q, 1) end,
-                    peek = function() return q[1] end, queue = q}
+            return {
+                ---@param _ table
+                ---@param v any
+                ---@return nil
+                push = function(_, v) q[#q+1] = v end,
+                ---@return any?
+                pop = function() return table.remove(q, 1) end,
+                ---@return any?
+                peek = function() return q[1] end, queue = q}
         end
 
         local status = channel()
@@ -309,7 +393,10 @@ return function(T, H)
         status:push("conn 3")
         local seen = {}
         T.check("still not gone while it is only chattering",
-                worker_host.stopped(host, function(l) seen[#seen+1] = l end) == false)
+                worker_host.stopped(host,
+                    ---@param l string
+                    ---@return nil
+                    function(l) seen[#seen+1] = l end) == false)
         T.check("its lines still reach the caller", seen[1] == "conn 3")
 
         status:push("STOPPED network resume")
@@ -327,13 +414,15 @@ return function(T, H)
         -- there: faults at address 0, and at addresses that are readable
         -- ASCII fragments of Lua strings.
         local live = {status = channel(), ctl = channel(),
-                      ---@return boolean
-                      thread = {isRunning = function() return true end}}
+                      thread = {
+                          ---@return boolean
+                          isRunning = function() return true end}}
         T.check("a thread still inside the engine is reported running",
                 worker_host.running(live) == true)
         local gone = {status = channel(), ctl = channel(),
-                      ---@return boolean
-                      thread = {isRunning = function() return false end}}
+                      thread = {
+                          ---@return boolean
+                          isRunning = function() return false end}}
         T.check("and one that has left is not",
                 worker_host.running(gone) == false)
         -- A build that cannot answer must not read as "gone": that is the
@@ -349,8 +438,9 @@ return function(T, H)
         -- replaces one while the old thread is still alive.
         local held_before = worker_host.anchored()
         local started = worker_host.start(
-            ---@return number
-            {thread = love.thread, clock = function() return 0 end,
+            {thread = love.thread,
+             ---@return number
+             clock = function() return 0 end,
              ready_timeout = 0},
             {ctl = "anchor_ctl", status = "anchor_status",
              program = "return nil", config = {}})

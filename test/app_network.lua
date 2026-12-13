@@ -1,202 +1,283 @@
-return function(T,H)
-    local check=T.check
-    local info={sdk_base=0x10000000,off=require("launcher.offsets").by_id("balatro-1.0.1f").sdk}
-    local function resolved()
-        package.loaded["launcher.resolve"]={version=function()return "1.0.1f-FULL" end,
-            resolve=function()return info end}
-    end
-    local function frames(n)
-        for _=1,n do pcall(love.update,1/60);pcall(love.draw) end
-    end
-    H.files["conf.lua"],H.files["main.lua"]="return 1","return 2"
-    H.files["launcher/app.lua"]="return 3"
-    resolved()
-    local starts,listeners,closes,unhealthy=0,0,0,false
-    local current_ip="192.168.131.151"
-    package.loaded["launcher.socket"]={new=function()
-        starts=starts+1
-        return {ip=current_ip,initialize=function(self)return self:refresh_ip() end,
-            refresh_ip=function(self)
-                self.ip=current_ip
-                if not current_ip then return nil,"pending: no IP" end
-                return true
-            end,
-            listener=function(_,port)listeners=listeners+1;return port end,
-            close=function()closes=closes+1;return 0 end,
-            transport=function()return {
-                accept=function()return nil,unhealthy and "socket error" or "would_block" end,
-                recv=function()return nil,"would_block" end,
-                send=function()return nil,"would_block" end,
-                close=function()return 0 end,
-            }end}
-    end}
-    local app=require("launcher.app").boot()
-    function love.update()end
-    function love.draw()end
-    pcall(love.update,1/60);pcall(love.draw)
-    -- The status bar is several draws at one y, so assertions read the whole
-    -- row rather than a single index.
-    local function bar()
-        local row,y={},H.printed[1] and H.printed[1].y
-        for _,item in ipairs(H.printed) do
-            if item.y==y then row[#row+1]=item.text end
-        end
-        return table.concat(row," ")
-    end
-    check("first screen paints before fingerprint or SDK setup",app.state=="first-frame"
-          and starts==0 and bar():find("BOOTING",1,true)
-          and not H.log():find("%[BOOT%]"))
-    pcall(love.update,1/60);pcall(love.draw)
-    check("second frame draws build hashes before socket initialization",
-          app.state=="identifying" and starts==0
-          and #require("launcher.log").manifest==3)
-    H.printed={}
-    pcall(love.update,1/60);pcall(love.draw)
-    check("third frame starts all three listeners",app.state=="serving"
-          and starts==1 and listeners==3 and type(love.ffi.invoke)=="function")
-    local row=bar()
-    -- Serving needs no "LIVE" label: the endpoints are the status. Each
-    -- service carries its own address so a port is never shown alone.
-    check("status bar shows brand, clock and both service addresses",
-          row:find("LÖVE 2D // SWITCH RCE",1,true)
-          and row:find("RPC 192.168.131.151:9026",1,true)
-          and row:find("FTP 192.168.131.151:5000",1,true)
-          and row:match("%d%d:%d%d:%d%d")
-          and not row:find("LIVE",1,true)
-          and not row:find("draw")
-          and not row:find("ffi"))
-    check("network startup has no repetitive authentication banner",
-          not H.log():find("no authentication",1,true)
-          and not H.log():lower():find("trusted",1,true)
-          and not H.log():lower():find("any host",1,true)
-          and not H.log():lower():find("full control",1,true))
-    check("network readiness keeps RPC and FTP in their own facilities",
-          H.log():find("S [RPC] ready",1,true) and
-          H.log():find("S [FTP] ready",1,true) and
-          not H.log():find("worker, timer",1,true) and
-          not H.log():find("filesystem lock shared",1,true) and
-          not H.log():find("[RPCW]",1,true) and
-          not H.log():find("[FTPW]",1,true))
-    frames(2)
-    check("listeners are not reopened every frame",listeners==3)
-    local again=require("launcher.app").boot()
-    check("conf/main re-entry is silent",again==app and app.loads==nil)
+-- The launcher's network state machine, worker-only.
+--
+-- Both RPC and FTP run exclusively in their own worker VMs; there is no
+-- main-thread server and no fallback. This drives app.lua with injected
+-- worker hosts so the state machine - first paint, identification, worker
+-- startup, focus/sleep/IP rebind, and reconnect after a stopped worker -
+-- is exercised without real threads.
+---@param T table test runner
+---@param H table harness
+---@return nil
+return function(T, H)
+    local check = T.check
 
-    local now=1.5
-    love.timer.getTime=function()return now end
-    love.focus(false);love.focus(true)
+    local info = {sdk_base = 0x10000000,
+                  off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk}
+
+    -- Counters the fake hosts report through.
+    local rpc = {started = 0, stopped = 0}
+    local ftp = {started = 0, stopped = 0}
+    local sockets = 0
+    local current_ip = "192.168.131.151"
+
+    ---@param side table the per-service counter table
+    ---@param tag string "RPC" or "FTP"
+    ---@return table host a synthetic worker host
+    local function make_host(side, tag)
+        side.started = side.started + 1
+        return {kind = "worker", tag = tag, stopped = false,
+                timer_hz = 31250000, requests = {}, replies = {},
+                lock = {party = "main"}, status = {}, ctl = {}}
+    end
+
+    ---@return nil
+    local function install_fakes()
+        -- Socket layer: initializes and reports an IP, binds nothing.
+        package.loaded["launcher.socket"] = {
+            ---@return table socket
+            new = function()
+                sockets = sockets + 1
+                return {ip = current_ip,
+                    ---@param self table
+                    ---@return boolean? ready
+                    ---@return string? reason
+                    initialize = function(self) return self:refresh_ip() end,
+                    ---@param self table
+                    ---@return boolean? ready
+                    ---@return string? reason
+                    refresh_ip = function(self)
+                        self.ip = current_ip
+                        if not current_ip then return nil, "pending: no IP" end
+                        return true
+                    end,
+                    ---@return table transport
+                    transport = function() return {} end}
+            end}
+        package.loaded["launcher.resolve"] = {
+            ---@return string version
+            version = function() return "1.0.1f-FULL" end,
+            ---@return table info
+            resolve = function() return info end}
+        -- Worker hosts: each start_worker yields a synthetic host. stop()
+        -- marks it, and a parked host confirms its own shutdown at once.
+        package.loaded["launcher.rpc_host"] = {
+            CTL_CHANNEL = "rpc_ctl", STATUS_CHANNEL = "rpc_status",
+            ---@return table host
+            start_worker = function() return make_host(rpc, "RPC") end,
+            ---@param host table
+            ---@return nil
+            stop = function(host) rpc.stopped = rpc.stopped + 1; host.stopped = true end,
+            ---@return integer drained
+            drain_status = function() return 0 end}
+        package.loaded["launcher.ftp_host"] = {
+            CTL_CHANNEL = "ftp_ctl", STATUS_CHANNEL = "ftp_status",
+            ---@return table host
+            start_worker = function() return make_host(ftp, "FTP") end,
+            ---@param host table
+            ---@return nil
+            stop = function(host) ftp.stopped = ftp.stopped + 1; host.stopped = true end,
+            ---@return integer drained
+            drain_status = function() return 0 end}
+        package.loaded["launcher.worker_host"] = {
+            ---@param host table
+            ---@param sink fun(line: string): nil
+            ---@return boolean confirmed
+            stopped = function(host, sink) return host.stopped == true end}
+        -- The main-side eval forwarder and the filesystem lock wrapper are
+        -- not under test here; make them inert.
+        package.loaded["launcher.eval_bridge"] = {
+            ---@return integer served
+            serve = function() return 0 end}
+        package.loaded["launcher.locked_filesystem"] = {
+            ---@param fs table
+            ---@return table wrapped
+            wrap = function(fs) return fs end}
+        -- love.thread must look available so the worker path is taken.
+        love.thread = love.thread or {
+            ---@return table thread
+            newThread = function() return {start = function() end} end,
+            ---@return table channel
+            getChannel = function() return {push = function() end,
+                                            pop = function() return nil end,
+                                            clear = function() end} end}
+        -- The native bridge is part of every supported image; mark it ready
+        -- so a host test does not try a real call.
+        require("launcher.native_call").ready = true
+    end
+
+    ---@param n integer
+    ---@return nil
+    local function frames(n)
+        for _ = 1, n do pcall(love.update, 1/60); pcall(love.draw) end
+    end
+
+    H.files["conf.lua"], H.files["main.lua"] = "return 1", "return 2"
+    H.files["launcher/app.lua"] = "return 3"
+    install_fakes()
+    local app = require("launcher.app").boot()
+    ---@return nil
+    function love.update() end
+    ---@return nil
+    function love.draw() end
+
+    ---@return string row the status bar's top row, joined
+    local function bar()
+        local row, y = {}, H.printed[1] and H.printed[1].y
+        for _, item in ipairs(H.printed) do
+            if item.y == y then row[#row + 1] = item.text end
+        end
+        return table.concat(row, " ")
+    end
+
+    pcall(love.update, 1/60); pcall(love.draw)
+    check("first screen paints before fingerprint or SDK setup",
+          app.state == "first-frame" and rpc.started == 0
+          and bar():find("BOOTING", 1, true) and not H.log():find("%[BOOT%]"))
+    pcall(love.update, 1/60); pcall(love.draw)
+    check("second frame draws build hashes before worker startup",
+          app.state == "identifying" and rpc.started == 0
+          and #require("launcher.log").manifest == 3)
+
+    H.printed = {}
+    pcall(love.update, 1/60); pcall(love.draw)
+    check("third frame starts exactly one RPC and one FTP worker",
+          app.state == "serving" and rpc.started == 1 and ftp.started == 1
+          and sockets == 1)
+    check("no listener is bound on the main thread",
+          app.listeners ~= nil and #app.listeners == 0)
+    check("both workers are held on the launcher table",
+          app.rpc_worker ~= nil and app.ftp_worker ~= nil)
+
+    local row = bar()
+    check("status bar shows brand, clock and both worker endpoints",
+          row:find("LÖVE 2D // SWITCH RCE", 1, true)
+          and row:find("RPC 192.168.131.151:9026", 1, true)
+          and row:find("FTP 192.168.131.151:5000", 1, true)
+          and row:match("%d%d:%d%d:%d%d")
+          and not row:find("*", 1, true)
+          and not row:find("LIVE", 1, true))
+    check("no degraded main-thread marker is ever shown", not row:find("%*"))
+    check("readiness keeps RPC and FTP in their own facilities",
+          H.log():find("S [RPC] ready", 1, true)
+          and H.log():find("S [FTP] ready", 1, true)
+          and not H.log():find("from the main thread", 1, true))
+
+    frames(2)
+    check("workers are not restarted every frame",
+          rpc.started == 1 and ftp.started == 1)
+    local again = require("launcher.app").boot()
+    check("conf/main re-entry is silent", again == app and app.loads == nil)
+
+    -- Focus resume retires both workers and starts fresh ones.
+    local now = 1.5
+    ---@return number time
+    love.timer.getTime = function() return now end
+    love.focus(false); love.focus(true)
     frames(1)
-    check("focus resume closes stale listeners and enters connecting",
-          app.state=="connecting" and closes==3 and listeners==3)
-    now=1.7
-    frames(1)
-    check("focus resume rebinds without title relaunch",
-          app.state=="serving" and listeners==6 and starts==1)
-    now=12
+    check("focus resume retires both workers and enters connecting",
+          app.state == "connecting" and rpc.stopped == 1 and ftp.stopped == 1
+          and #app.retiring == 2)
+    -- Rebinding is two-phase: the retiring workers confirm their shutdown
+    -- in one connecting frame, and the replacements start on the next.
+    now = 1.7
+    frames(2)
+    check("focus resume restarts both workers without a title relaunch",
+          app.state == "serving" and rpc.started == 2 and ftp.started == 2
+          and sockets == 1)
+
+    -- A time gap stands in for a sleep with no focus event.
+    now = 12
     frames(1)
     check("time gap detects sleep without a focus event",
-          app.state=="connecting" and closes==6)
-    now=12.3
+          app.state == "connecting" and rpc.stopped == 2)
+    now = 12.3
+    frames(2)
+    check("wake gap restarts the workers",
+          app.state == "serving" and rpc.started == 3 and sockets == 1)
+
+    -- A roamed DHCP address rebinds.
+    current_ip = "192.168.131.152"
+    now = 14.6
     frames(1)
-    check("wake gap rebinds all listeners",app.state=="serving"
-          and listeners==9 and starts==1)
-    unhealthy=true
+    check("roamed DHCP address change retires the workers",
+          app.state == "connecting" and ftp.stopped == 3)
+    now = 14.8
+    frames(2)
+    check("roamed IP is advertised after the workers restart",
+          app.state == "serving" and app.net.ip == "192.168.131.152"
+          and rpc.started == 4 and sockets == 1)
+
+    -- A lost IP waits rather than advertising a stale address.
+    current_ip = nil
+    now = 17
+    frames(1)
+    check("lost Wi-Fi IP retires the workers",
+          app.state == "connecting" and app.net.ip == nil)
+    now = 17.2
+    frames(2)
+    check("reconnect waits without an IP",
+          app.state == "connecting" and rpc.started == 4)
+    current_ip = "192.168.131.153"
+    now = 17.5
+    frames(2)
+    check("new IP recovers without a title relaunch",
+          app.state == "serving" and app.net.ip == "192.168.131.153"
+          and rpc.started == 5 and sockets == 1)
+
+    -- A stopped worker triggers a reconnect rather than a silently dead
+    -- endpoint. A fresh host reports stopped on its next service tick.
+    now = 20
+    app.rpc_worker.stopped = true
+    frames(1)
+    check("a stopped RPC worker does not leave a falsely advertised service",
+          app.state == "connecting" and #app.retiring == 2)
+    now = 20.3
     frames(3)
-    check("persistent listener errors also trigger rebind",
-          app.state=="connecting" and closes==9)
-    unhealthy=false
-    now=12.5
-    frames(1)
-    check("listener error recovery reuses initialized service",
-          app.state=="serving" and listeners==12 and starts==1)
+    check("a stopped RPC worker triggers a fresh startup",
+          app.state == "serving" and rpc.started == 6)
 
-    current_ip="192.168.131.152"
-    now=14.6
-    frames(1)
-    check("roamed DHCP address change triggers listener rebind",
-          app.state=="connecting" and closes==12)
-    now=14.8
-    frames(1)
-    check("roamed IP is advertised after rebind",
-          app.state=="serving" and listeners==15
-          and app.net.ip=="192.168.131.152" and starts==1)
-    current_ip=nil
-    now=17
-    frames(1)
-    check("lost Wi-Fi IP closes stale listeners",app.state=="connecting"
-          and app.net.ip==nil and closes==15)
-    now=17.2
-    frames(1)
-    check("reconnect waits without an IP",app.state=="connecting"
-          and listeners==15)
-    current_ip="192.168.131.153"
-    now=17.5
-    frames(1)
-    check("new IP recovers without title relaunch",app.state=="serving"
-          and listeners==18 and app.net.ip=="192.168.131.153" and starts==1)
+    -- A worker that will not start is a reported network error, never a
+    -- downgrade to a main-thread server.
+    H.install(); H.reset_modules()
+    install_fakes()
+    rpc.started, ftp.started = 0, 0
+    sockets = 0
+    package.loaded["launcher.rpc_host"] = {
+        CTL_CHANNEL = "rpc_ctl", STATUS_CHANNEL = "rpc_status",
+        ---@return nil host
+        ---@return string reason
+        start_worker = function() return nil, "synthetic worker failure" end,
+        ---@return nil
+        stop = function() end,
+        ---@return integer drained
+        drain_status = function() return 0 end}
+    local failed = require("launcher.app").boot()
+    ---@return nil
+    function love.update() end
+    ---@return nil
+    function love.draw() end
+    frames(3)
+    check("a worker that will not start is a network error, not a main-thread server",
+          failed.state == "network-error" and failed.rpc_worker == nil
+          and failed.ftp_worker == nil
+          and H.log():find("synthetic worker failure", 1, true))
 
-    -- There is exactly one native-call implementation now, so app.lua picks
-    -- no dispatch and has no fallback: launcher/socket.lua defaults to
-    -- launcher.native_call.gp_invoke itself. Pin that app.lua stays out of it.
-    H.install();H.reset_modules();resolved()
-    local passed={}
-    package.loaded["launcher.socket"]={new=function(_,_,_,dispatch)
-        passed[#passed+1]=dispatch or false
-        return {ip="10.0.0.1",initialize=function()return true end,
-            listener=function(_,port)return port end,
-            close=function()return 0 end,
-            transport=function()return {
-                accept=function()return nil,"would_block" end,
-                recv=function()return nil,"would_block" end,
-                send=function()return nil,"would_block" end,
-                close=function()return 0 end}end}
-    end}
-    local wired=require("launcher.app").boot()
-    function love.update()end
-    function love.draw()end
-    frames(5)
-    check("app.lua leaves the dispatch to launcher/socket.lua",
-          wired.state=="serving" and #passed==1 and passed[1]==false)
-
-    H.install();H.reset_modules();resolved()
-    package.loaded["launcher.socket"]={new=function()return {
-        initialize=function()return nil,"synthetic socket error" end}end}
-    local failed=require("launcher.app").boot()
-    function love.update()end
-    function love.draw()end
+    -- Socket initialization failure is visible, not a false serving state.
+    H.install(); H.reset_modules()
+    install_fakes()
+    package.loaded["launcher.socket"] = {
+        ---@return table socket
+        new = function() return {
+            ---@return nil ready
+            ---@return string reason
+            initialize = function() return nil, "synthetic socket error" end} end}
+    local broken = require("launcher.app").boot()
+    ---@return nil
+    function love.update() end
+    ---@return nil
+    function love.draw() end
     frames(3)
     check("setup errors are visible, not a false serving state",
-          failed.state=="network-error" and H.log():find("synthetic socket error"))
-
-    H.install();H.reset_modules();resolved()
-    local time,attempts,objects=1.5,0,0
-    love.timer.getTime=function()return time end
-    package.loaded["launcher.socket"]={new=function()
-        objects=objects+1
-        return {ip="192.168.131.151",
-            initialize=function()
-                attempts=attempts+1
-                if attempts==1 then return nil,"pending: no IP" end
-                return true
-            end,
-            listener=function(_,port)return port end,
-            close=function()return 0 end,
-            transport=function()return {
-                accept=function()return nil,"would_block" end,
-                recv=function()return nil,"would_block" end,
-                send=function()return nil,"would_block" end,
-                close=function()return 0 end,
-            }end}
-    end}
-    local waiting=require("launcher.app").boot()
-    function love.update()end
-    function love.draw()end
-    frames(3)
-    check("network wait remains responsive",waiting.state=="connecting"
-          and objects==1 and attempts==1)
-    time=2
-    frames(1)
-    check("network ready without relaunch",waiting.state=="serving"
-          and objects==1 and attempts==2)
-
+          broken.state == "network-error"
+          and H.log():find("synthetic socket error", 1, true))
 end

@@ -11,10 +11,15 @@ game.
 
 One launcher serves every supported title. The payload is identical in
 every archive - same files, same fingerprint - and the running image is
-identified at boot by matching the code bytes of `love.graphics.present`
-against the profiles in `src/launcher/offsets.lua`. What differs per title
-is only what the console imposes: the application id, the save sizes and
-the save-identity directory.
+identified ONCE at boot: `love.graphics.present` anchors the main module
+and its memcpy GOT entry anchors the SDK, each checked against the profiles
+in `src/launcher/offsets.lua`. An unrecognized main/SDK pair is unsupported
+and stops there. What differs per title is only what the console imposes:
+the application id, the save sizes and the save-identity directory.
+
+RPC and FTP each run in their own dedicated worker thread, always; there is
+no main-thread server and no fallback. A worker that cannot start is a
+reported network error that the launcher retries, not a silent downgrade.
 
 ![Launcher status screen after the network came up](docs/screenshot.png)
 
@@ -121,10 +126,11 @@ including the dispatch-table artifact that proves the root cause.
 
 `love.ffi.invoke(addr, ...)` is the same call with the older
 integer-argument-only shape and a raw `x0` result. There is exactly **one**
-native-call implementation behind both, with no second bridge and no
-fallback: an unfamiliar image fails closed in `preflight`, which checks every
-byte the chain will execute before any transfer of control. New code should
-use `declare`.
+native-call implementation behind both. `resolve.lua` selects a profile once
+from main and SDK identity anchors; an unfamiliar image is refused before a
+native call. `preflight` checks that the selected profile declares every
+required RVA, not individual gadget bytes. Offline exact-image tests replay
+the chain through pinned private SDK code. New code should use `declare`.
 
 > Upgrading from the initial release: `launcher/fiber_call.lua` no longer exists.
 > `love.ffi.invoke` is unchanged, so scripts that used it keep working; code
@@ -133,11 +139,12 @@ use `declare`.
 
 ## Supported titles
 
-| Title           | `--game`          | Title ID                                   | Verified on hardware                        |
-| --------------- | ----------------- | ------------------------------------------ | ------------------------------------------- |
-| Balatro         | `balatro`         | `0100CD801CE5E000` (1.0.1f, 1.0.1o)        | Switch 1 and Switch 2 (compatibility mode)  |
-| Gravity Circuit | `gravity-circuit` | `01008D9019128000` (v1.0.0, v1.2.1)        | Switch 1, on the pre-convergence port       |
-| Arco            | `arco`            | `0100E6601ACB6000` / `...6800` (v0, v1.2.0)| Switch 1 and Switch 2, on the port          |
+| Title / edition              | `--game`                 | Application ID / recovered images          | Hardware status                              |
+| ---------------------------- | ------------------------ | ------------------------------------------ | -------------------------------------------- |
+| Balatro                      | `balatro`                | `0100CD801CE5E000` (1.0.1f, 1.0.1o)        | Switch 1 and Switch 2 compatibility mode    |
+| Gravity Circuit (Western)    | `gravity-circuit`        | `01008D9019128000` (v0, v655360)           | Switch 1 unified port (1.2.1 live)          |
+| Gravity Circuit (Japan)      | `gravity-circuit-japan`  | `010030F01AF7E000` (1.0.8)                 | 1.0.8 cartridge owned; emulator-tested      |
+| Arco                         | `arco`                   | `0100E6601ACB6000` / `...6800` (v0, v1.1.0, v1.2.0*) | Switch 1 unified; Switch 2 on earlier port |
 
 Titles are declared in [`games.py`](games.py) and images in
 [`src/launcher/offsets.lua`](src/launcher/offsets.lua). Adding a title is
@@ -145,11 +152,11 @@ one entry in each: the application id, save sizes and save identity, plus a
 profile naming that image's `present`/`got_memcpy` RVAs and SDK offsets.
 There is no per-title Lua, no vendored tree and no fork.
 
-The two save sizes and the identity are not cosmetic. The launcher reads
-the identity at runtime and refuses to use a profile when the identity
-belongs to a *different* known title, which is what keeps one shared
-payload honest if two images ever present similar code signatures;
-`build.py` cross-checks that `games.py` and the profiles agree on it.
+The save sizes determine the archive's metadata; the identity is the
+archive prefix. `build.py` refuses a game with no native image profile and
+cross-checks the prefix and application ID against its profiles. At runtime
+the **executable code signature**, not a save label, selects the image;
+a save identity is not independent proof of which code is running.
 
 ### Ports and credits
 
@@ -163,8 +170,9 @@ of an earlier revision of it. Per-image notes are in
 [`docs/ports/`](docs/ports/).
 
 The renderer and launcher are shared, while window startup remains title
-specific. Balatro and Arco use the shared `conf.lua` to request native
-resolution. Gravity Circuit loads its romfs `conf.lua` before savedata is
+specific. Balatro uses the shared `conf.lua` to request native resolution;
+Arco ships it too, but its shadowing still needs an independent check.
+Gravity Circuit loads its romfs `conf.lua` before savedata is
 mounted; that config disables the window and cannot be shadowed. Its shared
 `main.lua` therefore repairs the nil argument table and opens the known-good
 native-size window (`setMode(0, 0)`) before starting the same console renderer.
@@ -179,14 +187,16 @@ Enter the development shell and build a title's archive:
 
 ```sh
 nix develop -c python3 build.py -o love2d-balatro.zip                            # default
-nix develop -c python3 build.py --game gravity-circuit -o love2d-gravcirc.zip
-nix develop -c python3 build.py --game arco            -o love2d-arco.zip
+nix develop -c python3 build.py --game gravity-circuit      -o love2d-gravcirc-eshop.zip
+nix develop -c python3 build.py --game gravity-circuit-japan -o love2d-gravcirc-japan.zip
+nix develop -c python3 build.py --game arco                 -o love2d-arco.zip
 ```
 
-All three contain the **same payload**; they differ only in the JKSV
-metadata and the save-identity directory the files sit under. The reported
-build fingerprint is therefore identical for every title, which is the
-easiest way to confirm a converged tree.
+All four supported editions contain the **same payload**; they differ
+only in JKSV metadata and, where required, the save-identity directory.
+The two Gravity Circuit editions even share the identity, but have
+**different application IDs and save sizes**. The reported build fingerprint
+is identical across every archive.
 
 Every build validates Lua syntax, runs the Lua and Python suites, and
 cross-checks two things that are stated twice and must agree: the archive
@@ -202,7 +212,8 @@ at each title's declared offsets and decodes the context-restore loads.
 Gravity Circuit's gate also resolves every declared NIFM/socket function RVA
 through the SDK dynamic symbol table, confirms the main `memcpy` GOT import,
 checks its worker timer/sleep exports, resolves the save-mount wrappers to
-their `MountTable` GOT entries, and checks its two main-image signatures.
+their `MountTable` GOT entries, and checks each main-image signature,
+including the Japanese edition's disambiguating `present` tail.
 Balatro's gate checks its missing
 `lj_vm_ffi_call` stub; Arco uses a different path, so that Balatro-specific
 assertion is skipped for Arco. The image tests skip unless you point them at
@@ -211,15 +222,35 @@ your own dumps:
 `sdk.flat.bin` (file offset == virtual address). No dumps are redistributed
 here. Gravity Circuit uses a separate root containing `base/` and `update/`,
 each with `main.flat.bin` and `sdk.flat.bin`; point `LAUNCHER_GC_FLAT_DIR` at
-that root. The exact Gravity Circuit images were extracted from the base and
-1.2.1 update NSPs and are checked as separate profiles.
+that root. The Japanese edition is a distinct application; its tested
+1.0.8 image came from a physical cartridge, but the title ID also appears
+in the Japanese download listing. `LAUNCHER_GC_JAPAN_FLAT_DIR` supplies its
+private flat `main`/SDK pair (and optionally its control metadata). Its SDK
+matches the Western image; its main NSO does not. No dumps are shipped.
+
+An opt-in, private-profile emulator integration runner is described in
+[`docs/EMULATOR-TESTS.md`](docs/EMULATOR-TESTS.md). It requires a vanilla
+title boot before testing the launcher. Both supported Balatro images passed
+its RPC/FTP checks in a Ryujinx-derived emulator; Arco v0 and v1.1.0
+also passed worker-hosted RPC/FTP, the account survey and rebind tests with
+the session-cleanup patch in `tools/ryubing-closed-session.patch`.
+Gravity Circuit's Western v0 code image and the Japanese 1.0.8 image
+recovered from a cartridge also passed worker-hosted RPC/FTP, account
+survey, stress and rebind tests. The cartridge itself was transferred into
+ignored local storage; a shared-launcher **hardware** check on it remains
+outstanding. The Western 1.2.1
+and Arco 1.2.0 updates were not locally rerun. *Arco v1.2.0 remains the
+porter's image claim.* Emulator observations are not hardware verification;
+no copyrighted title content, keys or firmware are shipped.
 
 The archive contains no game profiles or settings: only launcher files, the
 bundled font license, and generated JKSV metadata with a **zero account
 UID**; no personal data is embedded or consulted.
 
-Status-screen renditions like the one at the top are reproducible with
-`nix develop -c python3 tools/screenshot.py`.
+The screenshot above is a cropped **emulator framebuffer**, not a LuaJIT
+rasterization. Reproduce it with a private, provisioned profile, then
+manually inspect the untracked capture before publishing; see
+[`docs/EMULATOR-TESTS.md`](docs/EMULATOR-TESTS.md).
 
 ## Installing on a hacked Switch 1
 

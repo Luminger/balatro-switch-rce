@@ -6,28 +6,39 @@
 -- unhappy ones: a main thread that never answers, a main thread that
 -- answers a request the worker already gave up on, and several clients
 -- with evals parked at the same time.
+---@param T table test harness
+---@param H table test host
+---@return nil
 return function(T, H)
     local ffi = require("ffi")
     local shared_memory = require("launcher.shared_memory")
     local xt = require("launcher.cross_thread")
     local bridge = require("launcher.eval_bridge")
 
+    ---@param capacity integer ring capacity
+    ---@return table producer
+    ---@return table consumer
     local function pair(capacity)
         local region = shared_memory.create(ffi, xt.OVERHEAD + capacity, "pair")
         xt.format(ffi, region, capacity)
         return assert(xt.producer(ffi, region)), assert(xt.consumer(ffi, region))
     end
 
+    ---@param timeout number? default timeout
+    ---@return table rig
     local function rig(timeout)
         local now = 0
         local req_tx, req_rx = pair(16384)
         local rep_tx, rep_rx = pair(16384)
         local fwd = bridge.forwarder({requests = req_tx, replies = rep_rx,
+                                      ---@return number time
                                       clock = function() return now end,
                                       timeout = timeout or 10})
         return {forward = fwd,
                 -- the main-thread end
                 main = {requests = req_rx, replies = rep_tx},
+                ---@param d number elapsed seconds
+                ---@return nil
                 advance = function(d) now = now + d end}
     end
 
@@ -36,6 +47,11 @@ return function(T, H)
         local r = rig()
         local poll = r.forward({chunk = "return 1+1", quota = 5000})
         local seen
+        ---@param chunk string source
+        ---@param quota integer instruction quota
+        ---@return boolean success
+        ---@return integer result
+        ---@return string extra
         local served = bridge.serve(r.main, function(chunk, quota)
             seen = {chunk = chunk, quota = quota}
             return true, 2, "hi"
@@ -52,6 +68,7 @@ return function(T, H)
     end
 
     T.check("a forwarded eval is unsettled until main answers",
+            ---@return boolean settled only after reply
             (function()
                 local r = rig()
                 return r.forward({chunk = "return 1"})() == nil
@@ -61,6 +78,8 @@ return function(T, H)
     do
         local r = rig()
         local poll = r.forward({chunk = "loop()"})
+        ---@return boolean success
+        ---@return table error
         bridge.serve(r.main, function()
             return false, {code = 102, message = "eval quota exceeded",
                            data = {traceback = "tb"}}
@@ -73,9 +92,12 @@ return function(T, H)
     end
 
     T.check("a raised error crosses as a message",
+            ---@return boolean error crosses
             (function()
                 local r = rig()
                 local poll = r.forward({chunk = "x"})
+                ---@return boolean success
+                ---@return string error
                 bridge.serve(r.main, function() return false, "it exploded" end)
                 local s = poll()
                 return s.error.code == 101
@@ -86,7 +108,11 @@ return function(T, H)
     -- turning into null.
     do
         local r = rig()
+        ---@return boolean success
+        ---@return function unencodable result
         local poll = r.forward({chunk = "return function() end"})
+        ---@return boolean success
+        ---@return function result
         bridge.serve(r.main, function() return true, print end)
         local settled = poll()
         T.check("an unencodable result is reported, not silently dropped",
@@ -111,6 +137,7 @@ return function(T, H)
     end
 
     T.check("a per-request timeout overrides the default",
+            ---@return boolean timeout override works
             (function()
                 local r = rig(100)
                 local poll = r.forward({chunk = "return 1", timeout = 2})
@@ -126,6 +153,9 @@ return function(T, H)
         local b = r.forward({chunk = "return 'b'"})
         local c = r.forward({chunk = "return 'c'"})
         -- Main answers all three in one tick, in order.
+        ---@param chunk string source
+        ---@return boolean success
+        ---@return string? result
         local served = bridge.serve(r.main, function(chunk)
             return true, chunk:match("'(%a)'")
         end, 10)
@@ -144,6 +174,9 @@ return function(T, H)
         T.check("the first request times out", first().error.code == 106)
         local second = r.forward({chunk = "return 2"})
         -- Main finally answers both, oldest first.
+        ---@param chunk string source
+        ---@return boolean success
+        ---@return string result
         bridge.serve(r.main, function(chunk)
             return true, chunk == "return 1" and "stale" or "fresh"
         end, 10)
@@ -158,10 +191,16 @@ return function(T, H)
         local r = rig()
         for i = 1, 5 do r.forward({chunk = "return " .. i}) end
         T.check("the per-tick budget is respected",
+                ---@return boolean success
+                ---@return integer result
                 bridge.serve(r.main, function() return true, 0 end, 2) == 2)
         T.check("the rest stay queued for the next tick",
+                ---@return boolean success
+                ---@return integer result
                 bridge.serve(r.main, function() return true, 0 end, 10) == 3)
         T.check("an empty ring serves nothing",
+                ---@return boolean success
+                ---@return integer result
                 bridge.serve(r.main, function() return true, 0 end) == 0)
     end
 
@@ -171,6 +210,9 @@ return function(T, H)
         local big = string.rep("-- padding\n", 500) .. "return 'big'"
         local poll = r.forward({chunk = big})
         local got
+        ---@param chunk string source
+        ---@return boolean success
+        ---@return string result
         bridge.serve(r.main, function(chunk) got = chunk return true, "ok" end)
         T.check("a multi-kilobyte chunk crosses intact",
                 got == big and #got > 5000)
@@ -188,6 +230,7 @@ return function(T, H)
     end
 
     T.check("the forwarder needs both rings",
+            ---@return integer time
             not pcall(bridge.forwarder, {clock = function() return 0 end}))
     T.check("a malformed reply does not become a success",
             bridge.decode("nonsense").error ~= nil)

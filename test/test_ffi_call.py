@@ -2,9 +2,10 @@
 
 What this proves, and what it does not:
 
-  * the gadget bytes launcher/native_call.lua preflights exist at the offsets
-    launcher/offsets.lua names, in BOTH exact SDK images (1.0.1f and 1.0.1o), and
-    the two builds carry byte-identical gadgets;
+  * for whichever exact private image pair is supplied, the offline gadget
+    bytes agree with the declared SDK offsets; production resolves the main
+    and SDK identities once, without per-gadget byte preflight;
+    recognized pairs include Balatro 1.0.1f, 1.0.1o and Arco;
   * main's lj_vm_ffi_call stub really is zero padding, so this bridge is
     answering a real gap and not duplicating a working path;
   * the ACTUAL Lua constructor's memory is replayed through every
@@ -34,15 +35,19 @@ HERE = pathlib.Path(__file__).resolve().parents[1]
 # Flat images of the title's own NSOs (file offset == virtual address). They
 # are not redistributable, so these tests skip unless you point at your own
 # dumps:  LAUNCHER_FLAT_DIR=/path/to/dumps python3 -m unittest ...
-# Expected names, 1.0.1f:  main.flat.bin  sdk.flat.bin
+# Supply one exact main/SDK pair at a time (1.0.1f, 1.0.1o or Arco).
 FLAT_DIR = pathlib.Path(os.environ.get("LAUNCHER_FLAT_DIR", HERE / "dumps"))
 SDK_F = FLAT_DIR / "sdk.flat.bin"
 MAIN_F = FLAT_DIR / "main.flat.bin"
 
 IMAGE_HASHES = {
-    "balatro": (
+    "balatro-1.0.1f": (
         "fb425c806154ad79d244a9b6022e5c10263706a128a1876feaa1c63998e6f2e4",
         "8e3a5e6c1a37f7eee4f3ee9a85dbe4f5144689754c0707a0e592765716cb9674",
+    ),
+    "balatro-1.0.1o": (
+        "ea901c316f140da5ca1e18654d570be8a21f6ff353464b210e66f539d9d1315b",
+        "dd6043375716121e7c4d7e8b284c720f1e883e4cd249fdf66e50fc3113a62b75",
     ),
     "arco": (
         "a4be7b377d2db2a7addfe5be5901b187b31eea17f941e1cb66890c031733a2f1",
@@ -214,11 +219,13 @@ class ExactImageTests(unittest.TestCase):
         self.image = next((name for name, hashes in IMAGE_HASHES.items()
                            if hashes == (sdk_sha, main_sha)), None)
         self.assertIsNotNone(self.image, f"unrecognized exact images: SDK={sdk_sha}, main={main_sha}")
-        self.gadgets = ARCO_GADGETS if self.image == "arco" else GADGETS["1.0.1f-FULL"]
+        self.gadgets = (ARCO_GADGETS if self.image == "arco" else
+                        GADGETS["1.0.1o-FULL" if self.image == "balatro-1.0.1o"
+                                else "1.0.1f-FULL"])
 
     def test_missing_dispatch_stub_is_zero_padding(self):
-        if self.image == "arco":
-            self.skipTest("Arco does not use Balatro's lj_vm_ffi_call stub path")
+        if self.image != "balatro-1.0.1f":
+            self.skipTest("this stub/call-site assertion is specific to the base Balatro main")
         # The gap this bridge exists for: the bl target is 8 zero bytes, and
         # the instruction before it is a ret, the one after a prologue.
         self.assertEqual(self.main[VM_FFI_CALL_STUB:VM_FFI_CALL_STUB + 8], b"\0" * 8)
@@ -232,7 +239,7 @@ class ExactImageTests(unittest.TestCase):
             imm -= 1 << 26
         self.assertEqual(VM_FFI_CALL_SITE + imm * 4, VM_FFI_CALL_STUB)
 
-    def test_gadget_bytes_in_both_builds_and_offsets_table(self):
+    def test_gadget_bytes_in_selected_image_and_offsets_table(self):
         offsets_lua = (HERE / "src/launcher/offsets.lua").read_text()
         lua = (HERE / "src/launcher/native_call.lua").read_text()
         tables = {"Arco": ARCO_GADGETS} if self.image == "arco" else GADGETS
@@ -244,40 +251,33 @@ class ExactImageTests(unittest.TestCase):
                                      f"{build}/{name} missing from offsets.lua")
                     continue
                 expected = bytes.fromhex(SIGNATURES[name])
-                if build == "Arco" or build == "1.0.1f-FULL":
+                if build == "Arco" or build == ("1.0.1o-FULL" if self.image == "balatro-1.0.1o" else "1.0.1f-FULL"):
                     self.assertEqual(self.sdk[off:off + len(expected)], expected,
                                      f"{build}/{name}")
                 # offsets.lua must name the same number for this build
                 self.assertRegex(offsets_lua, rf"(?m)^\s*{name}\s*=\s*0x{off:x},",
                                  f"{build}/{name} missing from offsets.lua")
-        # The accepted byte strings live in the registry's signature library;
-        # native_call.lua declares which keys the chain consumes. Both halves
-        # must be present, or preflight would be checking nothing.
+        # These are OFFLINE oracle bytes only, never duplicated in the
+        # production registry. Every constructor role has a profile RVA.
         for name, sig in SIGNATURES.items():
-            self.assertIn(sig, offsets_lua, f"{name} signature missing from offsets.lua")
+            self.assertNotIn(sig, offsets_lua)
             self.assertRegex(lua, rf'"{name}"', f"{name} missing from native_call CHAIN")
-        # and the recompiled gadgets, whose lists preflight checks one-of
         for name, options in VARIANTS.items():
-            for sig in options:
-                self.assertIn(sig, offsets_lua, f"{name} variant missing from offsets.lua")
             self.assertRegex(lua, rf'"{name}"', f"{name} missing from native_call CHAIN")
             off = self.gadgets[name]
             got = self.sdk[off:off + len(bytes.fromhex(options[0]))].hex()
             self.assertIn(got, options, f"{name} matches no known variant")
-        # exactly one native-call implementation: every module that performs a
-        # native call must route through launcher/native_call.lua, and nothing may
-        # carry its own copy of the chain's gadget signatures.
         modules = sorted((HERE / "src/launcher").glob("*.lua"))
         owners = [m.name for m in modules
                   if SIGNATURES["fiber_switch"] in m.read_text()]
-        self.assertEqual(owners, ["offsets.lua"], "chain bytes must live in one signature registry")
+        self.assertEqual(owners, [], "no runtime module may embed per-gadget signatures")
         for consumer in ("native.lua", "socket.lua", "app.lua"):
             text = (HERE / "src/launcher" / consumer).read_text()
             self.assertNotIn("jank_ffi", text, f"{consumer} must not drive the VM directly")
         # both capture variants share frame 0x30, which the pop-window layout
         # in construct() depends on
         cap = _hexbytes(self.sdk, self.gadgets["fiber_capture"], 0x18)
-        self.assertEqual(cap, "c0023fd6600a00f9f44f42a9f65741a9fd7bc3a8c0035fd6")
+        self.assertEqual(cap, VARIANTS["fiber_capture"][1 if self.image == "balatro-1.0.1o" else 0])
         self.assertIn("fd7bc3a8", cap)          # ldp x29,x30,[sp],#0x30
         self.assertIn("fd7bc3a8", SIGNATURES["fp_capture"])
 
@@ -591,7 +591,8 @@ local ffi = require("ffi")
 local fc = require("launcher.native_call")
 local off = require("launcher.offsets").by_id("balatro-1.0.1f").sdk
 local buf = ffi.new("uint8_t[?]", 0x600000)
-local info = { sdk_base = tonumber(ffi.cast("uintptr_t", buf)), off = off }
+local missing = setmetatable({fiber_switch=false}, {__index=off})
+local info = { sdk_base = tonumber(ffi.cast("uintptr_t", buf)), off = missing }
 local fn, plan = fc.declare(ffi, nil, info, "double", {"double","double"}, 0x1234)
 print("type\t" .. type(fn))
 print("path\t" .. plan.ret.path)
@@ -606,10 +607,9 @@ print("err\t" .. tostring(err))
         self.assertEqual(out["type"], "function")
         self.assertEqual(out["path"], "fp")
         self.assertEqual(out["describe"], "native<0x1234>(double,double)->double")
-        # A bad image must surface as a Lua error from the preflight, never as
-        # a transfer of control.
+        # An incomplete selected profile refuses before native control.
         self.assertEqual(out["raised"], "true")
-        self.assertIn("wrong SDK bytes", out["err"])
+        self.assertIn("no fiber_switch offset", out["err"])
 
 
 if __name__ == "__main__":

@@ -4,12 +4,12 @@ The launcher exposes an unauthenticated JSON-RPC 2.0 server on TCP 9026
 (FTP on 5000, PASV 5001). It is spoken by `launcher_rpc.py` (library) and
 `rpc.py` (CLI) in this repository.
 
-The server normally runs in a worker thread rather than the main one, so
-it keeps answering while the main thread is busy, blocked in a native
-call, or wedged. `ping` reports which: `host` is `"worker"` or `"main"`,
-and `forwards` says whether it can reach the main thread at all. A
-main-thread server is the degraded fallback, and the console's status bar
-marks it with a star.
+The server runs only in a dedicated worker thread, so it keeps answering
+while the main thread is busy, blocked in a native call, or wedged. There
+is no main-thread server and no fallback: a worker that cannot start is a
+reported network error the launcher retries. `ping` reports `host`
+(`"worker"`) and `forwards`, whether it can reach the main thread for a
+`target="main"` eval.
 
 ## Wire
 
@@ -90,9 +90,8 @@ timing-sensitive has to use the server's number, or it tunes for the
 network. `launcher_rpc.BlRpcClient.timed()` returns both, and `rpc.py --time`
 prints them side by side.
 
-`attest` is registered by whichever side serves. A worker-hosted server
-reports `{state, host, build, port, sdk, forwards}`; the in-process
-fallback reports `{state, build, handled, sdk}`.
+`attest` is registered by the worker that serves and reports
+`{state, host, build, port, sdk, forwards}`.
 
 ## Error codes
 

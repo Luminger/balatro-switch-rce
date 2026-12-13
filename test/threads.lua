@@ -1,11 +1,10 @@
--- The thread ledger.
+-- The raw native-thread ledger.
 --
--- Every thread started is a kernel object this process owns, and the
--- failure this guards against is arithmetic rather than exotic: ids are
--- handed out in sequence, so a ledger that outlives its caller's slot
--- buffer writes past the end of it. The ops table is injected, so all of
--- it is checkable here, which is where rules like these are worth
--- checking.
+-- Spawning a kernel thread is hardware-only, but everything that decides
+-- WHETHER and HOW is injected: the svc calls and the scratch memory are
+-- fakes here, so the lifecycle - borrow scheduling, create, pin, start,
+-- join, close, account - is checked offline, which is where a rule like
+-- "a thread that will not join keeps its stack anchored" is worth checking.
 ---@param T table test runner
 ---@param H table harness
 ---@return nil
@@ -13,180 +12,192 @@ return function(T, H)
     local check = T.check
     local threads = require("launcher.threads")
 
-    -- A fake kernel: slots are plain numbers, create stores a tagged
-    -- pointer, and the script decides what each call returns.
+    -- A fake kernel over fake memory. Memory is a plain Lua table of words;
+    -- create hands out ascending handles and writes them through the
+    -- out-pointer, exactly as the svc veneer does.
     ---@param script table?
-    ---@return table ops
+    ---@return table native
+    ---@return table mem
     ---@return table state
     local function fake(script)
         script = script or {}
-        local state = {created = {}, joined = {}, stored = {}, next = 0x315e887000}
-        local ops = {
-            ---@param id integer
+        local words = {}
+        local state = {created = {}, started = {}, pinned = {}, waited = {},
+                       closed = {}, next_handle = 0x100, next_alloc = 0x4000000}
+        local mem = {
+            -- Page-aligned, like launcher.mem: svcCreateThread needs a
+            -- page-aligned stack, which threads.lua relies on mem for.
+            ---@param bytes integer
+            ---@return table block
+            zeroed = function(bytes)
+                local address = state.next_alloc
+                local total = bytes + 0x2000
+                state.next_alloc = address + total + (0x1000 - total % 0x1000) % 0x1000
+                return {address = address, bytes = bytes}
+            end,
+            ---@param address integer
             ---@return integer
-            slot = function(id) return 0x90000 + (id - 1) * 16 end,
-            ---@param slot integer
-            ---@param attr integer
+            r32 = function(address) return words[address] or 0 end,
+            ---@param address integer
+            ---@return integer
+            r64 = function(address) return words[address] or 0 end,
+            ---@param address integer
+            ---@param value integer
+            ---@return nil
+            w32 = function(address, value) words[address] = value end,
+            ---@param address integer
+            ---@param value integer
+            ---@return nil
+            w64 = function(address, value) words[address] = value end,
+        }
+        local native = {
+            ---@param out integer
             ---@param entry integer
             ---@param arg integer
+            ---@param stack_top integer
+            ---@param priority integer
+            ---@param core integer
             ---@return integer
-            create = function(slot, attr, entry, arg)
-                state.created[#state.created + 1] = {slot = slot, entry = entry, arg = arg}
+            create = function(out, entry, arg, stack_top, priority, core)
+                state.created[#state.created + 1] =
+                    {entry = entry, arg = arg, stack_top = stack_top,
+                     priority = priority, core = core}
                 if script.create_result and script.create_result ~= 0 then
                     return script.create_result
                 end
-                state.next = state.next + 0x1000
-                state.stored[slot] = state.next + (script.tag or threads.TAG)
+                local handle = script.zero_handle and 0 or state.next_handle
+                state.next_handle = state.next_handle + 1
+                words[out] = handle
                 return 0
             end,
-            ---@param slot integer
+            ---@param handle integer
             ---@return integer
-            read_slot = function(slot) return state.stored[slot] end,
-            ---@param tagged integer
-            ---@param retval integer
-            ---@return integer
-            join = function(tagged, retval)
-                state.joined[#state.joined + 1] = tagged
-                return script.join_result or 0
+            start = function(handle)
+                state.started[#state.started + 1] = handle
+                return script.start_result or 0
             end,
-            ---@param masked integer
-            ---@return integer
-            try_wait = function(masked) return script.finished and 1 or 0 end,
-            ---@param masked integer
+            ---@param handle integer
             ---@param ideal integer
             ---@param mask integer
             ---@return integer
-            set_core = function(masked, ideal, mask)
-                state.pinned = {masked = masked, ideal = ideal, mask = mask}
-                return script.set_core_result or 0
+            set_core_mask = function(handle, ideal, mask)
+                state.pinned[#state.pinned + 1] = {handle = handle, ideal = ideal, mask = mask}
+                return script.pin_result or 0
+            end,
+            ---@param out_index integer
+            ---@param handles integer
+            ---@param count integer
+            ---@param timeout integer
+            ---@return integer
+            wait_sync = function(out_index, handles, count, timeout)
+                state.waited[#state.waited + 1] = {handles = handles, count = count, timeout = timeout}
+                return script.wait_result or 0
+            end,
+            ---@param handle integer
+            ---@return integer
+            close = function(handle) state.closed[#state.closed + 1] = handle; return 0 end,
+            ---@param out integer
+            ---@param handle integer
+            ---@return integer
+            get_priority = function(out, handle)
+                words[out] = script.priority or 20
+                return script.priority_result or 0
+            end,
+            ---@param out_core integer
+            ---@param out_mask integer
+            ---@param handle integer
+            ---@return integer
+            get_core_mask = function(out_core, out_mask, handle)
+                words[out_core] = script.ideal or 1
+                words[out_mask] = script.mask or 0x3f
+                return script.mask_result or 0
             end,
         }
-        return ops, state
+        return native, mem, state
     end
 
-    -- ------------------------------------------------------- starting
-    local ops, state = fake()
-    local ledger = threads.new(ops, 4)
-    local one = assert(ledger:start(0x40000000, 0x5000, "worker"))
-    check("start passes the frame as the thread argument and longjmp as entry",
-          state.created[1].arg == 0x40000000 and state.created[1].entry == 0x5000)
-    check("the tagged pointer is kept as create stored it",
-          one.tagged % 8 == threads.TAG and one.masked == one.tagged - threads.TAG)
-    check("the ledger counts it as live",
-          ledger:count() == 1 and select(1, ledger:balanced()) == false)
+    local gadgets = {frame_longjmp = 0x5000, svc_exit_thread = 0x5400}
 
-    -- try_wait and the core mask want the ThreadType, which is the block
-    -- without the tag.
-    check("polling asks about the masked pointer", ledger:finished(one) == false)
-    assert(ledger:pin(one, 3))
-    check("pinning uses the masked pointer and a single-core mask",
-          state.pinned.masked == one.masked and state.pinned.mask == 8)
+    -- ----------------------------------------------------- scheduling
+    local native, mem = fake({priority = 20, ideal = 2, mask = 0x3f})
+    local scheduling = assert(threads.scheduling(native, mem))
+    check("scheduling borrows the current thread's priority and ideal core",
+          scheduling.priority == 20 and scheduling.core == 2)
+    local no_ideal = threads.scheduling(fake({priority = 20, ideal = 0xffffffff, mask = 0x3c}))
+    check("no ideal core resolves to the lowest the mask permits",
+          no_ideal.core == 2)
+    local refused = select(2, threads.scheduling(fake({priority_result = 0x44})))
+    check("a refused GetThreadPriority is reported",
+          tostring(refused):find("GetThreadPriority", 1, true))
 
-    -- join takes the TAGGED value, and afterwards the pointer is dead.
+    -- --------------------------------------------------------- spawning
+    local n, m, state = fake({priority = 20, ideal = 1, mask = 0x3f})
+    local sched = assert(threads.scheduling(n, m))
+    local ledger = threads.new(n, m, gadgets, sched)
+    local one = assert(ledger:spawn(0x40000000, "worker"))
+    check("create enters at longjmp with the frame as its argument",
+          state.created[1].entry == gadgets.frame_longjmp
+          and state.created[1].arg == 0x40000000)
+    check("the thread is pinned to the wave's core before it starts",
+          state.pinned[1].handle == one.handle and state.pinned[1].mask == 2 ^ 1
+          and state.started[1] == one.handle
+          and #state.pinned == 1 and #state.started == 1)
+    check("the ledger holds it live with the borrowed priority",
+          one.priority == 20 and ledger:count() == 1
+          and select(1, ledger:report().balanced) == false)
+    local two = assert(ledger:spawn(0x40010000, "worker2"))
+    check("the next thread gets the next priority up for a deterministic order",
+          two.priority == 21)
+
+    -- stacks are page-aligned, distinct, and the stack TOP is handed to create
+    check("each thread is created on its own stack top",
+          state.created[1].stack_top ~= state.created[2].stack_top
+          and state.created[1].stack_top % 0x1000 == 0)
+
+    -- ----------------------------------------------------------- joining
     assert(ledger:join(one))
-    check("join hands back the tagged pointer",
-          state.joined[1] % 8 == threads.TAG)
-    check("a joined thread keeps no pointer to be reused as an identity",
-          one.tagged == nil and one.masked == nil and one.joined == true)
-    check("and the ledger balances", select(1, ledger:balanced()) == true)
+    check("join waits on the handle then closes it",
+          state.waited[1].count == 1 and state.closed[1] == 0x100
+          and one.joined == true and one.handle == 0)
+    assert(ledger:join(two))
+    check("the ledger balances once every thread is joined",
+          ledger:report().balanced and ledger:count() == 0)
 
-    -- ---------------------------------------------------- slot accounting
-    -- Ids are reused once joined, so N concurrent threads need N slots.
-    local reuse = threads.new(fake(), 2)
-    local a = assert(reuse:start(0x1000, 0x5000))
-    local b = assert(reuse:start(0x2000, 0x5000))
-    local none, none_why = reuse:start(0x3000, 0x5000)
-    check("a ledger refuses to exceed the slots its caller allocated",
-          none == nil and tostring(none_why):find("all 2 are in use", 1, true))
-    assert(reuse:join(a))
-    local c = assert(reuse:start(0x4000, 0x5000))
-    check("a joined thread's slot is reused rather than growing the buffer",
-          c.id == a.id)
-    check("slot addresses stay inside the allocated range",
-          c.slot == 0x90000 + (c.id - 1) * 16 and c.id <= 2)
+    -- -------------------------------------------------------- failures
+    local fn, fm, fstate = fake({priority = 20, ideal = 1, mask = 0x3f, create_result = 0x59})
+    local fl = threads.new(fn, fm, gadgets, assert(threads.scheduling(fn, fm)))
+    local bad, why = fl:spawn(0x40000000)
+    check("a failed create is reported and counted, nothing started",
+          bad == nil and tostring(why):find("svcCreateThread", 1, true)
+          and fl:report().failed == 1 and #fstate.started == 0)
 
-    -- ------------------------------------------------------- refusals
-    local failing = threads.new(fake{create_result = 0xdead}, 2)
-    local nope, nope_why = failing:start(0x1000, 0x5000)
-    check("a failed create is reported and the slot released",
-          nope == nil and tostring(nope_why):find("create failed", 1, true)
-          and failing.failed == 1 and #failing.free == 2)
+    local pn, pm = fake({priority = 20, ideal = 1, mask = 0x3f, pin_result = 0x60})
+    local pl = threads.new(pn, pm, gadgets, assert(threads.scheduling(pn, pm)))
+    local pinbad, pinwhy = pl:spawn(0x40000000)
+    check("a failed pin closes the handle and never starts the thread",
+          pinbad == nil and tostring(pinwhy):find("SetThreadCoreMask", 1, true))
 
-    -- A pointer without the tag means the contract changed: join would
-    -- refuse it and try_wait would get something misaligned.
-    local untagged = threads.new(fake{tag = 0}, 2)
-    local wrong, wrong_why = untagged:start(0x1000, 0x5000)
-    check("an untagged thread pointer stops the start",
-          wrong == nil and tostring(wrong_why):find("lacks the expected tag", 1, true)
-          and untagged.failed == 1)
+    local wn, wm = fake({priority = 20, ideal = 1, mask = 0x3f, wait_result = 0xea01})
+    local wl = threads.new(wn, wm, gadgets, assert(threads.scheduling(wn, wm)))
+    local held = assert(wl:spawn(0x40000000))
+    local joined, joinwhy = wl:join(held)
+    check("a join that times out keeps the thread owned, not freed",
+          joined == false and tostring(joinwhy):find("WaitSynchronization", 1, true)
+          and wl:count() == 1 and held.handle ~= 0)
+    check("join_all reports a thread that would not exit",
+          select(2, wl:join_all()) ~= nil)
 
-    local foreign = threads.new(fake(), 2)
-    local other = threads.new(fake(), 2)
-    local owned = assert(other:start(0x1000, 0x5000))
-    check("a ledger refuses to join a thread it does not own",
-          pcall(foreign.join, foreign, owned) == false)
-
-    -- --------------------------------------------------- losing a thread
-    -- A join that fails leaves a thread the kernel may still own. It is
-    -- dropped from tracking so a later sweep does not retry it, counted as
-    -- lost, and its slot is NOT returned to the pool - handing that slot
-    -- to a new thread would let create overwrite a live block.
-    local lossy = threads.new(fake{join_result = 0xbad}, 3)
-    local x = assert(lossy:start(0x1000, 0x5000, "x"))
-    local y = assert(lossy:start(0x2000, 0x5000, "y"))
-    local ok, why = lossy:join_all()
-    check("join_all reports every failure, not just the first",
-          ok == nil and tostring(why):find("x:", 1, true)
-          and tostring(why):find("y:", 1, true))
-    local report = lossy:report()
-    check("lost threads are counted and their slots withheld",
-          report.lost == 2 and report.outstanding == 0 and report.free == 1)
-    check("and the ledger never looks balanced again",
-          report.balanced == false and select(1, lossy:balanced()) == false)
-
-    -- join_all on a healthy ledger clears it.
-    local clean = threads.new(fake(), 3)
-    assert(clean:start(0x1000, 0x5000))
-    assert(clean:start(0x2000, 0x5000))
-    check("join_all releases everything it owns",
-          clean:join_all() == true and clean:count() == 0
-          and select(1, clean:balanced()) == true)
-    -- Gadget resolution, gated. An image that does not declare these has no
-    -- threads at all: entering a thread at another image's address is not a
-    -- failure that returns, it is a wild jump.
-    do
-        local ffi = require("ffi")
-        local offsets = require("launcher.offsets")
-        local service = require("launcher.service")
-        local profile = offsets.by_id("balatro-1.0.1o")
-        local SPAN = 0x5e0000
-        local image = ffi.new("uint8_t[?]", SPAN)
-        ffi.fill(image, SPAN, 0)
-        local sdk_base = tonumber(ffi.cast("uintptr_t", image))
-        for _, key in ipairs(threads.GADGET_KEYS) do
-            local want = service.unhex(offsets.signature(key)[1])
-            ffi.copy(image + profile.sdk[key], want, #want)
-        end
-        local info = {sdk_base = sdk_base, off = profile.sdk}
-        local gadgets = assert(threads.gadgets(ffi, info))
-        local all = true
-        for _, key in ipairs(threads.GADGET_KEYS) do
-            if gadgets[key] ~= sdk_base + profile.sdk[key] then all = false end
-        end
-        check("every thread gadget resolves to its gated address", all)
-
-        -- One byte wrong is a different image, or the wrong offset.
-        local at = image + profile.sdk.thread_create
-        at[0] = at[0] + 1
-        local refused, why = threads.gadgets(ffi, info)
-        check("an altered gadget refuses the whole set", refused == nil
-              and tostring(why):find("thread_create", 1, true))
-        at[0] = at[0] - 1
-
-        local absent, absent_why = threads.gadgets(ffi, {sdk_base = sdk_base, off = {}})
-        check("an image declaring no thread gadgets has no threads",
-              absent == nil and absent_why ~= nil)
-        check("an unresolved image is refused", threads.gadgets(ffi, nil) == nil)
-    end
-
+    -- ------------------------------------------------- gadget resolution
+    local ffi = require("ffi")
+    local registry = require("launcher.offsets")
+    local profile = registry.by_id("balatro-1.0.1o")
+    local resolved = assert(threads.gadgets(ffi, {sdk_base = 0x40000000, off = profile.sdk}))
+    check("every thread gadget resolves to its profiled address",
+          resolved.svc_create_thread == 0x40000000 + profile.sdk.svc_create_thread
+          and resolved.frame_longjmp == 0x40000000 + profile.sdk.frame_longjmp)
+    local omitted = setmetatable({svc_create_thread = false}, {__index = profile.sdk})
+    local absent, absent_why = threads.gadgets(ffi, {sdk_base = 0x40000000, off = omitted})
+    check("an undeclared svc stub refuses the whole set",
+          absent == nil and tostring(absent_why):find("svc_create_thread", 1, true))
+    check("an unresolved image is refused", threads.gadgets(ffi, {}) == nil)
 end

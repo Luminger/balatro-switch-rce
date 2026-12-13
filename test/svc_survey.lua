@@ -1,4 +1,6 @@
 -- Offline gates for the REPL-only Balatro SVC survey. No real SVC is executed.
+---@param T table test harness
+---@return nil
 return function(T)
     local check = T.check
     local ffi = require("ffi")
@@ -10,6 +12,7 @@ return function(T)
 
     local old_bl, old_love = rawget(_G, "__LAUNCHER"), rawget(_G, "love")
     rawset(_G, "__LAUNCHER", {info = {version = "not-1.0.1o", sdk_base = 1}})
+    ---@return nil
     rawset(_G, "love", {ffi = {raw = ffi, declare = function() error("not called") end}})
     check("unknown title image refused before reading code memory",
           survey.run("cpu"):find("REFUSED", 1, true) ~= nil)
@@ -22,10 +25,15 @@ return function(T)
     end
     rawset(_G, "__LAUNCHER", {info = {version = "1.0.1o-FULL", sdk_base = base}})
     local calls = 0
+    ---@param ret string return type
+    ---@param args string[] argument types
+    ---@param target integer native address
+    ---@return function callable
     love.ffi.declare = function(ret, args, target)
         calls = calls + 1
         check("mocked SVC uses exact stub address and ABI", ret == "int32_t"
               and #args == 0 and target == base + 0x168ba4)
+        ---@return integer core number
         return function() return 3 end
     end
     check("positive stub-byte gate invokes one native call",

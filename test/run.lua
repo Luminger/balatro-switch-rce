@@ -3,6 +3,10 @@ package.path = "src/?.lua;src/?/init.lua;" .. package.path
 
 local H = require("test.harness")
 local T = {checks=0, failures=0}
+---@param name string
+---@param condition any
+---@param detail any?
+---@return nil
 function T.check(name, condition, detail)
     T.checks=T.checks+1
     if condition then print("  ok   "..name)
@@ -21,7 +25,7 @@ end
 -- prove it: a suite that only passes in one order is testing its own order.
 local FILES = {"main_boot", "log_console", "resolution", "native_core", "native_ffi",
                       "socket", "services", "worker", "rpc_host", "sync", "lock", "locked_filesystem", "cross_thread", "eval_bridge", "protocol", "app_network", "awake",
-                      "svc_survey", "savedata", "mounts", "service", "domain", "filesystem", "frames", "threads", "accounts", "save_install", "payloads"}
+                      "svc_survey", "savedata", "mounts", "service", "domain", "filesystem", "frames", "frames_ctx", "threads", "thread_demo", "accounts", "save_install", "payloads"}
 if os.getenv("BL_TEST_ORDER") == "reverse" then
     for i = 1, math.floor(#FILES / 2) do
         FILES[i], FILES[#FILES - i + 1] = FILES[#FILES - i + 1], FILES[i]

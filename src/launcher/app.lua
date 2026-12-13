@@ -59,16 +59,9 @@ end
 local function status()
     local ip = M.net and M.net.ip or nil
     if M.state=="serving" and ip then
-        -- A dagger marks RPC served from the main thread: it works, but
-        -- it is the degraded mode, and that should be visible on the
-        -- console rather than buried in the log.
-        -- A star marks a service still served from the main thread: it
-        -- works, but it is the degraded mode and should be visible on the
-        -- console rather than buried in the log.
-        local rmark = M.rpc_worker and "" or "*"
-        local fmark = M.ftp_worker and "" or "*"
-        return ("RPC %s:%d%s    FTP %s:%d%s"):format(ip,REPL_PORT,rmark,
-                                                    ip,FTP_PORT,fmark)
+        -- Both services always run in their own worker VMs, so there is no
+        -- degraded-mode marker to show: the endpoints are the status.
+        return ("RPC %s:%d    FTP %s:%d"):format(ip,REPL_PORT,ip,FTP_PORT)
     end
     local label = LABEL[M.state] or M.state:upper()
     if M.state=="ui-only" then
@@ -92,21 +85,6 @@ end
 -- operator could act on.
 local LOUD = {connect=true, disconnect=true, transfer=true,
               error=true, reject=true, timeout=true}
-
----@param tag string service prefix the lines are logged under, e.g. "FTP"
----@return fun(kind: string, detail: any) sink an on_event sink for launcher.services
-local function events(tag)
-    ---@param kind string event name; only the ones in LOUD reach the log
-    ---@param detail any stringified onto the line when present
-    ---@return nil
-    return function(kind, detail)
-        if not LOUD[kind] then return end
-        local method = kind == "error" and log.error or
-                       (kind == "reject" or kind == "timeout") and log.warn or
-                       kind == "transfer" and log.success or log.info
-        method(tag, kind .. " " .. tostring(detail or ""))
-    end
-end
 
 ---@param message string why startup could not finish
 ---@return boolean ok always false; it is the caller's return value
@@ -138,50 +116,31 @@ local function worker_status(facility,line)
     method(facility,line)
 end
 
--- Everything environment-specific about the RPC server lives here, so the
--- same options table can be handed to a worker-hosted server later: the
--- only parts that will not cross a thread boundary are the ones that close
--- over the main-thread M (eval_env and attest), and those become channel
--- round-trips when RPC moves into its own thread.
----@return table opts options for launcher.rpc, as services.rpc takes them
-local function rpc_options()
-    local rpc_event=events("RPC")
-    return {
-        ---@param entry table the request record: seq and method
-        ---@param event string stage name, appended to "rpc-"
-        ---@return nil
-        on_stage=function(entry, event)
-            log.stage("rpc-" .. event,
-                ("seq=%d method=%s"):format(entry.seq, tostring(entry.method)))
-        end,
-        on_event=rpc_event,
-        ---@param out string[] collects whatever the evaluated chunk prints
-        ---@return table env chunk environment, falling through to _G
-        eval_env=function(out)
-            ---@param ... any values the chunk printed, tab-joined into one line
-            ---@return nil
-            local env={__LAUNCHER=M,print=function(...)
-                local parts={}
-                for i=1,select("#",...) do
-                    parts[#parts+1]=tostring(select(i,...))
-                end
-                out[#out+1]=table.concat(parts,"\t")
-            end}
-            setmetatable(env,{__index=_G})
-            return env
-        end,
-        dispatch={
-            ---@return table reply state, build identity, requests handled, sdk base
-            attest=function()
-                return {result={state=M.state,
-                    build=require("launcher.fingerprint").compute(),
-                    handled=M.rpc and M.rpc.handled or 0,
-                    sdk=M.info and M.info.sdk_base or 0}}
-            end,
-        }}
+-- The environment a forwarded main-target eval runs in. RPC itself is
+-- served only in its worker VM; this is the one piece that must execute on
+-- the main thread, because the chunk inspects live main-thread state.
+---@param out string[] collects whatever the evaluated chunk prints
+---@return table env chunk environment, falling through to _G
+local function main_eval_env(out)
+    ---@param ... any values the chunk printed, tab-joined into one line
+    ---@return nil
+    local env={__LAUNCHER=M,print=function(...)
+        local parts={}
+        for i=1,select("#",...) do
+            parts[#parts+1]=tostring(select(i,...))
+        end
+        out[#out+1]=table.concat(parts,"\t")
+    end}
+    setmetatable(env,{__index=_G})
+    return env
 end
 
--- Explain a worker that would not start.
+-- Explain a worker that would not start. A worker that fails is a network
+-- error, not a cue to serve from the main thread: there is no main-thread
+-- server. The one state this project cannot recover from over the network
+-- is "no RPC and no FTP", so a failure is reported loudly and the launcher
+-- retries, rather than quietly losing the recovery property the worker
+-- exists for.
 --
 -- The step-by-step transcript is collected rather than logged while a
 -- worker is coming up, because a healthy start is worth one line and
@@ -202,38 +161,23 @@ local function report_worker_failure(tag, why, lines)
     end
 end
 
--- Start RPC in its own thread, falling back to this one.
---
--- The worker is preferred because main blocks: for any native call it
+-- Start RPC in its own thread. There is no main-thread server to fall back
+-- to: the worker is mandatory because main blocks for any native call it
 -- makes, for a console repaint, and indefinitely if the research tooling
 -- wedges it. A recovery channel that shares that fate is not one.
 --
--- The fallback exists for a different reason. "No RPC and no FTP" is the
--- one state this project cannot recover from over the network - the save
--- would have to be re-pushed over hardware - so a worker that will not
--- start degrades loudly to an in-process server instead of leaving the
--- console unreachable.
+-- Every supported image declares the native-call chain and the ordering,
+-- timer and thread offsets a worker needs; an image that did not would
+-- already have been refused at resolve. The worker's own timer calibration
+-- and arbiter bind are the real native-call exercise, and their failure is
+-- reported. nil here is a network error the caller retries, not a downgrade.
 ---@param ffi table the LuaJIT ffi module
 ---@param info launcher.resolve.image resolved image the worker is pinned to
 ---@param socket table socket adapter, as services.adapter built it
----@param _unused any? nothing is passed here; the call site hands over three
----@return table? host rpc_host worker handle; nil means serve from this thread
-local function start_rpc(ffi, info, socket, _unused)
+---@return table? host rpc_host worker handle; nil is a failure to report
+local function start_rpc(ffi, info, socket)
     if not (love.thread and love.thread.newThread) then
-        log.warn("RPC", "love.thread unavailable; serving from the main thread")
-        return nil
-    end
-    -- Starting a worker means READING IMAGE MEMORY: byte-gating the timer
-    -- gadget, and scanning the SDK text for a barrier. Neither is safe
-    -- against a base that is not really this image - it is a fault, not an
-    -- error, and pcall does not catch it. The launcher's existing rule is
-    -- that the boot path never touches image memory (launcher.save_commit is lazy
-    -- for exactly this reason), so the discriminator is whether the native
-    -- bridge has ALREADY been used successfully in this process. By this
-    -- point the socket layer has made real calls through it on hardware;
-    -- in a host-side harness with a stubbed base it never has.
-    if not require("launcher.native_call").ready then
-        log.warn("RPC", "native bridge unproven; serving from the main thread")
+        log.error("RPC", "love.thread unavailable; cannot host the RPC worker")
         return nil
     end
     ---@return table? host
@@ -278,11 +222,7 @@ local function start_rpc(ffi, info, socket, _unused)
         return nil
     end
     if not host then
-        -- Degradation is logged loudly: a console serving RPC from the
-        -- main thread still works, but it loses the property the worker
-        -- exists for, and that must never be silent.
         report_worker_failure("RPC", why or "unavailable", lines)
-        log.warn("RPC", "serving from the main thread; no recovery if main blocks")
         return nil
     end
     log.stage("rpc-worker", ("port=%d hz=%.0f"):format(REPL_PORT,
@@ -299,22 +239,19 @@ local function start_rpc(ffi, info, socket, _unused)
 end
 
 
--- Start FTP in its own thread, falling back to this one.
---
--- Unlike RPC, this worker brings a SECOND filesystem writer into
--- existence, and two concurrent writers crash this port's PhysFS. So the
--- worker only starts if a two-party lock could be established, and main
--- immediately puts its own log and stage writes behind the same lock. If
--- either half fails, FTP stays in this thread, where there is only one
--- writer and the question does not arise.
+-- Start FTP in its own thread. Like RPC there is no main-thread server;
+-- unlike RPC this worker brings a SECOND filesystem writer into existence,
+-- and two concurrent writers crash this port's PhysFS. The worker only
+-- starts once a two-party lock is established, and main immediately puts
+-- its own log and stage writes behind the same lock. A failure here is a
+-- reported network error, not a single-writer main-thread service.
 ---@param ffi table the LuaJIT ffi module
 ---@param info launcher.resolve.image resolved image the worker is pinned to
 ---@param socket table socket adapter, as services.adapter built it
----@return table? host ftp_host worker handle; nil means serve from this thread
+---@return table? host ftp_host worker handle; nil is a failure to report
 local function start_ftp(ffi, info, socket)
-    if not (love.thread and love.thread.newThread) then return nil end
-    if not require("launcher.native_call").ready then
-        log.warn("FTP", "native bridge unproven; serving from the main thread")
+    if not (love.thread and love.thread.newThread) then
+        log.error("FTP", "love.thread unavailable; cannot host the FTP worker")
         return nil
     end
     ---@return table? host
@@ -353,7 +290,6 @@ local function start_ftp(ffi, info, socket)
     end
     if not host then
         report_worker_failure("FTP", why or "unavailable", lines)
-        log.warn("FTP", "serving from the main thread")
         return nil
     end
     -- From here main is no longer the only writer. Its log and stage
@@ -368,11 +304,11 @@ local function start_ftp(ffi, info, socket)
     return host
 end
 
--- Run one tick of the worker-hosted RPC from the main thread.
+-- Pump the worker-hosted FTP from the main thread.
 --
--- Two jobs, both bounded: answer whatever main-target evals the worker has
--- forwarded, and drain its status channel so worker lines reach the
--- console log. Neither may run unbounded - this is the thread that draws.
+-- Two jobs, both bounded: drain its status channel so worker lines reach
+-- the console log, and notice if it stopped. Neither may run unbounded -
+-- this is the thread that draws.
 ---@param host table the ftp_host worker handle
 ---@return nil
 local function service_ftp_worker(host)
@@ -380,7 +316,7 @@ local function service_ftp_worker(host)
     ---@return nil
     ftp_host.drain_status(host, function(line)
         -- The worker reports events; only ones worth reading reach the log,
-        -- in the same shape whether FTP is worker- or main-thread hosted.
+        -- the worker reports events; only ones worth reading reach the log.
         local kind, detail = line:match("^EV (%S+) ?(.*)$")
         if kind then
             if LOUD[kind] then
@@ -395,12 +331,13 @@ local function service_ftp_worker(host)
         end
     end)
     if host.stopped then
-        log.warn("FTP", "worker stopped; unavailable until the next rebind")
-        -- Main is the only writer again, so the lock is no longer needed
-        -- and keeping it would mean blocking on a partner that is gone.
+        log.warn("FTP", "worker stopped; requesting a service rebind")
+        -- Keep the host anchored until reconnect() has recorded it as a
+        -- retiring worker. Dropping it here advertises a dead FTP endpoint
+        -- forever if no unrelated focus/IP event triggers a rebind.
         log.set_filesystem(nil)
         M.locked_fs = nil
-        M.ftp_worker = nil
+        M.dead_worker_reason = "FTP worker stopped"
     end
 end
 
@@ -416,8 +353,8 @@ local function service_rpc_worker(host)
         worker_status("RPC", line)
     end)
     if host.stopped then
-        log.warn("RPC", "worker stopped; unavailable until the next rebind")
-        M.rpc_worker = nil
+        log.warn("RPC", "worker stopped; requesting a service rebind")
+        M.dead_worker_reason = "RPC worker stopped"
         return
     end
     require("launcher.eval_bridge").serve(
@@ -431,7 +368,7 @@ local function service_rpc_worker(host)
             local fn, err = loadstring(chunk, "@main-eval")
             if not fn then return false, {code = 100, message = tostring(err)} end
             local out = {}
-            local env = rpc_options().eval_env(out)
+            local env = main_eval_env(out)
             if setfenv then setfenv(fn, env) end
             local ok, value = pcall(fn)
             if not ok then
@@ -475,50 +412,27 @@ local function start_network(ffi, info)
     -- VM actually serves it: binding twice would leave a listener owned
     -- by nobody, and a leaked listener holds its port until the process
     -- really restarts.
-    local fds, order={}, {}
+    -- Both services run ONLY in their own worker VMs, which bind their own
+    -- listeners. This thread binds nothing: there is no main-thread server.
     socket.phase=nil
-    local deps={io=socket:transport(), fs=love.filesystem,
-                rpc=require("launcher.rpc"), ftp=require("launcher.ftp_server")}
     ---@return nil
     local built, err=pcall(function()
-        -- RPC prefers its own thread; see start_rpc for why, and for why
-        -- the in-process path is still here. The worker binds the RPC port
-        -- inside its own VM, so this thread binds it ONLY when the worker
-        -- did not start - binding it twice would leave a listener owned by
-        -- nobody, and a leaked listener holds its port until the process
-        -- really restarts.
         M.rpc_worker=start_rpc(ffi,info,socket)
-        if not M.rpc_worker then
-            local rpc_fd, rpc_why=socket:listener(REPL_PORT)
-            assert(rpc_fd, "RPC listener: "..tostring(rpc_why))
-            fds.rpc=rpc_fd
-            order[#order+1]=rpc_fd
-            M.rpc=services.rpc(deps,rpc_fd,rpc_options())
-        end
+        assert(M.rpc_worker, "RPC worker did not start")
         M.ftp_worker=start_ftp(ffi,info,socket)
-        if not M.ftp_worker then
-            local ftp_fd, ftp_why=socket:listener(FTP_PORT)
-            assert(ftp_fd, "FTP listener: "..tostring(ftp_why))
-            local pasv_fd, pasv_why=socket:listener(PASV_PORT)
-            assert(pasv_fd, "PASV listener: "..tostring(pasv_why))
-            fds.ftp, fds.pasv=ftp_fd, pasv_fd
-            order[#order+1]=ftp_fd
-            order[#order+1]=pasv_fd
-            M.ftp=services.ftp(deps,fds,{ip=socket.ip, passive_port=PASV_PORT,
-                                         on_event=events("FTP")})
-        end
+        assert(M.ftp_worker, "FTP worker did not start")
     end)
     if not built then
         if M.rpc_worker then rpc_host.stop(M.rpc_worker,"startup failed") end
-        M.rpc_worker=nil
-        services.unbind(socket,order)
-        log.error("NET", "server construction: "..tostring(err))
-        return false
+        if M.ftp_worker then ftp_host.stop(M.ftp_worker,"startup failed") end
+        M.rpc_worker,M.ftp_worker=nil,nil
+        log.set_filesystem(nil)
+        M.locked_fs=nil
+        return startup_error("server construction: "..tostring(err))
     end
-    M.rpc_fd,M.ftp_fd,M.pasv_fd=fds.rpc,fds.ftp,fds.pasv
-    M.listeners=order
-    -- Each service owns its own ready event, regardless of whether it runs
-    -- on main or a worker. NET names only their shared listener state.
+    M.listeners={}
+    -- Each service owns its own ready event, served from its own worker.
+    -- NET names only their shared listener state.
     log.success("RPC", ("ready %s:%d"):format(socket.ip or "?",REPL_PORT))
     log.success("FTP", ("ready %s:%d / PASV :%d"):format(
         socket.ip or "?",FTP_PORT,PASV_PORT))
@@ -645,10 +559,8 @@ local function halt_network(why)
     if M.ftp_worker then ftp_host.stop(M.ftp_worker,"server stopped") end
     M.rpc_worker,M.ftp_worker=nil,nil
     log.set_filesystem(nil)
-    services.close_server(M.rpc,"server stopped")
-    services.close_server(M.ftp,"server stopped")
-    services.unbind(M.net,M.listeners)
-    M.rpc,M.ftp,M.listeners=nil,nil,nil
+    M.locked_fs=nil
+    M.listeners=nil
     M.state="network-error"
 end
 
@@ -677,11 +589,9 @@ local function reconnect(reason)
     -- leaving, and the lock's own deadline would turn every log line into
     -- a timeout.
     log.set_filesystem(nil)
+    M.locked_fs=nil
     M.retire_deadline=love.timer.getTime()+RETIRE_SECONDS
-    services.close_server(M.rpc,"network resume")
-    services.close_server(M.ftp,"network resume")
-    services.unbind(M.net,M.listeners)
-    M.rpc,M.ftp,M.rpc_fd,M.ftp_fd,M.pasv_fd,M.listeners=nil,nil,nil,nil,nil,nil
+    M.listeners=nil
     M.state="connecting"
     M.recovering,M.net_pending,M.net_pending_logged=true,true,false
     M.net_retry=love.timer.getTime()+0.1
@@ -809,38 +719,23 @@ function M.tick(dt)
         elseif not M.net_pending then M.state="network-error";log.phase("app:network-error") end
     end
     if M.state~="serving" then return end
-    local rstatus
+    -- Each service runs in its own worker VM; this thread only pumps the
+    -- status drain and the forwarded main-target eval. A failure on THIS
+    -- side is the bridge, not the worker's socket, so the service keeps
+    -- serving while the error is logged.
     if M.rpc_worker then
         local rok,why=pcall(service_rpc_worker,M.rpc_worker)
-        if not rok then
-            -- The worker owns its own socket; a failure on THIS side is
-            -- the bridge, not the service, so RPC keeps serving.
-            log.error("RPC", "main-side service error: "..tostring(why))
-        end
-    elseif M.rpc then
-        local rok
-        rok,rstatus=pcall(M.rpc.step,M.rpc)
-        if not rok then halt_network("RPC: "..tostring(rstatus));return end
+        if not rok then log.error("RPC", "main-side service error: "..tostring(why)) end
     end
-    local fstatus
     if M.ftp_worker then
         local fok,why=pcall(service_ftp_worker,M.ftp_worker)
         if not fok then log.error("FTP", "main-side service error: "..tostring(why)) end
-    elseif M.ftp then
-        local fok
-        fok,fstatus=pcall(M.ftp.step,M.ftp)
-        if not fok then halt_network("FTP: "..tostring(fstatus));return end
     end
-    local bad_listener=(type(rstatus)=="string" and rstatus:find("^accept:")) or
-                       (type(fstatus)=="string" and fstatus:find("^accept:"))
-    M.io_errors=bad_listener and ((M.io_errors or 0)+1) or 0
-    if M.io_errors>=3 then reconnect("repeated listener errors");return end
-    for _,entry in ipairs({{"RPC",rstatus},{"FTP",fstatus}}) do
-        local facility,message=entry[1],entry[2]
-        if type(message)=="string" and
-           (message:find("error",1,true) or message:find("invalid",1,true)) then
-            log.error(facility,message)
-        end
+    if M.dead_worker_reason then
+        local reason=M.dead_worker_reason
+        M.dead_worker_reason=nil
+        reconnect(reason)
+        return
     end
 end
 

@@ -57,20 +57,18 @@ if not ok_boot then fatal("bootstrap: " .. tostring(worker)) return end
 ---@class launcher.ftp_worker.config
 ---@field sdk_base integer nnSdk's base address in this process
 ---@field off string chunk returning the offsets table, compiled in this VM
----@field signatures string chunk returning resolved gadget signatures
 ---@field version string? nnSdk version main resolved
 ---@field port integer control port
 ---@field passive_port integer data port
 ---@field ip string the address PASV advertises to clients
 ---@field build_id string
 ---@field timer_hz number ticks per second of the generic timer
----@field barrier_offset integer? override for the barrier stub
 ---@field lock_address integer shared memory holding the two-party lock
 ---@field lock_timeout number? seconds before a refused lock fails an op
 ---@field idle_sleep number? seconds to sleep when the server has no work
 
 local cfg, why = worker.receive_config(ctl,
-    {"sdk_base", "off", "signatures", "sleep_bytes", "port", "passive_port", "ip", "build_id",
+    {"sdk_base", "off", "port", "passive_port", "ip", "build_id",
      "timer_hz", "lock_address"})
 if not cfg then fatal("config: " .. tostring(why)) return end
 ---@cast cfg launcher.ftp_worker.config
@@ -98,8 +96,7 @@ local mods, mod_why = worker.load_modules(read_module, {
 if not mods then fatal("modules: " .. tostring(mod_why)) return end
 
 local info = {sdk_base = cfg.sdk_base, version = cfg.version or "1.0.1o-FULL",
-              off = assert(loadstring(cfg.off, "@worker/off"))(),
-              signatures = assert(loadstring(cfg.signatures, "@worker/signatures"))()}
+              off = assert(loadstring(cfg.off, "@worker/off"))()}
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
                      build_id = cfg.build_id,
@@ -134,7 +131,7 @@ local bound, sync_why = mods["launcher.sync"].bind(ffi, {
     ---@return table plan
     declare = function(ret, args, address)
         return ffi_call.declare(ffi, victim, info, ret, args, address)
-    end}, info, {barrier_offset = cfg.barrier_offset})
+    end}, info)
 if not bound then fatal("sync primitives: " .. tostring(sync_why)) return end
 
 local lock_region = mods["launcher.shared_memory"].attach(ffi, cfg.lock_address,

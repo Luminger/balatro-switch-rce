@@ -46,7 +46,7 @@ if not ok_boot then fatal("bootstrap: " .. tostring(worker)) return end
 
 -- ------------------------------------------------------------- configure
 local cfg, why = worker.receive_config(ctl,
-    {"sdk_base", "off", "signatures", "sleep_bytes", "port", "build_id",
+    {"sdk_base", "off", "port", "build_id",
      "eval_request", "eval_reply", "ring_capacity", "timer_hz"})
 if not cfg then fatal("config: " .. tostring(why)) return end
 say(("config port=%d sdk=0x%x"):format(cfg.port, cfg.sdk_base))
@@ -76,8 +76,7 @@ local info = {sdk_base = cfg.sdk_base, main_base = cfg.main_base,
               app_id = cfg.app_id, identity = cfg.identity,
               profile = cfg.profile,
               version = cfg.version or "1.0.1o-FULL",
-              off = assert(loadstring(cfg.off, "@worker/off"))(),
-              signatures = assert(loadstring(cfg.signatures, "@worker/signatures"))()}
+              off = assert(loadstring(cfg.off, "@worker/off"))()}
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
                      build_id = cfg.build_id, timer_hz = cfg.timer_hz,
@@ -98,7 +97,7 @@ end
 
 -- The clock and the sleep, since love.timer does not exist here. Binding
 -- this also proves the bridge works in THIS VM before anything depends on
--- it: the gadgets are byte-gated and the timer must actually advance.
+-- it: this worker must observe an advancing clock before serving requests.
 -- The timer frequency is measured by main and passed in: it differs
 -- between consoles (19.2 MHz on Switch 1, 31.25 MHz here) and a wrong
 -- value silently scales every timeout this worker enforces.
@@ -122,31 +121,21 @@ do
     ---@return function callable
     local bound, sync_why = sync.bind(ffi, {declare = function(ret, args, address)
         return ffi_call.declare(ffi, victim, info, ret, args, address)
-    end}, info, {barrier_offset = cfg.barrier_offset})
-    if not bound then
-        -- Not fatal: without ordering primitives the main-target eval path
-        -- is unavailable, but a worker that can still serve worker-target
-        -- evals is exactly the recovery channel this exists to provide.
-        say("WARN no sync primitives (" .. tostring(sync_why)
-            .. "); main-target evals unavailable")
-    else
-        local deps = {barrier = bound.barrier, wake = bound.wake,
-                      wait = bound.wait}
-        local req = shared_memory.attach(ffi, cfg.eval_request,
-                               cross_thread.OVERHEAD + cfg.ring_capacity)
-        local rep = shared_memory.attach(ffi, cfg.eval_reply,
-                               cross_thread.OVERHEAD + cfg.ring_capacity)
-        local tx = cross_thread.producer(ffi, req, deps)
-        local rx = cross_thread.consumer(ffi, rep, deps)
-        if tx and rx then
-            forwarder = eval_bridge.forwarder{requests = tx, replies = rx,
-                                             clock = timing.now,
-                                             timeout = cfg.eval_timeout or 15}
-            say("eval bridge attached")
-        else
-            say("WARN eval rings unusable; main-target evals unavailable")
-        end
-    end
+    end}, info)
+    if not bound then fatal("sync primitives: " .. tostring(sync_why)) return end
+    local deps = {barrier = bound.barrier, wake = bound.wake,
+                  wait = bound.wait}
+    local req = shared_memory.attach(ffi, cfg.eval_request,
+                           cross_thread.OVERHEAD + cfg.ring_capacity)
+    local rep = shared_memory.attach(ffi, cfg.eval_reply,
+                           cross_thread.OVERHEAD + cfg.ring_capacity)
+    local tx = cross_thread.producer(ffi, req, deps)
+    local rx = cross_thread.consumer(ffi, rep, deps)
+    if not (tx and rx) then fatal("eval rings unusable") return end
+    forwarder = eval_bridge.forwarder{requests = tx, replies = rx,
+                                     clock = timing.now,
+                                     timeout = cfg.eval_timeout or 15}
+    say("eval bridge attached")
 end
 
 -- -------------------------------------------------------------- serving

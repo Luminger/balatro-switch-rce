@@ -6,6 +6,9 @@
 -- write past the buffer, a zero or duplicate UID. The service side is a
 -- scripted session, because what matters there is the request bytes and
 -- which handles get closed.
+---@param T table test harness
+---@param H table test host
+---@return nil
 return function(T, H)
     local check = T.check
     local ffi = require("ffi")
@@ -15,14 +18,8 @@ return function(T, H)
 
     local profile = offsets.by_id("balatro-1.0.1o")
     local sdk_off = profile.sdk
-    local SPAN = 0x1a4000
-    local image = ffi.new("uint8_t[?]", SPAN)
-    ffi.fill(image, SPAN, 0)
+    local image = ffi.new("uint8_t[16]")
     local sdk_base = tonumber(ffi.cast("uintptr_t", image))
-    for _, key in ipairs(accounts.OFFSET_KEYS) do
-        local bytes = service.unhex(offsets.signature(key)[1])
-        ffi.copy(image + sdk_off[key], bytes, #bytes)
-    end
     local info = {sdk_base = sdk_base, off = sdk_off, profile = profile.id,
                   app_id = profile.app_id}
 
@@ -32,14 +29,24 @@ return function(T, H)
     -- A stand-in for the two SDK wrappers. `plan` decides what they report.
     local plan = {count = 2, listed = 2, uids = {UID_A, UID_B},
                   count_result = 0, list_result = 0, overrun = false}
+    ---@param _ any unused return type
+    ---@param _ any unused argument types
+    ---@param address integer native address
+    ---@return function callable
     local call = {declare = function(_, _, address)
         if address == sdk_base + sdk_off.account_user_count then
+            ---@param out cdata count output
+            ---@return integer? result code
             return function(out)
                 if plan.count == nil then return nil end
                 out[0] = plan.count
                 return plan.count_result
             end
         elseif address == sdk_base + sdk_off.account_list_users then
+            ---@param out cdata count output
+            ---@param buffer cdata UID output
+            ---@param capacity integer UID capacity
+            ---@return integer result code
             return function(out, buffer, capacity)
                 out[0] = plan.listed
                 for i, uid in ipairs(plan.uids) do
@@ -108,19 +115,23 @@ return function(T, H)
     check("an image declaring no account offsets has no account listing",
           none == nil and tostring(none_why):find("account_user_count", 1, true))
 
-    local saved = image[sdk_off.account_list_users]
-    image[sdk_off.account_list_users] = 0x00
-    local gated, gated_why = accounts.list(ffi, call, info)
-    image[sdk_off.account_list_users] = saved
-    check("an image whose account code differs is refused",
-          gated == nil and tostring(gated_why):find("account_list_users code", 1, true))
+    local omitted = setmetatable({account_list_users=false},{__index=sdk_off})
+    local gated, gated_why = accounts.list(ffi, call,
+        {sdk_base=sdk_base,off=omitted})
+    check("a profile missing account list offset refuses listing",
+          gated == nil and tostring(gated_why):find("account_list_users", 1, true))
 
     -- --------------------------------------------------- the save survey
     -- A scripted session: it records what was asked and hands back what the
     -- script says, so the request bytes and the handle discipline are what
     -- is under test.
+    ---@param script table command replies
+    ---@return table session
     local function scripted(script)
         local s = {asked = {}, closed = {}, open = {}}
+        ---@param name string service name
+        ---@return integer? handle
+        ---@return string? reason
         s.connect = function(name)
             s.asked[#s.asked + 1] = {connect = name}
             if script.refuse_connect == name then return nil, name .. " refused" end
@@ -128,6 +139,12 @@ return function(T, H)
             s.open[h] = true
             return h
         end
+        ---@param handle integer session handle
+        ---@param command integer command ID
+        ---@param input string? request body
+        ---@param opts table? request options
+        ---@return table? reply
+        ---@return string? reason
         s.call = function(handle, command, input, opts)
             s.asked[#s.asked + 1] = {handle = handle, command = command,
                                      input = input, opts = opts}
@@ -138,6 +155,11 @@ return function(T, H)
             return {result = answer.result or 0, out = answer.out or "",
                     moves = answer.moves or {}, copies = {}}
         end
+        ---@param handle integer session handle
+        ---@param command integer command ID
+        ---@param path string filesystem path
+        ---@return table? reply
+        ---@return string? reason
         s.call_path = function(handle, command, path)
             s.asked[#s.asked + 1] = {handle = handle, command = command, path = path}
             local answer = script[command]
@@ -145,6 +167,8 @@ return function(T, H)
             return {result = answer.result or 0, out = answer.out or "",
                     moves = {}, copies = {}}
         end
+        ---@param handle integer session handle
+        ---@return boolean closed
         s.close = function(handle)
             s.closed[#s.closed + 1] = handle
             s.open[handle] = nil

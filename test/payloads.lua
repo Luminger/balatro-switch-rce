@@ -3,11 +3,16 @@
 -- at a console they cannot see, so "it parses" is not enough: the contract
 -- (returns a spec table, declares a name, has a callable run) and the
 -- actual execution are both checked here.
+---@param T table test harness
+---@param H table test host
+---@return nil
 return function(T, H)
     local check = T.check
     local payload = require("launcher.payload")
 
     -- The launcher table a payload is entitled to see.
+    ---@param info table? resolved image
+    ---@return nil
     local function serving(info)
         rawset(_G, "__LAUNCHER", {state = "serving", info = info,
                                   ffi = require("ffi")})
@@ -15,10 +20,14 @@ return function(T, H)
 
     -- Same wrapper as launcher_rpc.payload_chunk: a function body, so a
     -- payload needs no quoting and keeps its own line numbers.
+    ---@param path string payload path
+    ---@return table? spec
+    ---@return string? reason
     local function load_payload(path)
         local fh = io.open(path, "rb")
         if not fh then return nil, "unreadable: " .. path end
         local source = fh:read("*a"); fh:close()
+        ---@return table spec
         local chunk, err = loadstring("local spec = (function()\n" .. source
                                       .. "\nend)()\nreturn spec", "@" .. path)
         if not chunk then return nil, err end
@@ -45,6 +54,7 @@ return function(T, H)
     local bad, why = payload.invoke("not a table")
     check("a non-table payload is refused", bad == nil
           and tostring(why):find("did not return a table", 1, true) ~= nil)
+    ---@return nil
     bad, why = payload.invoke({run = function() end})
     check("a payload with no name is refused", bad == nil
           and tostring(why):find("no `payload` name", 1, true) ~= nil)
@@ -54,6 +64,7 @@ return function(T, H)
 
     -- Pushed into a worker (no launcher table), a payload must refuse
     -- rather than answer from a state that only resembles the launcher.
+    ---@return string result
     bad, why = payload.invoke({payload = "x", run = function() return "ran" end})
     check("without a launcher state a payload refuses to run", bad == nil
           and tostring(why):find("no launcher state", 1, true) ~= nil)
@@ -61,6 +72,9 @@ return function(T, H)
     serving(nil)
     local seen
     local ok = payload.invoke({payload = "x", args = nil,
+                               ---@param ctx table payload context
+                               ---@param args table arguments
+                               ---@return string result
                                run = function(ctx, args) seen = {ctx, args}; return "ran" end},
                               {"one", "two"})
     check("on the main thread the payload runs with ctx and args",

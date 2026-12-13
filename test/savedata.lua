@@ -3,10 +3,15 @@
 -- so it is tested as a pure function over both listing shapes, and the
 -- local walk is tested for the one thing that can silently ruin it:
 -- love.filesystem merges savedata with the romfs game source.
+---@param T table|{check: fun(string, any, any?): nil}
+---@param H table
+---@return nil
 return function(T, H)
     local check = T.check
     local savedata = require("launcher.savedata")
 
+    ---@param spec [string, integer?, boolean?][]
+    ---@return launcher.savedata.entry[]
     local function entries(spec)
         local out = {}
         for _, e in ipairs(spec) do

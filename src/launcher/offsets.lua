@@ -1,9 +1,9 @@
--- Exact-image offsets, one profile per recovered image. ASLR bases are resolved
+-- Image-selected offsets, one profile per recovered build. ASLR bases are resolved
 -- at runtime; an unfamiliar image is rejected before dereferencing a guessed
 -- base. The Switch 1 title running in Switch 2 compatibility mode MAY retain
 -- these bytes, but the native Switch 2 release has not been recovered.
 --
--- Selection is by code signature in declared order (see resolve.lua), never
+-- Selection is by main and SDK identity anchors in resolve.lua, never
 -- by the version string: a Switch 1 title in Switch 2 compatibility mode can
 -- report different metadata while loading the EXACT same image. `versions`
 -- is therefore a hint for the log and for tests, not a key.
@@ -13,128 +13,10 @@
 -- that absence is the capability check, not an equality test on some
 -- unrelated gadget address.
 
-local bytes = require("launcher.bytes")
-
 local M = {}
 
--- ===================== shared signature library =====================
---
--- Expected code bytes, keyed by the gadget or stub a module asks for. These
--- are properties of the compiled code, not of an address, so images that
--- ship the same gadget share one entry and nothing is duplicated per image.
---
--- Every entry is a LIST of accepted encodings. A gadget that was recompiled
--- between builds therefore widens by one string instead of by a looser
--- check, and each profile still has to name the address where its own
--- encoding lives. The modules declare WHICH keys they need (see
--- native_call.lua's CHAIN); this table declares WHAT each one must contain.
-
-M.signatures = {
-    -- ldp x2..x15, x18..x29, x30 from ctx+0x100, d0..d31 from ctx+0x110,
-    -- x16=ctx+0xf8, x0/x1=ctx+0, mov sp,x16, ret
-    ctx_restore = { "020c41a9041442a9061c43a9082444a90a2c45a90c3446a90e3c47a9124c49a914544aa9165c4ba918644ca91a6c4da91c744ea91e8040f90004516d020c526d0414536d061c546d0824556d0a2c566d0c34576d0e3c586d1044596d124c5a6d14545b6d165c5c6d18645d6d1a6c5e6d1c745f6d1e0041fd1f0441fd107c40f9000440a91f020091c0035fd6" },
-    -- the save counterpart: stp x0..x29 pairs, str x30 at +0xf0,
-    -- mov x1,sp; str x1,[x0,#0xf8]; str x30,[x0,#0x100]; stp d0,d1,[x0,#0x110]
-    ctx_save = { "000400a9020c01a9041402a9061c03a9082404a90a2c05a90c3406a90e3c07a9104408a9124c09a914540aa9165c0ba918640ca91a6c0da91c740ea91e7800f9e1030091017c00f91e8000f90004116d" },
-    -- ldr x8,[x8,#0x30]; blr x8; mov w0,wzr; str d0,[x19]; epilogue
-    fp_capture = { "081940f900013fd6e0031f2a600200fdf44f42a9f50b40f9fd7bc3a8c0035fd6" },
-    -- complete consumed range, not a prefix: the final SP restore
-    -- and RET must match, or a positive preflight would still enter a chain
-    -- that cannot return
-    fiber_switch = { "ffc303d1020080d2e24f00a9f45701a9f65f02a9f86703a9fa6f04a9fc7705a9fe0b06a9e8a703adeaaf04adecb705adeebf06ade2030091020000f9220040f95f000091e04f40a9f45741a9f65f42a9f86743a9fa6f44a9fc7745a9fe3340f9e8a743adeaaf44adecb745adeebf46adffc30391c0035fd6" },
-    -- x0..x7 pop window and its RET
-    fiber_pop_gp = { "e00740a9e20f41a9e41742a9e61f43a9fd7b44a9ff4301911f2003d5c0035fd6" },
-    -- BC_FUNCC tail thunk. The movz constants differ between SDK
-    -- builds, so ports add their encodings here rather than loosening a gate
-    thunk_ptr = { "000c40f90207805203018052080040f9040d40f980001fd6" },
-    -- integer-return capture, recompiled between builds:
-    -- blr x22 (1.0.1f) or blr x21 (1.0.1o)
-    fiber_capture = {
-        "c0023fd6600a00f9f44f42a9f65741a9fd7bc3a8c0035fd6",
-        "a0023fd6600a00f9f44f42a9f65741a9fd7bc3a8c0035fd6",
-    },
-    -- the zero-result launderer: two compilations, identical contract
-    -- (x1 from ctrl+0x38, callee from ctrl+0x48, x0 from ctrl+0x50)
-    launder = {
-        "fd7bbea9f30b00f9fd030091a00100b4011c40f9f30300aa410100b4682640f9080100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd6",
-        "fd7bbea9f30b00f9fd030091011c40f9f30300aa810100b4682640f9480100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd620008012",
-    },
-    -- `dmb ish; ret`, located by scan because an ordinary
-    -- compiler-emitted sequence carries no meaning in its position
-    barrier = { "bf3b03d5c0035fd6" },
-    -- `svc #0x34; ret` - svcWaitForAddress
-    svc_wait = { "810600d4c0035fd6" },
-    -- `svc #0x35; ret` - svcSignalToAddress
-    svc_signal = { "a10600d4c0035fd6" },
-    -- Arco nnSdk 14.3.1.0 exports compile these SDK functions differently
-    -- from the Balatro image. These are exact prefixes at the exported RVA.
-    -- Per-profile overrides below keep these encodings out of other gates.
-    -- the Find prologue that proves the SDK build
-    save_find = { "e20301aae10300aa405400f000c0219134f41414" },
-    -- the Commit prologue that proves the function
-    save_commit = { "fd7bbda9f65701a9f44f02a9fd030091" },
-    -- GetSelfController head
-    auto_sleep_getter = { "f0290090115a45f9" },
-
-    -- sm GetServiceHandle wrapper: the whole prologue and both exit paths,
-    -- because a mis-selected neighbour here would hand out a live handle
-    svc_get_service = { "fd7bbea9f44f01a9fd030091f30300aa020100b4280040395f0400f181050054ed031faaeb031faaea031faa05000014ed031faaeb031faaea031faae8031f2ae9031faaec031faaee031faaef031faae803082a6b010daa74d03bd5490109aa690109aa08010caa280108aac9010faa080109aa290280d24900c0f2892200a948500090009d45b9cd6f0094a0000034680200b9f44f41a9fd7bc2a8c0035fd6280280d22800c0f20800f0f2880200f908048052880a00b988824129680200b9f44f41a9fd7bc2a8c0035fd6290440395f0c00f129dd78d3030100542a0840395f0c00f14abd70d301010054ed031faaeb031faad4ffff17ed031faaeb031faaea031faad0ffff172b0c40395f1400f16c9d68d3e30000542b1040395f1400f16b7d60d3c1000054ed031faac7ffff17ed031faaeb031faac4ffff172d1440395f1c00f1ae5d58d3030100542d1840395f1c00f1ad3d50d3a0f7ff542f1c4039ef1d48d3bbffff17ed031faab8ffff17" },
-    -- svcSendSyncRequestWithUserBuffer wrapper
-    svc_send_sync = { "fd7bbfa9fd030091e80302aa027c409269d03bd53f0101eba0000054e00301aae10308aa6874009403000014e00302aa637400940854001229c09e521f01096b68418b524800a0720001801afd7bc1a8c0035fd6" },
-    -- `svc #0x16; ret` - svcCloseHandle
-    svc_close_handle = { "c10200d4c0035fd6" },
-    -- nn::account::GetUserCount
-    -- nn::os LightEvent: the blocking wait a role parks on, and the
-    -- signal that releases every parked role at once. A frame is a
-    -- linear chain and cannot poll, so this is the only way a role's
-    -- schedule can start from a shared moment rather than from
-    -- whenever its own thread happened to begin.
-    light_event_init = { "280080525f04007108040039e8179f1a3f000072080000394800805208119f1a080400b9c0035fd6" },
-    light_event_wait = { "ff0301d1fd7b01a9f65702a9f44f03a9fd430091f30300aa6846403848050034350080521400809236409f5268fedf88c80100351b0000141f2003d51f2003d5e00313aa4100805222008052e30314aa93d90094085400121f01166be106005468fedf88e80100341f050071a0feff541f090071610400541f2003d51f2003d568fe5f881f090071610100547ffe088888ffff352b0000141f2003d51f2003d568fe5f888800003575fe0888a8ffff35e4ffff175f3f03d568fedf8868fdff35f8ffff172800805269fedf882901003569fe5f888900003568fe0988a9ffff35090000145f3f03d569fedf8829ffff343f050071800000543f0900712002005498c8129403008092e00313aa410080522200805262d900940854001229409f521f01096be0000054a0c31fb8a0000034a01300d187cf1294e00b00b9e0000035bf3b03d5f44f43a9f65742a9fd7b41a9ff030191c0035fd6e02300917dcf1294" },
-    light_event_signal = { "ff0301d1fd7b01a9f65702a9f44f03a9fd430091f30300aa68464038e80200345400805235409f52bf3b03d5680240b9c80100341f05007101050054e00313aa410080522200805223008052eed90094085400121f01156b80feff542200001474fe0888c804003468fe5f88a8ffff345f3f03d5edffff17550080521400801236409f52bf3b03d5680240b9e80100341f05007121020054e00313aa2100805222008052e303142ad7d90094085400121f01166b80feff540f0000141f2003d575fe0888c801003468fe5f88a8ffff345f3f03d5ecffff171f09007100010054f8c81294e00b00b9a0000034e0230091f0cf1294a0c31fb8c0000035f44f43a9f65742a9fd7b41a9ff030191c0035fd6a01300d1e7cf1294" },
-    light_event_clear = { "08100091bf3b03d51f2003d51f2003d509fd5f883f090071a10000541ffd098889ffff35bf3b03d5c0035fd65f3f03d5bf3b03d5c0035fd6" },
-    light_event_finalize = { "1f040039c0035fd6" },
-
-    account_user_count = { "fd7bbea9f30b00f9fd030091f30300aa7c2c1194080040f9a1730091081140f900013fd680000034f30b40f9fd7bc2a8c0035fd6a81f40b9680200b9f30b40f9fd7bc2a8c0035fd6" },
-    -- nn::account::ListAllUsers. The SDK builds the output C descriptor
-    -- itself, which is why listing goes through this wrapper rather than
-    -- hand-rolled account IPC
-    account_list_users = { "ff0303d1fd7b09a9f55300f9f44f0ba9fd430291f503022af40301aaf30300aa542c1194e803009109018052a14300d1a8273fa9080040f9081940f900013fd6c0000034f44f4ba9f55340f9fd7b49a9ff030391c0035fd6e82740a9080109aabf7f3fa9880400b4e82741a9080109aac80200b4e82742a9080109aaa80200b4e82743a9080109aa880200b4e82744a9080109aa680200b4e82745a9080109aa480200b4e82746a9080109aa280200b4e82747a9080109aa1f0100f1e80080520805881a0c000014280080520a000014480080520800001468008052060000148800805204000014a800805202000014c8008052bf060071cb0400541f01156bea03152a09b1951abf06007161000054eb031faa15000014eb031faa4c797f928d420091ee030091af4300d11f2003d57f0109eb70050091d1410091d2318f9a1f0209eb6b09009130328f9a514a40a9ce810091b1493fa9114240a97f010cebb14182a861feff544a0100366aed7cd3ec0300917f0109eb8c010a8ba94300d18a020a8b8931899a2b2540a94b2500a9e0031f2a680200b9f44f4ba9f55340f9fd7b49a9ff030391c0035fd6" },
-
-    -- nn::os::CreateThread. Returns a TAGGED pointer on this
-    -- image, block|7, so an 8-alignment assertion on the result is wrong here
-    thread_create = { "ff4302d1fd7b04a9f92b00f9f85f06a9f65707a9f44f08a9fd030191f50303aaf60302aaf40301aaf30300aa810000b5e0230091f4230091ee000094881e40b91f050071480d005401010054882240b91f050071c80c0054882640b9081500511f7d0071480c0054880240f9d80280521f0540f1e30b0054092d4092a90b00b5980a40f91f2f40f2210b0054971640f9d70000b48f9212941f0017ea800a0054880240f9980a40f91f0100f1090088522900a0723901889af80000b401648152000180525ba51294f70300aa000100b550000014210740910000825255a51294800900b4f70300aa18044091e0820c91e1031f2aff22067902008152ff4a0c39ff620c3927861294881e40b9ff7e1ca91f050071ffea00f9a1000054882640b9890480522501084b040000145195129434a31294e503002a1f2003d521070010e00317aae20317aae30318aae40319aa1892129420060035981640f9d80000b45c9212940200188a01008012e00317aa44a31294080a8052f6561ca9e8460c3928008052e8420c39881a40b91f05007161010054e00317aaae02009400010034f803002ae00317aaff420c39f5911294e00317aa578a12940e000014e00317aaf4420c914704009472030094e84e208be00317aa144100f9fa911294e80a40b2f8031f2a680200f902000014d8028052e003182af44f48a9f65747a9f92b40f9f85f46a9fd7b44a9ff430291c0035fd678018052f7ffff1778018052e5ffff17" },
-    -- nn::os::WaitThread; a joined thread pointer is dead and is
-    -- not an identity afterwards
-    thread_join = { "e803202a1f0940f261020054fd7bbea9f44f01a9fd030091f30301aa14f07d92d49412941f0014eba001005488420c914a008052097d5f083f050071810100540a7d0b088bffff352a0080526a01003612000014c0028052c0035fd660048052f44f41a9fd7bc2a8c0035fd6ea031f2a5f3f03d53f0100373f110071e1010054a90080520a7d5f085f11007141010054097d0a088affff35e00314aae10313aabc030094e0031f2af44f41a9fd7bc2a8c0035fd65f3f03d5c0028052f44f41a9fd7bc2a8c0035fd6" },
-    -- nn::os::DestroyThread
-    thread_exit = { "fd7bbea9f30b00f9fd030091f30300aaf494129468d03bd5493d00b029810f9108f140f91f0100f1041149fac000005408054039090840b2081d00121f4101712001809ae803202a1f0940f28100005408f07d9209494c394900003599851294006107912100805213e900f945891294" },
-    -- the entry point a frame thread starts at: it restores a
-    -- whole saved register state, which is what makes a frame a frame
-    frame_longjmp = { "135040a9155841a9176042a9196843a91b7044a91d7845a9023440f95f0000910824476d0a2c486d0c34496d0e3c4a6d3f00007120149f1ac0031fd6" },
-    -- x8 = *table; pops the next table and two arguments
-    frame_load_table = { "a80240f90041348bf44f42a9f50b40f9fd7bc3a8c0035fd6" },
-    -- calls (*(x8 + 0x70))(x25, x21, x20, x19) and pops the next
-    -- step's state - which is why the call target sits at table + 0x80
-    frame_call4 = { "e00319aae10315aae20314aae30313aae7031faa083940f900013fd6f44f4ea9f6574da9f85f4ca9fa674ba9fd7b4aa9ffc30391c0035fd6" },
-    -- *x19 = x0, then returns into the next step
-    frame_save_result = { "600200f9f30b40f9fd7bc2a8c0035fd6" },
-    -- nn::os::TryWaitThread; unmaps the alias stack when it
-    -- reports the thread has exited
-    thread_try_wait = { "484f00f0e10300aa084141f900c10391accf1214" },
-    -- nn::os::SleepThread, in nanoseconds
-    thread_sleep = { "b0cf1214" },
-    -- nn::os::GetSystemTick, for measuring without a native call
-    -- per sample
-    system_tick = { "20e03bd5c0035fd6" },
-    -- memcpy's body, which a frame's dynamic argument copies through. The
-    -- address was declared without a signature, so the gate refused it -
-    -- correctly, since it fails closed - and every frame that needs a
-    -- dynamic argument lost its copy without anything saying why. Read off
-    -- the running image at the declared address, per SDK build.
-    memcpy = { "ec0301cb8a0940924b000aeb69040054",
-               "e80301cb0a0940925f0102eb62040054" },
-}
+-- Only the main and SDK identity anchors in each profile's `expect`
+-- are compared at boot. Gadget addresses are profile RVAs, not patterns.
 
 -- ===================== per-image profiles =====================
 
@@ -181,6 +63,15 @@ local GRAVITY_CIRCUIT_SDK = {
     svc_close_handle = 0x158ab8,
     svc_wait = 0x158bf0,
     svc_signal = 0x158bf8,
+    -- Raw svc #n;ret veneers for native threads. nn::os::CreateThread hangs
+    -- in its own bookkeeping when driven this way; svcCreateThread does not.
+    svc_create_thread = 0x158a00,
+    svc_start_thread = 0x158a18,
+    svc_exit_thread = 0x158a20,
+    svc_get_priority = 0x158a30,
+    svc_get_core_mask = 0x158a50,
+    svc_set_core_mask = 0x158a70,
+    svc_wait_sync = 0x158ac8,
     light_event_init = 0x123800,
     light_event_signal = 0x123840,
     light_event_wait = 0x1239d0,
@@ -188,17 +79,17 @@ local GRAVITY_CIRCUIT_SDK = {
     light_event_finalize = 0x123830,
     auto_sleep_getter = 0x1acb00,
 
-    -- Image-matched thread lifecycle entries and reusable frame helpers.
-    thread_create = 0x128140,
-    thread_join = 0x128550,
-    thread_try_wait = 0x128530,
-    thread_exit = 0x1589f8,
+    -- Reusable frame helpers; native threads use the raw svc veneers above.
     frame_longjmp = 0x5b5534,
     frame_load_table = 0x4adec,
     frame_save_result = 0x18b8b0,
+    -- Does not depend on the missing four-arg call4 epilogue. The partial
+    -- ctx_restore used with these skips x18/x19; see launcher.frames_ctx.
+    frame_ctx_loader = 0x56f260,
+    frame_ctx_partial = 0x567304, -- after ctx_restore's x18/x19 load
+    frame_capture64 = 0x8fad4,
 
-    -- The profile's SDK text size bounds the light-event service scan.
-    sdk_scan_limit = 0x5dc540,
+    barrier = 0x1239bc, -- dmb ish; ret in the identified GC SDK
 
     -- JankFFI gadgets (from SDK .text)
     thunk_ptr = 0x8962c,
@@ -210,6 +101,7 @@ local GRAVITY_CIRCUIT_SDK = {
     fiber_switch = 0x12ee80,
     fiber_pop_gp = 0x3ba524,
     fiber_capture = 0x31d6c,
+    fiber_capture_callee = 22,
 
     -- Full-ABI gadgets for ffi_call.lua
     ctx_restore = 0x5672e4,
@@ -247,7 +139,7 @@ local ARCO_SDK = {
     fcntl = 0x147840,
     sock_error = 0x147a60,
 
-    -- JankFFI gadgets (verified by byte-signature scan of arco_sdk.bin).
+    -- JankFFI addresses recovered from Arco's pinned SDK image.
     thunk_ptr = 0x8b1ac,
     launder = 0x76410,
     launder_arg1 = 0x38,
@@ -257,15 +149,24 @@ local ARCO_SDK = {
     fiber_switch = 0x135cd4,
     fiber_pop_gp = 0x3aba24,
     fiber_capture = 0x32d3c,
+    fiber_capture_callee = 22,
 
-    -- nn::os timing entries in the Arco 14.3.1.0 SDK.
+    -- nn::os timing entries in the Arco 16.2.6 SDK.
     thread_sleep = 0x12fd90,
     system_tick = 0x12fc00,
 
-    -- Cross-thread address-arbiter stubs and the bounded barrier scan.
+    -- Cross-thread address-arbiter stubs and the profiled barrier RVA.
     svc_wait = 0x15f2d8,
     svc_signal = 0x15f2e0,
-    sdk_scan_limit = 0x5e78e0,
+    barrier = 0x12b004, -- same exact location in Arco and Balatro f SDKs
+    -- Raw svc #n;ret veneers for native threads (nn::os CreateThread hangs).
+    svc_create_thread = 0x15f0e8,
+    svc_start_thread = 0x15f100,
+    svc_exit_thread = 0x15f108,
+    svc_get_priority = 0x15f118,
+    svc_get_core_mask = 0x15f138,
+    svc_set_core_mask = 0x15f158,
+    svc_wait_sync = 0x15f1b0,
 
     -- Full-ABI gadgets for ffi_call.lua.
     ctx_restore = 0x56ee74,
@@ -291,29 +192,17 @@ local ARCO_SDK = {
     account_user_count = 0x199740,
     account_list_users = 0x1997d0,
 
-    -- Thread entry points are Arco's nn::os wrappers / nnos veneers.
-    thread_create = 0x12f6e0,
-    thread_join = 0x12faf0,
-    thread_try_wait = 0x12fad0,
-
-    -- Frame chain gadgets verified by exact SDK byte search.
+    -- Frame chain RVAs recovered from the pinned SDK image.
     frame_longjmp = 0x5c4534,
     frame_load_table = 0x4bbc8,
     frame_call4 = 0x343df8,
     frame_call_target = 0x78,
     frame_save_result = 0x1922c0,
-    -- SVC ExitThread; the frame's final x0 is safely ignored by this
-    -- non-returning kernel exit primitive.
-    thread_exit = 0x15f0e0,
 }
 
--- One recovered image. `sdk`, `expect` and `signatures` are this image's own
--- and are never read for another: resolve.lua copies the selected profile's
--- tables into the resolved image the native modules are held to.
---
--- A field a profile omits is a feature that image does not have. `signatures`
--- is present only where a port ships an encoding the shared library does not
--- accept, and `versions` is empty where there is no version file to read.
+-- One recovered image. `sdk` and the two identity anchors in `expect` are
+-- specific to this profile. A missing offset means the feature is absent;
+-- `versions` is empty where there is no version file to read.
 ---@class launcher.offsets.profile
 ---@field id string             profile id, e.g. "balatro-1.0.1o"
 ---@field game string           game key, e.g. "balatro"; cross-checked against games.py
@@ -325,8 +214,7 @@ local ARCO_SDK = {
 ---@field mod0 integer          RVA of the main module's MOD0 header
 ---@field got_memcpy integer    RVA of the main module's memcpy GOT slot
 ---@field sdk table             the image's nnSdk offsets, by key
----@field expect table?         expected code bytes at present and memcpy, by key
----@field signatures table?     per-image accepted encodings REPLACING the shared list
+---@field expect table?         expected code bytes at present/memcpy, plus optional present tail
 
 ---@type launcher.offsets.profile[]
 M.profiles = {
@@ -375,6 +263,7 @@ M.profiles = {
             fiber_switch = 0x13d3b4,
             fiber_pop_gp = 0x3d9e54,
             fiber_capture = 0x34db0,
+            fiber_capture_callee = 21,
 
             -- Full-ABI pair for launcher.native_call: sets/saves x0..x7 + d0..d7 + SP,
             -- plus the only clean post-blr d0 spill in this image. Gadgets are
@@ -384,18 +273,20 @@ M.profiles = {
             ctx_save = 0x5e1830,
             fp_capture = 0x5ddd08,
 
-            -- Cross-thread primitives: `svc #n; ret` stubs. Only this image
-            -- has them recovered, so worker threads are unavailable on
-            -- 1.0.1f and the host falls back to serving on the main thread.
+            -- Cross-thread `svc #n; ret` stubs and profiled barrier.
             svc_wait = 0x168d1c,
             svc_signal = 0x168d24,
-            -- How far the `dmb ish; ret` scan may read. Sized to this
-            -- image's text; a limit from a larger image would read off the
-            -- end of a smaller mapping.
-            sdk_scan_limit = 0x601a40,
+            barrier = 0x132664, -- dmb ish; ret in the pinned 1.0.1o SDK
+            -- Raw svc veneers for native threads (nn::os CreateThread hangs).
+            svc_create_thread = 0x168b2c,
+            svc_start_thread = 0x168b44,
+            svc_exit_thread = 0x168b4c,
+            svc_get_priority = 0x168b5c,
+            svc_get_core_mask = 0x168b7c,
+            svc_set_core_mask = 0x168b9c,
+            svc_wait_sync = 0x168bf4,
 
-            -- Durable stage records: the Find signature proves the build;
-            -- Commit is the call on this exact image.
+            -- Durable stage records use this selected SDK's Find/Commit RVAs.
             save_find = 0xaaf10,
             save_commit = 0xa3e30,
             save_mount_head = 0xb35870,
@@ -422,14 +313,10 @@ M.profiles = {
 
             -- Native worker frames: a chain of SDK calls executed with no
             -- interpreter in the loop. See launcher/frames.lua.
-            thread_create = 0x142180,
-            thread_join = 0x142480,
-            thread_exit = 0x142410,
             frame_longjmp = 0x5511b4,
             frame_load_table = 0x4e094,
             frame_call4 = 0x359b88,
             frame_save_result = 0x19bcc0,
-            thread_try_wait = 0x137110,
             thread_sleep = 0x137100,
             system_tick = 0x137240,
         },
@@ -488,10 +375,11 @@ M.profiles = {
 
             -- Same-invocation fiber switch, x0..x7 GP pop, x0 capture.
             -- Consumed by launcher/native_call.lua's chain.
-            -- ffi_call.lua validates the full consumed code bytes.
+            -- Offline exact-SDK replay checks their consumed instructions.
             fiber_switch = 0x135cd4,
             fiber_pop_gp = 0x3aba24,
             fiber_capture = 0x32d3c,
+            fiber_capture_callee = 22,
 
             -- Full-ABI pair for launcher.native_call. ctx_restore loads x2..x15,
             -- x18..x29, x30 = ctx+0x100, d0..d31 = ctx+0x110.., SP = ctx+0xf8
@@ -501,6 +389,31 @@ M.profiles = {
             ctx_restore = 0x56ee64,
             ctx_save = 0x56eef0,
             fp_capture = 0x56aed8,
+
+            -- The pinned f SDK shares Arco's worker timing, address-arbiter
+            -- stubs, barrier and thread lifecycle entry points at these RVAs.
+            system_tick = 0x12fc00,
+            thread_sleep = 0x12fd90,
+            svc_wait = 0x15f2d8,
+            svc_signal = 0x15f2e0,
+            svc_close_handle = 0x15f1a0,
+            barrier = 0x12b004,
+            -- Raw svc #n;ret veneers for native threads (nn::os CreateThread hangs).
+            svc_create_thread = 0x15f0e8,
+            svc_start_thread = 0x15f100,
+            svc_exit_thread = 0x15f108,
+            svc_get_priority = 0x15f118,
+            svc_get_core_mask = 0x15f138,
+            svc_set_core_mask = 0x15f158,
+            svc_wait_sync = 0x15f1b0,
+
+            -- Exact-image match to Arco's full-width call4 and supporting
+            -- epilogues. The table target is at +0x78, NOT the older +0x80.
+            frame_longjmp = 0x5c4534,
+            frame_load_table = 0x4bbc8,
+            frame_call4 = 0x343df8,
+            frame_call_target = 0x78,
+            frame_save_result = 0x1922c0,
         },
         expect = {
             -- The valid function pointer is checked BEFORE subtracting
@@ -520,31 +433,12 @@ M.profiles = {
         mod0 = 0x8,
         got_memcpy = 0x51a6e8,
         sdk = GRAVITY_CIRCUIT_SDK,
-        -- Exact-image checked against both Gravity Circuit SDK dumps.
-        signatures = {
-            memcpy = { "e80301cb090940923f0102eb22040054" },
-            thunk_ptr = { "000c40f902078052080040f9040d40f90301805280001fd6" },
-            launder = { "fd7bbea9f30b00f9fd030091a00100b4011c40f9f30300aa410100b4682640f9080100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd6" },
-            thread_sleep = { "3c621214" },
-            save_find = { "ffc302d1fd7b08a9fd030291f54b00f9f44f0aa9e00200b4a8630091f40302aaf503012af30300aa" },
-            save_commit = { "fd7bbda9f65701a9fd030091f44f02a914400191f30300aae00314aa05821494e00313aa41008052" },
-            account_user_count = { "fd7bbea9f30b00f9fd030091f30300aaa8c71094080040f9a1730091081140f9" },
-            account_list_users = { "ff0303d1fd7b09a9fd430291f55300f9f44f0ba9f503022af40301aaf30300aa" },
-            svc_get_service = { "fd7bbea9f44f01a9fd030091f30300aa420100b4280040395f0400f1" },
-            svc_send_sync = { "fd7bbfa9fd030091e80302aa027c409269d03bd53f0101eba0000054" },
-            svc_close_handle = { "c10200d4c0035fd6" },
-            light_event_signal = { "ff0301d1fd7b01a9fd430091f65702a9f44f03a9f30300aa684640384803003454008052" },
-            light_event_wait = { "ff0301d1fd7b01a9fd430091f65702a9f44f03a9f30300aa684640388804003435008052" },
-            light_event_clear = { "08100091bf3903d509fd5f883f090071a10000541ffd0988" },
-            auto_sleep_getter = { "fd7bbea9f30b00f9fd030091685a00d008b145f913f941f9330100b4680240f9e00313aa080140f9" },
-            thread_create = { "fd7bbfa9fd030091885e00d008cd41f9e603052ae50304aae40303aae30302aa" },
-            thread_join = { "885e00d008cd41f9e10300aa0081039134621214" },
-            thread_try_wait = { "885e00d008cd41f9e10300aa0081039138621214" },
-            thread_exit = { "e10000d4c0035fd6" },
-            frame_longjmp = { "135040a9155841a9176042a9196843a91b7044a91d7845a9023440f95f0000910824476d0a2c486d0c34496d0e3c4a6de00301aa410000b5200080d2c0031fd6" },
-        },
         expect = {
             present_head = "fd7bbea9f44f01a9fd030091081700d0",
+            -- The Japanese edition shares this first instruction range
+            -- at RVA +0x10. Their first differing instruction is at +0x64.
+            present_tail_offset = 0x64,
+            present_tail = "eb54f7979ab60494",
             memcpy_head = "e80301cb090940923f0102eb22040054",
         },
     },
@@ -559,30 +453,30 @@ M.profiles = {
         mod0 = 0x8,
         got_memcpy = 0x54d9e0,
         sdk = GRAVITY_CIRCUIT_SDK,
-        signatures = {
-            memcpy = { "e80301cb090940923f0102eb22040054" },
-            thunk_ptr = { "000c40f902078052080040f9040d40f90301805280001fd6" },
-            launder = { "fd7bbea9f30b00f9fd030091a00100b4011c40f9f30300aa410100b4682640f9080100b4602a40f900013fd6e0031f2a7f1e00f9f30b40f9fd7bc2a8c0035fd6" },
-            thread_sleep = { "3c621214" },
-            save_find = { "ffc302d1fd7b08a9fd030291f54b00f9f44f0aa9e00200b4a8630091f40302aaf503012af30300aa" },
-            save_commit = { "fd7bbda9f65701a9fd030091f44f02a914400191f30300aae00314aa05821494e00313aa41008052" },
-            account_user_count = { "fd7bbea9f30b00f9fd030091f30300aaa8c71094080040f9a1730091081140f9" },
-            account_list_users = { "ff0303d1fd7b09a9fd430291f55300f9f44f0ba9f503022af40301aaf30300aa" },
-            svc_get_service = { "fd7bbea9f44f01a9fd030091f30300aa420100b4280040395f0400f1" },
-            svc_send_sync = { "fd7bbfa9fd030091e80302aa027c409269d03bd53f0101eba0000054" },
-            svc_close_handle = { "c10200d4c0035fd6" },
-            light_event_signal = { "ff0301d1fd7b01a9fd430091f65702a9f44f03a9f30300aa684640384803003454008052" },
-            light_event_wait = { "ff0301d1fd7b01a9fd430091f65702a9f44f03a9f30300aa684640388804003435008052" },
-            light_event_clear = { "08100091bf3903d509fd5f883f090071a10000541ffd0988" },
-            auto_sleep_getter = { "fd7bbea9f30b00f9fd030091685a00d008b145f913f941f9330100b4680240f9e00313aa080140f9" },
-            thread_create = { "fd7bbfa9fd030091885e00d008cd41f9e603052ae50304aae40303aae30302aa" },
-            thread_join = { "885e00d008cd41f9e10300aa0081039134621214" },
-            thread_try_wait = { "885e00d008cd41f9e10300aa0081039138621214" },
-            thread_exit = { "e10000d4c0035fd6" },
-            frame_longjmp = { "135040a9155841a9176042a9196843a91b7044a91d7845a9023440f95f0000910824476d0a2c486d0c34496d0e3c4a6de00301aa410000b5200080d2c0031fd6" },
-        },
         expect = {
             present_head = "fd7bbea9f44f01a9fd030091481600d0",
+            memcpy_head = "e80301cb090940923f0102eb22040054",
+        },
+    },
+    {
+        -- The Japanese 1.0.8 image, recovered from a cartridge, is a
+        -- distinct application with a 4 MiB/1 MiB save. Its nnSdk is
+        -- SHA-identical to the Western build, but main differs: present
+        -- moved 0x10 bytes. Do not assume a later JP update has these bytes.
+        id = "gravity-circuit-japan-v1.0.8",
+        game = "gravity-circuit-japan",
+        display = "Gravity Circuit 1.0.8 (Japan)",
+        versions = {},
+        identity = ".Gravity Circuit",
+        app_id = 0x010030F01AF7E000,
+        present = 0x239370,
+        mod0 = 0x8,
+        got_memcpy = 0x51a6e8,
+        sdk = GRAVITY_CIRCUIT_SDK,
+        expect = {
+            present_head = "fd7bbea9f44f01a9fd030091081700d0",
+            present_tail_offset = 0x64,
+            present_tail = "e754f7979ab60494",
             memcpy_head = "e80301cb090940923f0102eb22040054",
         },
     },
@@ -602,33 +496,6 @@ M.profiles = {
         mod0 = 0x8,
         got_memcpy = 0x550c18,
         sdk = ARCO_SDK,
-        signatures = {
-            -- Arco's nnosSleepThread entry is a branch thunk with this
-            -- image-specific encoding; the shared Balatro/GC encoding is
-            -- different.
-            thread_sleep = { "ac661214" },
-            save_find = { "ffc302d1fd7b08a9f54b00f9f44f0aa9fd030291c00500b4a8630091f40302aa" },
-            save_commit = { "fd7bbda9f65701a9f44f02a9fd03009114400191f30300aae00314aa8d9b1494" },
-            auto_sleep_getter = { "fd7bbea9f30b00f9fd030091c85c00b0086945f913f941f9330100b4680240f9" },
-            svc_get_service = { "fd7bbea9f44f01a9fd030091f30300aa020100b4280040395f0400f181050054" },
-            svc_send_sync = { "fd7bbfa9fd030091e80302aa027c409269d03bd53f0101eba0000054e00301aa" },
-            svc_close_handle = { "c10200d4c0035fd6e10200d4c0035fd6" },
-            light_event_init = { "280080525f04007108040039e8179f1a3f000072080000394800805208119f1a" },
-            light_event_wait = { "ff0301d1fd7b01a9f65702a9f44f03a9fd430091f30300aa6846403848050034" },
-            light_event_signal = { "ff0301d1fd7b01a9f65702a9f44f03a9fd430091f30300aa68464038e8020034" },
-            light_event_clear = { "08100091bf3903d51f2003d51f2003d509fd5f883f090071a10000541ffd0988" },
-            light_event_finalize = { "1f040039c0035fd6" },
-            account_user_count = { "fd7bbea9f30b00f9fd030091f30300aad0db1094080040f9a1730091081140f9" },
-            account_list_users = { "ff0303d1fd7b09a9f55300f9f44f0ba9fd430291f503022af40301aaf30300aaa8db1094e8030091" },
-            thread_create = { "c86000f0e703062a08c543f9e603052ae50304aae40303aae30302aae20301aa" },
-            thread_join = { "c86000f0e10300aa08c543f90081039130741214" },
-            thread_exit = { "e10000d4c0035fd6" },
-            thread_try_wait = { "c86000f0e10300aa08c543f90081039134741214" },
-            frame_longjmp = { "135040a9155841a9176042a9196843a91b7044a91d7845a9023440f95f000091" },
-            frame_load_table = { "a80240f90041348bf44f42a9f50b40f9fd7bc3a8c0035fd6" },
-            frame_call4 = { "e00319aae10315aae20314aae30313aae7031faa083540f900013fd6f44f4ea9f6574da9f85f4ca9fa674ba9fd7b4aa9ffc30391c0035fd6" },
-            frame_save_result = { "600200f9f30b40f9fd7bc2a8c0035fd6" },
-        },
         expect = {
             present_head = "fd7bbea9f44f01a9fd030091281400d0",
             memcpy_head = "e80301cb0a0940925f0102eb62040054",
@@ -636,85 +503,21 @@ M.profiles = {
     },
 }
 
--- The accepted encodings for a key, or nil if nothing declares it.
---
--- A profile (or a resolved info table) may carry `signatures` to REPLACE the
--- shared list for its own image. That is how an image whose gadget was
--- compiled differently states what it really contains without widening the
--- gate every other image is held to: a guess about one title cannot weaken
--- the check on another.
----@param key string gadget key, e.g. "svc_send_sync"
----@param profile launcher.offsets.profile|launcher.resolve.image|nil carries `signatures`
----@return string[]? accepted encodings, nil when nothing declares the key
-function M.signature(key, profile)
-    local override = profile and profile.signatures and profile.signatures[key]
-    if override then return override end
-    return M.signatures[key]
-end
-
--- True if `hex` is one of the accepted encodings for `key`.
----@param key string gadget key
----@param hex string hex of the code bytes read from the image
----@param profile launcher.offsets.profile|launcher.resolve.image|nil carries `signatures`
----@return boolean accepted
-function M.accepts(key, hex, profile)
-    for _, candidate in ipairs(M.signature(key, profile) or {}) do
-        if candidate == hex then return true end
-    end
-    return false
-end
-
--- Does the code at this image offset match what the profile declares?
---
--- This is the gate every per-image feature stands on, and it was written
--- six separate times before living here. One implementation means one
--- comparison length, one read, and one answer about which accepted
--- encoding matched - which matters for a key that has several.
---
--- `rva` defaults to the offset the profile names for the key, so the usual
--- call is verify(ffi, info, "svc_send_sync").
----@param ffi table
----@param info table resolved image: sdk_base plus off
----@param key string signature key
----@param rva integer? override the profile's offset
----@return boolean ok
+-- Offset-only capability check after resolve.lua has identified BOTH the
+-- main code anchor and the SDK reached through its GOT. No gadget bytes are
+-- read here; an image either selected this exact profile or did not.
+---@param info table? resolved profile with sdk_base and off
+---@param keys string[] offset names a feature consumes
+---@return boolean available
 ---@return string? reason
----@return integer? which accepted encoding matched, 1-based
-function M.verify(ffi, info, key, rva)
+function M.require(info, keys)
     if not (info and info.sdk_base and info.off) then
         return false, "unresolved image"
     end
-    rva = rva or info.off[key]
-    if not rva then
-        return false, ("this image declares no %s offset"):format(key)
-    end
-    local accepted = M.signature(key, info)
-    if not (accepted and accepted[1]) then
-        return false, ("no signature declared for %s"):format(key)
-    end
-    -- One read of the longest accepted encoding, then prefix comparisons,
-    -- so a key with several variants costs one read rather than several.
-    local widest = 0
-    for _, encoding in ipairs(accepted) do
-        if #encoding > widest then widest = #encoding end
-    end
-    local actual = bytes.read_hex(ffi, info.sdk_base + rva, widest / 2)
-    for index, encoding in ipairs(accepted) do
-        if actual:sub(1, #encoding) == encoding then return true, nil, index end
-    end
-    return false, ("%s code at +%x differs from the profile's"):format(key, rva)
-end
-
--- Verify several keys, stopping at the first that disagrees.
----@param ffi table
----@param info table
----@param keys string[]
----@return boolean ok
----@return string? reason
-function M.verify_all(ffi, info, keys)
     for _, key in ipairs(keys) do
-        local ok, why = M.verify(ffi, info, key)
-        if not ok then return false, why end
+        if type(info.off[key]) ~= "number" then
+            return false, ("this image declares no %s offset"):format(key)
+        end
     end
     return true
 end
@@ -730,7 +533,7 @@ end
 
 -- Version strings are hints, so several may map to one image and an unknown
 -- string maps to none. Callers must not treat a hit here as proof of the
--- running image; only the signature gates in resolve.lua establish that.
+-- running image; only the main/SDK identity check in resolve.lua does that.
 ---@param version string? romfs version string
 ---@return launcher.offsets.profile? profile nil when no profile names that string
 function M.for_version(version)

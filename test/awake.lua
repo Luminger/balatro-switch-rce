@@ -1,13 +1,21 @@
+---@param T table test harness
+---@param H table test host
+---@return nil
 return function(T,H)
     local check=T.check
     local awake=require('launcher.awake')
     local state,calls=false,{}
     local backend={
+        ---@param _ any unused backend receiver
+        ---@param value boolean requested state
+        ---@return integer result code
         set=function(_,value)
             calls[#calls+1]='set:'..tostring(value)
             state=value
             return 0
         end,
+        ---@return integer result code
+        ---@return boolean state
         get=function()
             calls[#calls+1]='get'
             return 0,state
@@ -29,23 +37,37 @@ return function(T,H)
     check('second disable is idempotent',a:disable()==true and #calls==n)
     check('inactive resume does not acquire',a:on_resume()==false and #calls==n)
     local other_enabled=true
+    ---@param _ any unused backend receiver
+    ---@param value boolean requested state
+    ---@return integer result code
     local shared=awake.new(nil,{set=function(_,value)other_enabled=value;return 0 end,
+                                ---@return integer result code
+                                ---@return boolean state
                                 get=function()return 0,other_enabled end})
     check('preexisting auto-sleep section is never released by us',
           shared:enable()==true and shared.held==false
           and shared:disable()==true and other_enabled==true)
 
+    ---@return integer result code
     local bad=awake.new(nil,{set=function() return 0xe07b end,
+                             ---@return integer result code
+                             ---@return boolean state
                              get=function() return 0,false end})
     local ok,reason=bad:enable()
     check('failed IPC never marks the section held',ok==nil and not bad.held
           and reason:find('0xe07b',1,true))
+    ---@return integer result code
     local inert=awake.new(nil,{set=function() return 0 end,
+                               ---@return integer result code
+                               ---@return boolean state
                                get=function() return 0,false end})
     local stored,why=inert:enable()
     check('missing readback releases the section',stored==nil and not inert.held
           and why:find('did not retain',1,true))
+    ---@return integer result code
     local query_fail=awake.new(nil,{set=function() return 0 end,
+                                    ---@return integer result code
+                                    ---@return boolean state
                                     get=function() return 0xf07b,false end})
     local q,e=query_fail:enable()
     check('query error releases the section',q==nil and not query_fail.held
@@ -73,26 +95,72 @@ return function(T,H)
     -- code or asking LÖVE to restart the Lua state.
     H.install();H.reset_modules()
     local info={sdk_base=0x10000000,off=require("launcher.offsets").by_id("balatro-1.0.1f").sdk}
+    ---@return string version
     package.loaded['launcher.resolve']={version=function()return 'test' end,
+        ---@return table image
         resolve=function()return info end}
     local enabled,disabled,resumed=0,0,0
+    ---@return table guard
     package.loaded['launcher.awake']={new=function() return {
+        ---@return boolean enabled
         enable=function() enabled=enabled+1;return true end,
+        ---@return boolean disabled
         disable=function() disabled=disabled+1;return true end,
+        ---@return boolean restored
         on_resume=function() resumed=resumed+1;return true end,
     } end}
+    ---@return table socket
     package.loaded['launcher.socket']={new=function() return {
-        ip='127.0.0.1',initialize=function()return true end,
-        listener=function(_,port)return port end,close=function()return 0 end,
-        transport=function()return {
-            accept=function()return nil,'would_block' end,
-            recv=function()return nil,'would_block' end,
-            send=function()return nil,'would_block' end,
-            close=function()return 0 end,
-        }end,
+        ---@return boolean initialized
+        ip='127.0.0.1',
+        initialize=function()return true end,
+        ---@param _ any socket receiver
+        ---@param port integer listener port
+        ---@return integer listener
+        listener=function(_,port)return port end,
+        ---@return integer result code
+        close=function()return 0 end,
+        ---@return table transport
+        transport=function()return {} end,
     }end}
+    -- Both services run only in worker VMs; fake the hosts so booting the
+    -- app here never attempts a native call against the stub base.
+    ---@return table host
+    local function worker_host_stub()
+        return {kind='worker',stopped=false,timer_hz=31250000,
+                requests={},replies={},lock={party='main'}}
+    end
+    package.loaded['launcher.rpc_host']={CTL_CHANNEL='rc',STATUS_CHANNEL='rs',
+        ---@return table host
+        start_worker=function() return worker_host_stub() end,
+        ---@param h table
+        ---@return nil
+        stop=function(h) h.stopped=true end,
+        ---@return integer drained
+        drain_status=function() return 0 end}
+    package.loaded['launcher.ftp_host']={CTL_CHANNEL='fc',STATUS_CHANNEL='fs',
+        ---@return table host
+        start_worker=function() return worker_host_stub() end,
+        ---@param h table
+        ---@return nil
+        stop=function(h) h.stopped=true end,
+        ---@return integer drained
+        drain_status=function() return 0 end}
+    package.loaded['launcher.worker_host']={
+        ---@param h table
+        ---@return boolean confirmed
+        stopped=function(h) return h.stopped==true end}
+    package.loaded['launcher.eval_bridge']={
+        ---@return integer served
+        serve=function() return 0 end}
+    package.loaded['launcher.locked_filesystem']={
+        ---@param fs table
+        ---@return table wrapped
+        wrap=function(fs) return fs end}
     local app=require('launcher.app').boot()
+    ---@return nil
     function love.update()end
+    ---@return nil
     function love.draw()end
     for _=1,3 do love.update(1/60);love.draw() end
     check('app enables auto-sleep guard after image resolution',

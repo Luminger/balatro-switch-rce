@@ -1,77 +1,42 @@
 -- launcher.sync: the native primitives behind the shared-memory transport.
 --
 -- The SVCs themselves cannot run offline, so what is checked here is
--- everything that decides WHETHER they run: the instruction-word scan, the
--- byte gates, and the ABI each entry point is declared with. A wrong
+-- everything that decides WHETHER they run: profile RVAs and the ABI
+-- declared at each entry. A wrong
 -- declaration would call the right address with the wrong register layout,
 -- which on hardware is a fault rather than an error return.
+---@param T table test harness
+---@param H table test host
+---@return nil
 return function(T, H)
     local ffi = require("ffi")
     local sync = require("launcher.sync")
 
-    -- A stand-in image: a scratch buffer we can plant gadgets in.
-    local SIZE = 0x4000
-    local function image()
-        local buf = ffi.new("uint8_t[?]", SIZE)
-        local base = tonumber(ffi.cast("uintptr_t", buf))
-        return buf, base
-    end
-    local function put_hex(buf, offset, hex)
-        for i = 1, #hex, 2 do
-            buf[offset + (i - 1) / 2] = tonumber(hex:sub(i, i + 1), 16)
-        end
-    end
+    -- No runtime SDK text scan or per-stub opcode read is performed.
 
-    -- The barrier gadget is found by instruction word, not by a hardcoded
-    -- address: its position is a compiler artefact and carries no meaning.
-    do
-        local buf, base = image()
-        T.check("no gadget in a blank image",
-                sync.find_barrier(ffi, base, SIZE) == nil)
-        put_hex(buf, 0x800, "bf3b03d5c0035fd6") -- dmb ish ; ret
-        T.check("the dmb ish; ret pair is located",
-                sync.find_barrier(ffi, base, SIZE) == 0x800)
-
-        -- A dmb that is not followed by ret is somebody else's code.
-        local buf2, base2 = image()
-        put_hex(buf2, 0x400, "bf3b03d5" .. "1f2003d5") -- dmb ish ; nop
-        T.check("a dmb without a following ret is not a gadget",
-                sync.find_barrier(ffi, base2, SIZE) == nil)
-
-        -- A bare ret is not one either.
-        local buf3, base3 = image()
-        put_hex(buf3, 0x400, "c0035fd6")
-        T.check("a bare ret is not a gadget",
-                sync.find_barrier(ffi, base3, SIZE) == nil)
-    end
-
-    -- Binding: every entry point is gated on its exact bytes first, and
-    -- declared with the ABI the kernel expects.
+    -- Binding uses the selected profile's addresses and the kernel ABI.
+    ---@param record table declarations
+    ---@return table call backend
     local function fake_call(record)
+        ---@param ret string return type
+        ---@param args string[] argument types
+        ---@param address integer native address
+        ---@return function callable
         return {declare = function(ret, args, address)
             record[#record + 1] = {ret = ret, args = args, address = address}
+            ---@param ... any native arguments
+            ---@return integer result code
             return function(...) record.calls = (record.calls or 0) + 1
                                  record.last = {...} return 0 end
         end}
     end
 
     do
-        local buf, base = image()
-        put_hex(buf, 0x800, "bf3b03d5c0035fd6")
-        -- The real stub offsets are far beyond this scratch image, so the
-        -- gate must be given somewhere to look: plant them where sync
-        -- expects, in a buffer big enough to hold them.
-        local big = ffi.new("uint8_t[?]", 0x170000)
-        local bigbase = tonumber(ffi.cast("uintptr_t", big))
-        put_hex(big, 0x132664, "bf3b03d5c0035fd6")
-        -- Addresses come from the image profile, accepted bytes from the
-        -- signature library, so the test plants exactly what a real 1.0.1o
-        -- image would carry.
+        local bigbase = 0x50000000
+        -- Barrier and SVC addresses come directly from the selected profile.
         local registry = require("launcher.offsets")
         local sdk_off = registry.by_id("balatro-1.0.1o").sdk
         local WAIT, SIGNAL = sdk_off.svc_wait, sdk_off.svc_signal
-        put_hex(big, WAIT, registry.signature("svc_wait")[1])
-        put_hex(big, SIGNAL, registry.signature("svc_signal")[1])
 
         local record = {}
         local s, why = sync.bind(ffi, fake_call(record), {sdk_base = bigbase, off = sdk_off})
@@ -110,38 +75,35 @@ return function(T, H)
         s.barrier()
         T.check("the barrier is callable with no arguments", record.calls >= 3)
 
-        -- Reusing a known offset skips the scan, so each worker does not
-        -- walk the whole image again.
         local record2 = {}
-        local s2 = sync.bind(ffi, fake_call(record2), {sdk_base = bigbase, off = sdk_off},
-                             {barrier_offset = 0x132664})
-        T.check("a known barrier offset is reused", s2 and s2.barrier_offset == 0x132664)
+        local s2 = sync.bind(ffi, fake_call(record2),
+                             {sdk_base = bigbase, off = sdk_off})
+        T.check("another binding reads the same profiled barrier offset",
+                s2 and s2.barrier_offset == sdk_off.barrier)
     end
 
-    -- A byte gate that fails must refuse, never call.
+    -- A selected profile that lacks a required SVC refuses before any
+    -- native callable is constructed. No individual opcode is compared.
     do
-        local big = ffi.new("uint8_t[?]", 0x170000)
-        local bigbase = tonumber(ffi.cast("uintptr_t", big))
-        put_hex(big, 0x132664, "bf3b03d5c0035fd6")
         local registry = require("launcher.offsets")
         local sdk_off = registry.by_id("balatro-1.0.1o").sdk
-        put_hex(big, sdk_off.svc_wait, registry.signature("svc_wait")[1])
-        put_hex(big, sdk_off.svc_signal, "0000000000000000")
+        local missing_signal = setmetatable({svc_signal=false},{__index=sdk_off})
         local record = {}
-        local s, why = sync.bind(ffi, fake_call(record), {sdk_base = bigbase, off = sdk_off},
-                                 {barrier_offset = 0x132664})
-        T.check("a mismatched SVC stub refuses the bind", s == nil)
-        T.check("the refusal names the failing stub",
-                tostring(why):find("signal", 1, true) ~= nil)
-        T.check("nothing was declared before the gate failed", #record == 0)
+        local s, why = sync.bind(ffi, fake_call(record),
+            {sdk_base=0x50000000,off=missing_signal})
+        T.check("an undeclared SVC stub refuses the bind",
+                s==nil and tostring(why):find("svc_signal",1,true))
+        T.check("no native callable was declared before refusal",#record==0)
 
-        local s2, why2 = sync.bind(ffi, fake_call({}), {sdk_base = bigbase, off = sdk_off},
-                                   {barrier_offset = 0x1000})
-        T.check("a wrong barrier offset refuses the bind", s2 == nil
-                and tostring(why2):find("barrier", 1, true) ~= nil)
+        local missing_barrier=setmetatable({barrier=false},{__index=sdk_off})
+        local s2,why2=sync.bind(ffi,fake_call({}),
+            {sdk_base=0x50000000,off=missing_barrier})
+        T.check("missing profiled barrier refuses the bind",
+                s2==nil and tostring(why2):find("barrier",1,true))
     end
 
     T.check("bind needs a resolved image",
+            ---@return nil
             not pcall(sync.bind, ffi, {declare = function() end}, {}))
 
     -- The arbiter reports timeout and already-changed as ordinary
@@ -163,28 +125,20 @@ return function(T, H)
             not sync.normal_wait_result(0x1234))
 
 
-    -- An image whose profile names no SVC stubs has no cross-thread
-    -- primitives; bind must say so rather than reach for another image's
-    -- addresses. 1.0.1f is exactly this case.
+    -- An unrecognized image cannot borrow a supported profile's stubs.
     do
         local registry = require("launcher.offsets")
-        local f_off = registry.by_id("balatro-1.0.1f").sdk
-        T.check("1.0.1f declares no SVC stubs",
-                f_off.svc_wait == nil and f_off.svc_signal == nil)
-        -- An unbounded scan is how the removed MOD0 page walk used to crash;
-        -- the limit must come from the image's own profile.
-        T.check("a scan without an explicit limit is refused",
-                select(1, pcall(sync.find_barrier, ffi, 0x1000)) == false)
-        T.check("1.0.1o declares its scan limit",
-                registry.by_id("balatro-1.0.1o").sdk.sdk_scan_limit ~= nil)
-        local stubs, why = sync.stubs_for({sdk_base = 0x1000, off = f_off})
+        T.check("no runtime barrier scanner remains",sync.find_barrier == nil)
+        T.check("Balatro o declares its barrier RVA",
+                registry.by_id("balatro-1.0.1o").sdk.barrier == 0x132664)
+        local unsupported = {sdk_base=0x1000,off={}}
+        local stubs, why = sync.stubs_for(unsupported)
         T.check("an image without stubs resolves none", stubs == nil
                 and tostring(why):find("declares no", 1, true) ~= nil)
         local record = {}
-        local s, bind_why = sync.bind(ffi, fake_call(record), {sdk_base = 0x1000, off = f_off},
-                                     {barrier_offset = 0x1000})
-        T.check("and the bind is refused without any declaration",
-                s == nil and tostring(bind_why):find("declares no", 1, true) ~= nil
-                and #record == 0)
+        local s, bind_why = sync.bind(ffi,fake_call(record),unsupported)
+        T.check("the bind refuses before declaring any native callable",
+                s==nil and tostring(bind_why):find("declares no",1,true)
+                and #record==0)
     end
 end

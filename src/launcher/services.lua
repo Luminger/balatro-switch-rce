@@ -1,31 +1,28 @@
--- Service construction, shared by the main thread and by worker threads.
+-- Service construction for the RPC and FTP worker VMs.
 --
--- The RPC and FTP servers are built from exactly the same modules wherever
--- they run; only their *wiring* differs. Before this module that wiring
--- lived inline in app.lua's start_network and was duplicated, by hand, in
--- each worker experiment payload - so the worker paths were untestable and
--- drifted from main.
+-- Both servers are built from the same modules; only their *wiring*
+-- differs, so it lives here rather than being duplicated by hand in each
+-- worker payload. The main VM uses only the socket adapter below, to read
+-- its IP; it runs no server of its own.
 --
 -- Everything here takes its dependencies as arguments: no love.*, no
 -- require of the transport modules, no globals. A worker VM has no
--- love.timer and no love.graphics; the main thread has both. That
--- difference belongs to the caller, not to the service wiring.
+-- love.timer and no love.graphics; the main VM has both. That difference
+-- belongs to the caller, not to the service wiring.
 --
 -- Offline tests exercise this module with fake socket/rpc/ftp modules, so
 -- the logic that runs inside a worker is covered by the harness. Only the
 -- thread spawn itself stays hardware-only.
 local M = {}
 
--- The ports every client expects. Workers bind these, not alternates: a
--- worker service REPLACES its main-thread counterpart rather than sitting
--- beside it.
+-- The ports every client expects. Each worker binds its own inside its VM.
 M.PORTS = {rpc = 9026, ftp = 5000, pasv = 5001}
 
 -- Build a socket adapter.
 --
 -- deps.initialized tells the adapter the process-global nifm/bsd:u state
 -- is already up. A worker must set it: the init runs once per PROCESS on
--- the main thread, and re-running it from a second thread is not something
+-- the main VM, and re-running it from a second thread is not something
 -- this port has been shown to tolerate.
 ---@param deps table socket module, ffi, victim, info and an optional
 ---                 dispatch; initialized and ip adopt the process-global

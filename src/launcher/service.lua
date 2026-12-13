@@ -44,6 +44,10 @@ M.DOMAIN_SEND, M.DOMAIN_CLOSE = 1, 2
 local DOMAIN_HEADER = 16
 
 local PAGE = 4096
+-- nn::fssrv::sf::Path is a fixed 0x301-byte object. Sending only the
+-- string's length made GetFreeSpaceSize and other IFileSystem requests
+-- unreadable to services that consume the declared fixed-size buffer.
+local FS_PATH_SIZE = 0x301
 -- A domain close body: header, object id, two reserved words.
 local DOMAIN_CLOSE_BODY = 16
 local MAX_INPUT = 0xC0            -- inline CMIF payload the request page holds
@@ -292,7 +296,7 @@ M.encode, M.encode_pointer, M.decode = encode, encode_pointer, decode
 -- alternative is every caller carrying a copy of a number this module
 -- enforces, and a copy that drifts is a request refused for a reason the
 -- caller cannot see.
-M.MAX_INPUT, M.MAX_SEND = MAX_INPUT, MAX_SEND
+M.MAX_INPUT, M.MAX_SEND, M.FS_PATH_SIZE = MAX_INPUT, MAX_SEND, FS_PATH_SIZE
 M.encode_close_object = encode_close_object
 
 -- ---------------------------------------------------------------- helpers
@@ -339,7 +343,7 @@ function M.open(ffi, call, info, recv_capacity)
     local ok, why = M.available(info)
     if not ok then return nil, why end
 
-    local gated, gate_why = offsets.verify_all(ffi, info, M.OFFSET_KEYS)
+    local gated, gate_why = offsets.require(info, M.OFFSET_KEYS)
     if not gated then return nil, gate_why end
 
     recv_capacity = recv_capacity or 0x4000
@@ -376,6 +380,21 @@ function M.open(ffi, call, info, recv_capacity)
     ---@return any pointer void* at that address
     local function ptr(address)
         return ffi.cast("void *", ffi.cast("uintptr_t", address))
+    end
+
+    -- One zero-filled, fixed-size nn::fssrv::sf::Path. A short descriptor
+    -- is not a short path: the server casts its whole input buffer to this
+    -- struct, so even "/" must declare all 0x301 bytes. Zeroing also keeps
+    -- bytes from an earlier request out of the service's address space.
+    ---@param path string NUL-free UTF-8 path
+    ---@return table descriptor address and the full struct size
+    local function path_buffer(path)
+        assert(type(path) == "string" and #path > 0 and #path < FS_PATH_SIZE
+               and not path:find("\0", 1, true), "bad filesystem path")
+        local page = ffi.cast("uint8_t*", ffi.cast("uintptr_t", self.pages.send))
+        ffi.fill(page, FS_PATH_SIZE, 0)
+        ffi.copy(page, path, #path)
+        return {address = self.pages.send, size = FS_PATH_SIZE}
     end
 
     ---@return integer bytes the largest receive this session can take
@@ -627,12 +646,8 @@ function M.open(ffi, call, info, recv_capacity)
     ---@return table? reply
     ---@return string? reason
     function self.call_path(handle, command, path, input)
-        assert(type(path) == "string" and #path > 0, "path required")
-        local page = ffi.cast("uint8_t*", ffi.cast("uintptr_t", self.pages.send))
-        ffi.fill(page, PAGE, 0)
-        ffi.copy(page, path, #path)
         return self.raw(handle, encode_pointer(command, input or "",
-            {{address = self.pages.send, size = #path + 1}}))
+            {path_buffer(path)}))
     end
 
     -- A control message acts on the session itself rather than on the
@@ -668,11 +683,7 @@ function M.open(ffi, call, info, recv_capacity)
         -- domain request has to be able to carry one too.
         local statics
         if opts.path then
-            assert(type(opts.path) == "string" and #opts.path > 0, "bad path")
-            local page = ffi.cast("uint8_t*", ffi.cast("uintptr_t", self.pages.send))
-            ffi.fill(page, PAGE, 0)
-            ffi.copy(page, opts.path, #opts.path)
-            statics = {{address = self.pages.send, size = #opts.path + 1}}
+            statics = {path_buffer(opts.path)}
         end
         local reply, why = deliver(handle,
             encode(command, input or "", {object = object, statics = statics,

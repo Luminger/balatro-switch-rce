@@ -11,6 +11,7 @@ local savedata = require("launcher.savedata")
 
 -- A verdict field that does not exist. This is the shape of a typo after a
 -- field is renamed, which is exactly what the field check is for.
+---@return any invalid_field
 local function wrong_field()
     local verdict = savedata.classify({})
     return verdict.is_an_exploit_savegame
@@ -18,12 +19,14 @@ end
 
 -- A string where a number is required: classify takes a listing table, and
 -- describe takes the verdict it returned.
+---@return any invalid_argument
 local function wrong_argument()
     return savedata.describe("not a verdict")
 end
 
 -- A love API the launcher does not use, so the stub does not declare it.
 -- Reaching outside the proven surface must not type-check.
+---@return any invalid_api
 local function outside_the_proven_surface()
     return love.graphics.newParticleSystem(nil, 100)
 end

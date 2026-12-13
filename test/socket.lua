@@ -1,3 +1,6 @@
+---@param T table
+---@param H table
+---@return nil
 return function(T,H)
     local check=T.check
     local ffi=require("ffi")
@@ -9,6 +12,10 @@ return function(T,H)
     ffi.cast("uint32_t*",ffi.cast("uintptr_t",sdk_addr+off.fiber_capture))[0]=0xd63f02c0
     local info={sdk_base=sdk_addr,off=off}
     local calls,sent,received,sockaddr_ptrs,ipraw={},"",0,0,0x9783a8c0
+    ---@param _ any unused dispatcher arguments
+    ---@param target integer
+    ---@param args table
+    ---@return table result
     local function fake_sdk(_,_,_,target,args)
         local name
         for key,value in pairs(off) do
@@ -54,7 +61,9 @@ return function(T,H)
         return {raw=raw,int32=ffi.cast("int32_t",raw),
                 int64=ffi.cast("int64_t",raw)}
     end
-    local socket=require("launcher.socket").new(ffi,function()end,info,fake_sdk)
+    local socket=require("launcher.socket").new(ffi,
+        ---@return nil
+        function()end,info,fake_sdk)
     check("no SDK operation at module load",#calls==0)
     check("nifm and socket initialize with retained pool/IP",socket:initialize()==true
           and socket.pool~=nil and socket.ip=="192.168.131.151")
@@ -82,7 +91,13 @@ return function(T,H)
           socket:refresh_ip()==true and socket.ip=="192.168.131.25")
 
     local not_ready_calls=0
-    local waiting=require("launcher.socket").new(ffi,function()end,info,
+    local waiting=require("launcher.socket").new(ffi,
+        ---@return nil
+        function()end,info,
+        ---@param _ any unused dispatcher arguments
+        ---@param target integer
+        ---@param args table
+        ---@return table result
         function(_,_,_,target,args)
             local name
             for key,value in pairs(off) do

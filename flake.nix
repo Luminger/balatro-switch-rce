@@ -16,14 +16,27 @@
       forAllSystems = f:
         nixpkgs.lib.genAttrs systems
           (system: f nixpkgs.legacyPackages.${system});
+      # CommonServer has no SmObjectFactory. Upstream's extra condition
+      # retains closed acc:u0 sessions in its wait set, so a second benign
+      # account request blocks indefinitely. Patch ONLY the emulator source;
+      # no emulator or title binaries are stored in this repository.
+      sessionFixedRyubing = pkgs: pkgs.ryubing.overrideAttrs (old: {
+        patches = (old.patches or []) ++ [ ./tools/ryubing-closed-session.patch ];
+      });
     in
     {
+      packages = forAllSystems (pkgs:
+        pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          ryubing-session-fixed = sessionFixedRyubing pkgs;
+        });
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShellNoCC {
           packages = [
             # Build driver, metadata encoder and RPC client (stdlib only),
-            # plus Pillow for the screenshot renderer (tools/screenshot.py).
-            (pkgs.python3.withPackages (ps: [ ps.pillow ]))
+            # Pillow crops reviewed emulator screenshots. Unicorn replays
+            # byte-built native frames against private exact SDK dumps;
+            # rp++ (native C++) does the gadget census, not Python.
+            (pkgs.python3.withPackages (ps: [ ps.pillow ps.unicorn ]))
             # Lua syntax checks, offline test harness and the fingerprint.lua
             # fingerprint cross-check.
             pkgs.luajit
@@ -33,6 +46,16 @@
             pkgs.lua-language-server
             pkgs.jq
           ];
+        };
+        # Emulator tests are opt-in: the normal build shell remains light.
+        # Only the emulator binary and generic host tools are supplied here.
+        # Title images, keys, firmware and provisioned profiles are never
+        # fetched or included in this flake.
+      } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        emulator = pkgs.mkShellNoCC {
+          inputsFrom = [ self.devShells.${pkgs.stdenv.hostPlatform.system}.default ];
+          packages = [ (sessionFixedRyubing pkgs) pkgs.xorg-server pkgs.xauth
+                       pkgs.iproute2 pkgs.imagemagick ];
         };
       });
     };

@@ -1,25 +1,22 @@
 #!/usr/bin/env python3
 """Inventory LuaLS function contracts in live sources, excluding archived runs.
 
-This is a line-oriented migration gate, not a parser or a type checker:
-comments/string literals can confuse it. LuaLS is the actual type checker for
-fully migrated modules (tools/check_typed_lua.sh). --enforce-new prevents
-*additional* untyped declarations relative to the explicit legacy debt file;
---require-complete correctly fails until that debt reaches zero.
+This is a line-oriented declaration gate, not a parser or a type checker:
+comments/string literals can confuse it. LuaLS checks launcher source types
+in tools/check_typed_lua.sh. --require-complete refuses ANY untyped function.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter
-import json
 from pathlib import Path
 import re
 
 # Directories whose Lua is not launcher source: historical run records,
 # host-only type stubs (which declare no functions), and test/hardware -
 # manual reproducers pinned to one image's offsets.
-EXCLUDED = {".git", "runs", "types", "hardware"}
+EXCLUDED = {".git", ".emulator-local", ".pi", "dumps", "runs", "types", "hardware"}
 
 NAMED = re.compile(
     r"\b(?:local\s+)?function\s+([A-Za-z_][\w.:]*)\s*\(([^)]*)\)"
@@ -52,14 +49,11 @@ def declarations(path: Path) -> list[tuple[int, str, str, bool, bool]]:
 
 
 def main() -> int:
-    """Report coverage; optionally enforce the baseline or require full typing."""
+    """Report coverage and optionally refuse any untyped declaration."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-complete", action="store_true")
-    parser.add_argument("--enforce-new", action="store_true")
-    parser.add_argument("--write-baseline", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
-    baseline = root / "tools" / "lua_untyped_baseline.json"
     files = sorted(path for path in root.rglob("*.lua")
                    if not (set(path.relative_to(root).parts) & EXCLUDED))
     counts: Counter[str] = Counter()
@@ -83,24 +77,6 @@ def main() -> int:
           f"remaining: {len(debt)}")
     for name, total in by_file.most_common(16):
         print(f"  {total:3d} {name}")
-    if args.write_baseline:
-        baseline.write_text(json.dumps({"description":
-            "Unannotated live-source function debt; archived runs excluded. "
-            "Remove entries as each module becomes fully typed.",
-            "untyped": sorted(debt)}, indent=2) + "\n")
-        print(f"Baseline written: {baseline}")
-    if args.enforce_new:
-        if not baseline.is_file():
-            print("Missing legacy baseline; refusing to skip new declarations.")
-            return 1
-        legacy = set(json.loads(baseline.read_text())["untyped"])
-        added = sorted(set(debt) - legacy)
-        if added:
-            print(f"NEW untyped functions ({len(added)}), first 20:")
-            for key in added[:20]:
-                print(f"  {key}")
-            return 1
-        print("No new untyped function signatures beyond the explicit debt.")
     if args.require_complete and debt:
         print("Coverage is incomplete; do not claim strictly typed repo-wide.")
         return 1

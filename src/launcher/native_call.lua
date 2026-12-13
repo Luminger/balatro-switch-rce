@@ -30,7 +30,7 @@
 -- is NOT usable on this build, because any Lua metamethod registered through
 -- ffi.metatype kills the process here. Hardware-measured, see declare().
 --
--- THE CHAIN (all gadget bytes are preflighted before any transfer)
+-- THE CHAIN (all RVAs come from the main/SDK profile selected in resolve.lua)
 --
 --   launder(ctrl) -> fiber_switch: saves the CURRENT live launder frame to
 --     ctrl+SAVED, pivots to the heap fake frame F, ret to pop_gp with SP=P
@@ -193,13 +193,11 @@ local function sentinel(ffi)
 end
 M.sentinel = sentinel
 
--- Complete consumed instruction ranges. Byte-identical in 1.0.1f and 1.0.1o.
--- The gadgets this chain consumes. offsets.lua holds the accepted byte
--- encodings for each (M.signatures) and every profile holds the address
--- where its own image keeps them, so a gadget that was recompiled between
--- builds widens the list there instead of loosening the gate here.
+-- Native-call fragments required from the centrally selected SDK profile.
+-- Different builds may assign different RVAs to the same roles.
 M.CHAIN = { "ctx_restore", "ctx_save", "fp_capture", "fiber_switch",
-            "fiber_pop_gp", "thunk_ptr", "fiber_capture", "launder" }
+            "fiber_pop_gp", "thunk_ptr", "fiber_capture",
+            "fiber_capture_callee", "launder" }
 
 -- ---------------------------------------------------------------- type model
 -- One classified declared type: which register bank the value travels in,
@@ -463,7 +461,6 @@ local arena = nil
 -- capture gadget's instruction word (the image does not change) and the
 -- result sentinel (a fixed 64-bit value whose construction costs several
 -- casts). Both are keyed so a different image cannot pick up a stale value.
-local cap_cache = {}
 
 -- The one arena every call reuses: control block, chain stack, context
 -- block, and the cached 64-bit views of all three.
@@ -522,47 +519,21 @@ function M.prime(ffi) return reserve(ffi) end
 local function p64(ffi, addr) return ffi.cast("uint64_t*", ffi.cast("uintptr_t", addr)) end
 
 -- ---------------------------------------------------------------- preflight
----@param ffi table
----@param base number image base
----@param rva number offset from base
----@param expected string lowercase hex of the expected bytes
----@return boolean matched
-local function check_bytes(ffi, base, rva, expected)
-    local p = ffi.cast("const uint8_t*", ffi.cast("uintptr_t", base + rva))
-    local got = {}
-    for i = 0, #expected / 2 - 1 do got[#got + 1] = ("%02x"):format(tonumber(p[i])) end
-    return table.concat(got) == expected
-end
-
--- Every byte the chain will execute is checked before any transfer of
--- control, including the pieces this module inherited from the removed GP
--- bridge. An unfamiliar image fails closed here rather than mid-chain.
+-- `resolve.lua` identifies main and SDK once. Every native entry point
+-- comes from that selected profile; this checks only that this image
+-- DECLARES the offsets the chain needs, without rereading gadget bytes.
 ---@param ffi table
 ---@param info table resolved image: sdk_base and off
----@return boolean? ok nil when a gadget is missing or its bytes are wrong
+---@return boolean? ok nil when the profile lacks an offset
 ---@return string? reason
 function M.preflight(ffi, info)
-    if not (info and info.sdk_base and info.off) then return nil, "unresolved SDK" end
-    for _, key in ipairs(M.CHAIN) do
-        local rva = info.off[key]
-        if not rva then return nil, "missing SDK offset " .. key end
-        local options = offsets.signature(key, info)
-        if not options or #options == 0 then
-            return nil, "no signature declared for " .. key
-        end
-        local matched = false
-        for _, expected in ipairs(options) do
-            if check_bytes(ffi, info.sdk_base, rva, expected) then matched = true; break end
-        end
-        if not matched then return nil, "wrong SDK bytes at " .. key end
-    end
+    local available, why = offsets.require(info, M.CHAIN)
+    if not available then return nil, why end
     return true
 end
 
 -- ------------------------------------------------------------------- ready
--- Validate the image once and allocate the arena. This replaces the old
--- mandatory snapshot: it keeps the byte checks that must happen before any
--- transfer of control, without needing a native call to get there.
+-- Require a complete profile and allocate the native-call arena once.
 ---@param ffi table
 ---@param info table resolved image: sdk_base and off
 ---@return boolean? ok nil when preflight refused the image
@@ -661,20 +632,11 @@ function M.construct(ffi, info, plan, target, gp, fp)
         x19 = ctrl.addr + L.RESULT
     else
         cap_rva = off.fiber_capture
-        -- fiber_capture: blr x22 (1.0.1f) or blr x21 (1.0.1o); x0 -> [x19+0x10].
-        local cap_word = cap_cache[sdk + cap_rva]
-        if not cap_word then
-            cap_word = tonumber(ffi.cast("const uint32_t*",
-                ffi.cast("uintptr_t", sdk + cap_rva))[0])
-            cap_cache[sdk + cap_rva] = cap_word
-        end
-        if cap_word == 0xd63f02c0 then        -- blr x22
-            putc(ctx + M.CTX.X(22), target_word)
-        elseif cap_word == 0xd63f02a0 then    -- blr x21
-            putc(ctx + M.CTX.X(21), target_word)
-        else
-            error(("unrecognised capture gadget: %08x"):format(cap_word))
-        end
+        -- The selected profile states whether this SDK's capture calls
+        -- through x22 or x21. Do not inspect an opcode at this address.
+        local callee = off.fiber_capture_callee
+        assert(callee == 21 or callee == 22, "unsupported capture register")
+        putc(ctx + M.CTX.X(callee), target_word)
         putc(ctx + M.CTX.X(8), 0)
         x19 = ctrl.addr
     end

@@ -13,23 +13,19 @@
 -- started its FTP listener, modules can instead be replaced in-place.
 -- Everything here is pcall'd.
 
--- Gravity Circuit's romfs conf.lua runs before save data is mounted, so its
--- `t.window = false` cannot be shadowed by our savedata conf.lua. Restore the
--- window in love.load, as its working game-specific entry point did.
+-- Some titles' romfs conf.lua runs before save data is mounted, so their
+-- `t.window = false` cannot be shadowed by our savedata conf.lua and LÖVE
+-- never opens a window. The condition is "no window by the time we boot",
+-- not any particular title: if one is already open (our conf.lua ran and
+-- requested 0x0) leave it; otherwise open one at the console's native
+-- resolution. This keys on the actual window state, never on the title.
 if arg == nil then arg = {} end
 
 ---@return nil
-local function prepare_game_window()
-    local fs = love.filesystem
-    local ok, identity = pcall(fs.getIdentity)
-    if not ok or type(identity) ~= "string" then return end
-    local label = identity:lower()
-    if not label:find("gravity circuit", 1, true)
-       and not label:find("gravity-circuit", 1, true) then return end
-
+local function ensure_window()
     local window = love.window
     if not window then
-        pcall(fs.append, "launcher_log.txt", "[main] Gravity Circuit has no love.window API\n")
+        pcall(love.filesystem.append, "launcher_log.txt", "[main] no love.window API\n")
         return
     end
     local open_ok, is_open = pcall(window.isOpen)
@@ -37,7 +33,8 @@ local function prepare_game_window()
 
     local mode_ok, result = pcall(window.setMode, 0, 0, {resizable = false})
     if not mode_ok or result == false then
-        pcall(fs.append, "launcher_log.txt", "[main] Gravity Circuit window setup failed: " .. tostring(result) .. "\n")
+        pcall(love.filesystem.append, "launcher_log.txt",
+              "[main] window setup failed: " .. tostring(result) .. "\n")
         return
     end
     pcall(window.setTitle, "LOVE 2D Switch RCE")
@@ -47,7 +44,7 @@ end
 -- nothing here needs.
 ---@return nil
 function love.load()
-    prepare_game_window()
+    ensure_window()
     -- conf.lua normally booted the launcher already; reuse it if so.
     local ok, mod = pcall(require, "launcher.app")
     if ok then

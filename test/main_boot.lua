@@ -4,16 +4,18 @@ return function(T)
     local old_love, old_arg = love, arg
     local old_app = package.loaded["launcher.app"]
 
-    ---@param identity string
-    ---@param expected_window integer
+    -- The discriminator is the actual window state, never the title: a
+    -- title whose own conf.lua already opened a window needs nothing; a
+    -- title whose romfs conf suppressed it (no window) gets one opened.
+    ---@param label string scenario name, for the check text
+    ---@param conf_opened_window boolean whether our conf.lua already opened one
+    ---@param expected_window integer how many setMode calls main.lua should make
     ---@return nil
-    local function run(identity, expected_window)
+    local function run(label, conf_opened_window, expected_window)
         local order, mode_calls, parsed_arg = {}, 0, nil
-        local window_open = false
+        local window_open = conf_opened_window
         love = {
             filesystem = {
-                ---@return string
-                getIdentity = function() return identity end,
                 ---@param name string
                 ---@param text string
                 ---@return nil
@@ -56,20 +58,20 @@ return function(T)
         dofile("src/main.lua")
         love.run()
 
-        T.check(identity .. " repairs nil arg before argument parsing",
+        T.check(label .. " repairs nil arg before argument parsing",
                 type(parsed_arg) == "table")
-        T.check(identity .. " selects the expected window setup",
+        T.check(label .. " selects the expected window setup",
                 mode_calls == expected_window)
         if expected_window > 0 then
-            T.check("Gravity Circuit opens its window before launcher boot",
+            T.check(label .. " opens its window before launcher boot",
                     order[1] == "window" and order[2] == "boot")
         end
     end
 
-    run(".Gravity Circuit", 1)
-    run("Gravity Circuit", 1)
-    run(".lovegame", 0)
-    run(".arco", 0)
+    -- A title whose romfs conf.lua suppressed the window (no window yet).
+    run("suppressed-window title", false, 1)
+    -- A title whose own (shadowed) conf.lua already opened the 0x0 window.
+    run("conf-opened-window title", true, 0)
 
     love, arg = old_love, old_arg
     package.loaded["launcher.app"] = old_app

@@ -5,6 +5,9 @@
 -- built and write the reply we would actually have to parse. That covers
 -- the parts no console test could reach cheaply - descriptor layout, the
 -- receive guards, and handle discipline.
+---@param T table test harness
+---@param H table test host
+---@return nil
 return function(T, H)
     local check = T.check
     local ffi = require("ffi")
@@ -21,17 +24,10 @@ return function(T, H)
     local console_limit = service.ADDRESS_LIMIT
     service.ADDRESS_LIMIT = 2 ^ 63
 
-    -- A fake SDK image carrying exactly the bytes the profile's signatures
-    -- demand at the offsets it names, so service.open's gates pass.
-    local SPAN = 0x1a4000
-    local image = ffi.new("uint8_t[?]", SPAN)
-    ffi.fill(image, SPAN, 0)
+    -- Fake callables exercise the selected profile's RVAs without reading
+    -- or planting executable SDK code in the host test.
+    local image = ffi.new("uint8_t[16]")
     local sdk_base = tonumber(ffi.cast("uintptr_t", image))
-    local function plant(key)
-        local bytes = service.unhex(offsets.signature(key)[1])
-        ffi.copy(image + sdk_off[key], bytes, #bytes)
-    end
-    for _, key in ipairs(service.OFFSET_KEYS) do plant(key) end
 
     local info = {sdk_base = sdk_base, off = sdk_off,
                   profile = profile.id, app_id = profile.app_id}
@@ -39,10 +35,17 @@ return function(T, H)
     -- ------------------------------------------------------- fake kernel
     local kernel = {sent = {}, next_handle = 100, reply = nil,
                     service_handle = 77, fail_send = false, send_result = 0}
+    ---@param result integer result code
+    ---@param moves integer[] moved handles
+    ---@param payload string? reply data
+    ---@return string packet
     local function reply_packet(result, moves, payload)
         -- Build an SFCO reply the way a service would.
         local buf = {}
         for i = 1, 256 do buf[i] = 0 end
+        ---@param at integer buffer index
+        ---@param v integer word
+        ---@return nil
         local function u32(at, v)
             for i = 0, 3 do buf[at + i] = v % 256; v = math.floor(v / 256) end
         end
@@ -62,18 +65,30 @@ return function(T, H)
         return table.concat(out)
     end
 
+    ---@param _ any unused return type
+    ---@param _ any unused argument types
+    ---@param address integer native address
+    ---@return function callable
     local call = {declare = function(_, _, address)
         local which
         for _, key in ipairs(service.OFFSET_KEYS) do
             if address == sdk_base + sdk_off[key] then which = key end
         end
         if which == "svc_get_service" then
+            ---@param out cdata handle output
+            ---@param name cdata service name
+            ---@param len integer service name length
+            ---@return integer result code
             return function(out, name, len)
                 kernel.requested = ffi.string(name, len)
                 out[0] = kernel.service_handle
                 return 0
             end
         elseif which == "svc_send_sync" then
+            ---@param handle integer service handle
+            ---@param page cdata request page
+            ---@param size integer request size
+            ---@return integer? result code
             return function(handle, page, size)
                 if kernel.fail_send then return nil end
                 kernel.sent[#kernel.sent + 1] = {
@@ -88,6 +103,8 @@ return function(T, H)
                 return kernel.send_result
             end
         elseif which == "svc_close_handle" then
+            ---@param handle integer service handle
+            ---@return integer result code
             return function(handle)
                 kernel.closed = kernel.closed or {}
                 kernel.closed[#kernel.closed + 1] = handle
@@ -108,14 +125,11 @@ return function(T, H)
     check("open refuses such an image instead of borrowing addresses",
           refused == nil and tostring(refused_why):find("declares no", 1, true))
 
-    -- A byte gate failure must refuse: the address is right but the code is
-    -- not the code the profile was written against.
-    local saved = image[sdk_off.svc_send_sync]
-    image[sdk_off.svc_send_sync] = 0x00
-    local wrong, wrong_why = service.open(ffi, call, info)
-    image[sdk_off.svc_send_sync] = saved
-    check("open refuses an image whose SVC code differs",
-          wrong == nil and tostring(wrong_why):find("svc_send_sync code", 1, true))
+    local missing_sync = setmetatable({svc_send_sync=false},{__index=sdk_off})
+    local wrong, wrong_why = service.open(ffi, call,
+        {sdk_base=sdk_base,off=missing_sync})
+    check("open refuses a profile without the sync-send offset",
+          wrong == nil and tostring(wrong_why):find("svc_send_sync", 1, true))
 
     -- --------------------------------------------------------- a session
     local session = assert(service.open(ffi, call, info, 0x2000))
@@ -155,11 +169,32 @@ return function(T, H)
     local word = request:byte(9) + request:byte(10) * 256
                  + request:byte(11) * 65536 + request:byte(12) * 16777216
     -- Low 6 bits are the buffer index, bits 6..15 carry the high address
-    -- bits, and the size occupies the top 16.
-    check("the pointer descriptor carries index 0 and the buffer size",
-          word % 64 == 0 and math.floor(word / 2 ^ 16) == 2)
+    -- bits, and the size occupies the top 16. nn::fssrv::sf::Path is 0x301
+    -- bytes even when the path is just "/"; a two-byte descriptor crashes
+    -- a server that casts it to that fixed-size struct.
+    check("the pointer descriptor carries the FULL filesystem path struct",
+          word % 64 == 0 and math.floor(word / 2 ^ 16) == 0x301
+          and service.FS_PATH_SIZE == 0x301)
+    local buffer = ffi.string(ffi.cast("const char*",
+        ffi.cast("uintptr_t", session.pages.send)), 0x301)
+    check("the short path is zero-padded through the declared buffer size",
+          buffer == "/" .. string.rep("\0", 0x300))
     check("the reply decodes as a 64-bit size",
           service.rd64(space.out, 0) == 0x4000)
+    check("embedded NUL and overflowing paths are refused before IPC",
+          not pcall(session.call_path, 321, 11, "/\0evil")
+          and not pcall(session.call_path, 321, 11, string.rep("a", 0x301)))
+
+    -- Domain filesystem requests share the same fixed-size path contract.
+    kernel.reply = string.rep("\0", 32) .. "SFCO" .. string.rep("\0", 220)
+    local domain_reply = assert(session.call_object(321, 1, 7, "", {path = "/"}))
+    request = kernel.sent[#kernel.sent].request
+    word = request:byte(9) + request:byte(10) * 256
+         + request:byte(11) * 65536 + request:byte(12) * 16777216
+    check("domain paths use the full-sized pointer descriptor too",
+          domain_reply.result == 0 and math.floor(word / 2 ^ 16) == 0x301)
+    check("domain path with an embedded NUL is refused before IPC",
+          not pcall(session.call_object, 321, 1, 7, "", {path = "/\0evil"}))
 
     -- Receive buffers are guarded, and a service that writes past the size
     -- we declared loses its reply rather than having it believed.
@@ -185,6 +220,7 @@ return function(T, H)
     check("a fill that is not one byte is refused",
           not pcall(session.call, handle, 7, "",
                     {recv_size = 0x10, recv_fill = 256}))
+    ---@return nil
     kernel.writes_recv = function()
         local past = ffi.cast("uint8_t*", ffi.cast("uintptr_t", session.pages.recv))
         past[0x40 + 4] = 0xff          -- four bytes beyond the declared size

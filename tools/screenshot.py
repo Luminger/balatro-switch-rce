@@ -1,87 +1,98 @@
 #!/usr/bin/env python3
-"""Render docs/screenshot.png: the launcher's status screen after boot.
+"""Capture the real launcher in an emulator, then manually review/promote it.
 
-Drives the REAL console UI (src/launcher/console.lua via src/launcher/app.lua) with
-stubbed love/resolve/sockets -- see tools/screenshot.lua -- captures its
-draw calls, and rasterizes them with the bundled JetBrains Mono subset
-at the same metrics LÖVE would use at 1280x720. The on-screen build id
-and per-file hash manifest are computed from src/ and therefore match a
-real build of the same tree.
-
-Usage: python3 tools/screenshot.py [output.png]  (default docs/screenshot.png)
+The first command leaves private raw pixels in an ignored disposable run.
+Only a separately approved command crops the guest viewport and replaces
+public documentation. Never publish an unreviewed title or account screen.
 """
 from __future__ import annotations
 
-import pathlib
-import subprocess
+import argparse
+import json
+from pathlib import Path
 import sys
-import tempfile
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
-HERE = pathlib.Path(__file__).resolve().parent
-ROOT = HERE.parent
-FONT = ROOT / "src" / "launcher" / "assets" / "mono.ttf"
-DRIVER = HERE / "screenshot.lua"
+from emulator_test import TestFailure, load_profile, run_case
 
-W, H = 1280, 720            # Switch handheld output the console targets
-SCALE = 2                   # render supersampled for a crisp README image
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_OUTPUT = ROOT / "docs" / "screenshot.png"
+
+
+def guest_frame(image: Image.Image) -> Image.Image:
+    """Find the launcher's magenta status separator and remove emulator chrome.
+
+    This is also a negative control: a blank frame or an original game's UI
+    cannot be promoted just because some emulator window was captured.
+    """
+    image = image.convert("RGB")
+    width, height = image.size
+    if width < 800 or height < 480:
+        raise TestFailure("captured window is too small to identify the launcher")
+    for y in range(25, min(height // 3, 150)):
+        row = [x for x in range(width) if (lambda p: p[0] > 170 and p[1] < 90
+                                                 and p[2] > 80)(image.getpixel((x, y)))]
+        if len(row) >= width * 0.55 and max(row) - min(row) >= width * 0.55:
+            left, right = min(row), max(row) + 1
+            top = y - 32
+            if top < 0 or height - top < 400:
+                raise TestFailure("launcher status line is not inside a full guest frame")
+            return image.crop((left, top, right, height))
+    raise TestFailure("launcher status separator absent; refuse to publish unknown pixels")
+
+
+def promote(run: Path, output: Path, reviewed: bool, replace: bool) -> Path:
+    if not reviewed:
+        raise TestFailure("inspect the private capture, then pass --reviewed explicitly")
+    run = run.expanduser().resolve()
+    if not run.is_dir() or not (run / "verdict.json").is_file():
+        raise TestFailure("private integration run with verdict is required")
+    verdict = json.loads((run / "verdict.json").read_text())
+    if verdict.get("status") != "passed" or not any(
+            "private emulator framebuffer captured" in check for check in verdict.get("checks", [])):
+        raise TestFailure("only a passed run with an emulator capture can be promoted")
+    source = run / "launcher-screen-private.png"
+    if not source.is_file():
+        raise TestFailure("passed run has no private framebuffer capture")
+    output = output.expanduser().resolve()
+    if output.exists() and not replace:
+        raise TestFailure("output exists; pass --replace to overwrite deliberately")
+    with Image.open(source) as raw:
+        frame = guest_frame(raw)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        frame.save(output)
+    return output
 
 
 def main() -> int:
-    out = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "docs" / "screenshot.png"
-
-    # The console picks its font size from the window height (launcher/console.lua):
-    # max(14, min(48, floor(h / 47))) -> 15 at 720p.
-    size = max(14, min(48, H // 47))
-    probe = ImageFont.truetype(FONT, size)
-    cell = probe.getlength("0")
-    for ch in "iMWl ":
-        if probe.getlength(ch) != cell:
-            raise SystemExit("bundled face is not monospaced?")
-    ascent, descent = probe.getmetrics()
-    glyph_h = ascent + descent
-
-    with tempfile.NamedTemporaryFile("r", suffix=".ops", delete=False) as tf:
-        ops_path = tf.name
-    try:
-        proc = subprocess.run(
-            ["luajit", str(DRIVER), str(cell), str(glyph_h), ops_path],
-            cwd=ROOT, capture_output=True, text=True, check=True)
-        sys.stderr.write(proc.stderr)
-        if "build " in proc.stderr:
-            print(proc.stderr.strip())
-
-        image = Image.new("RGB", (W * SCALE, H * SCALE))
-        draw = ImageDraw.Draw(image)
-        font = ImageFont.truetype(FONT, size * SCALE)
-
-        for line in pathlib.Path(ops_path).read_text().splitlines():
-            parts = line.split("\t")
-            if parts[0] == "R":
-                x, y, w, h = (int(v) for v in parts[1:5])
-                fill = _rgb(parts[5])
-                draw.rectangle((x * SCALE, y * SCALE,
-                                (x + w) * SCALE - 1, (y + h) * SCALE - 1), fill=fill)
-            elif parts[0] == "T":
-                x, y = int(parts[1]), int(parts[2])
-                draw.text((x * SCALE, y * SCALE), parts[4],
-                         font=font, fill=_rgb(parts[3]))
-            else:
-                raise SystemExit(f"unknown op: {line!r}")
-
-        out.parent.mkdir(parents=True, exist_ok=True)
-        image.save(out)
-        print(f"{out}: {image.size[0]}x{image.size[1]}")
-        return 0
-    finally:
-        pathlib.Path(ops_path).unlink(missing_ok=True)
-
-
-def _rgb(csv: str) -> tuple[int, int, int]:
-    r, g, b = (float(v) for v in csv.split(",")[:3])
-    return (round(r * 255), round(g * 255), round(b * 255))
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    capture = sub.add_parser("capture", help="run integration and save private screenshot")
+    capture.add_argument("--profile", required=True, type=Path)
+    capture.add_argument("--case", required=True)
+    capture.add_argument("--timeout", type=int, default=120)
+    publish = sub.add_parser("promote", help="crop a reviewed, passed private run")
+    publish.add_argument("run", type=Path)
+    publish.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    publish.add_argument("--reviewed", action="store_true")
+    publish.add_argument("--replace", action="store_true")
+    args = parser.parse_args()
+    if args.command == "capture":
+        profile = load_profile(args.profile)
+        if args.case not in profile["cases"]:
+            parser.error("unknown case in private profile")
+        run = run_case(profile, args.case, timeout=args.timeout, screenshot=True)
+        print(f"private capture: {run / 'launcher-screen-private.png'}")
+        print("Review for title imagery and private information before promotion.")
+    else:
+        print(f"reviewed emulator frame: {promote(args.run, args.output, args.reviewed, args.replace)}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (TestFailure, ValueError, OSError) as exc:
+        print(f"screenshot: {exc}", file=sys.stderr)
+        raise SystemExit(1)

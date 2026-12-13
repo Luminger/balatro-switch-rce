@@ -7,6 +7,9 @@
 -- barrier and the kernel wait are injected, and the checks below pin down
 -- WHERE they must be called, since getting that ordering wrong produces a
 -- lost wakeup or a torn read that only ever shows up on hardware.
+---@param T table
+---@param H table
+---@return nil
 return function(T, H)
     local ffi = require("ffi")
     local shared_memory = require("launcher.shared_memory")
@@ -41,6 +44,11 @@ return function(T, H)
     end
 
     -- ------------------------------------------------------- ring basics
+    ---@param capacity integer
+    ---@param deps table?
+    ---@return table producer
+    ---@return table consumer
+    ---@return table region
     local function ring(capacity, deps)
         local region = shared_memory.create(ffi, xt.OVERHEAD + capacity, "ring")
         xt.format(ffi, region, capacity)
@@ -135,8 +143,11 @@ return function(T, H)
     -- pinned here rather than left to inspection.
     do
         local events = {}
-        local deps = {barrier = function() events[#events+1] = "barrier" end,
-                      wake = function() events[#events+1] = "wake" end}
+        local deps = {
+            ---@return nil
+            barrier = function() events[#events+1] = "barrier" end,
+            ---@return nil
+            wake = function() events[#events+1] = "wake" end}
         local region = shared_memory.create(ffi, xt.OVERHEAD + 2048, "ordered")
         xt.format(ffi, region, 2048)
         local tx = xt.producer(ffi, region, deps)
@@ -215,7 +226,12 @@ return function(T, H)
         xt.format(ffi, region, 2048)
         local waited = {}
         local tx = xt.producer(ffi, region)
-        local rx = xt.consumer(ffi, region, {wait = function(addr, expected, ns)
+        local rx = xt.consumer(ffi, region, {
+            ---@param addr integer
+            ---@param expected integer
+            ---@param ns integer
+            ---@return nil
+            wait = function(addr, expected, ns)
             waited[#waited+1] = {addr = addr, expected = expected, ns = ns}
         end})
         T.check("a wait on an empty ring reaches the kernel",

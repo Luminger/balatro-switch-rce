@@ -1,3 +1,6 @@
+---@param T table test harness
+---@param H table test host
+---@return nil
 return function(T,H)
     local check=T.check
     local ffi=require("ffi")
@@ -11,6 +14,7 @@ return function(T,H)
     H.files["version.jkr"]="different Switch 2 compatibility metadata"
     local candidate=ffi.new("uint8_t[32]")
     local previous=package.loaded["jit.util"]
+    ---@return table info stand-in jit.util.funcinfo record
     package.loaded["jit.util"]={funcinfo=function()return {
         addr=tonumber(ffi.cast("uintptr_t",candidate))}end}
     local ok,result,reason=pcall(resolve.resolve,ffi)
@@ -21,7 +25,7 @@ return function(T,H)
           ok and tostring(reason):find("balatro-1.0.1f",1,true)~=nil
           and tostring(reason):find("balatro-1.0.1o",1,true)~=nil)
 
-    -- A profile carrying no signature would match ANY image and then compute
+    -- A profile carrying no main identity anchor could select ANY image.
     -- bases from the wrong offsets, so it must refuse the whole resolve
     -- rather than be tried blind. The ports' registry shipped exactly such a
     -- placeholder (all-zero offsets, present_head = "").
@@ -29,16 +33,17 @@ return function(T,H)
     local saved=offsets.profiles
     offsets.profiles={{id="unsignatured",game="x",present=0x1000,mod0=0x8,
                        got_memcpy=0x10,sdk={},expect={present_head=""}}}
+    ---@return table info stand-in jit.util.funcinfo record
     package.loaded["jit.util"]={funcinfo=function()return {
         addr=tonumber(ffi.cast("uintptr_t",candidate))}end}
     local ok2,res2,why2=pcall(resolve.resolve,ffi)
     offsets.profiles=saved
     package.loaded["jit.util"]=previous
-    check("a profile without a signature refuses the resolve",
-          ok2 and res2==nil and tostring(why2):find("declares no present_head",1,true)~=nil)
+    check("a profile without a main identity anchor refuses the resolve",
+          ok2 and res2==nil and tostring(why2):find("declares no full main identity anchor",1,true)~=nil)
 
-    -- One payload serves every title, so the save identity is the only
-    -- independent evidence that the code signature picked the right game.
+    -- One payload serves every title; only verified code bytes identify the
+    -- running image. Save labels are filesystem conventions, not proof.
     do
         local registry=require("launcher.offsets")
         local balatro=registry.by_id("balatro-1.0.1f")
@@ -69,7 +74,7 @@ return function(T,H)
         local resolve_mod=require("launcher.resolve")
         local profile=registry.by_id("balatro-1.0.1o")
         local candidate=ffi.new("uint8_t[64]")
-        local head=registry.signature and profile.expect.present_head
+        local head=profile.expect.present_head
         -- Plant the profile's own present prologue at the anchor so the
         -- real selection path runs.
         local planted=require("launcher.bytes").unhex(head)
@@ -87,6 +92,8 @@ return function(T,H)
         check("every profile declares the app id a save belongs to",
               profile.app_id~=nil
               and registry.by_id("balatro-1.0.1f").app_id~=nil
+              and registry.by_id("gravity-circuit-japan-v1.0.8").app_id
+                  ==0x010030F01AF7E000
               and registry.by_id("arco-v0+v1.2.0").app_id~=nil)
         -- The planted anchor passes signature selection and is then
         -- refused by the first base check, which is what should happen:
@@ -99,89 +106,124 @@ return function(T,H)
     -- hold across games or the wrong image can be selected.
     do
         local registry=require("launcher.offsets")
-        local seen,dupe,complete={},nil,true
+        local seen,heads,dupe,complete={},{},nil,true
         for _,p in ipairs(registry.profiles) do
-            local head=p.expect and p.expect.present_head
+            local expect=p.expect or {}
+            local head=expect.present_head
+            local tail=expect.present_tail
             if not (p.id and p.game and p.identity and p.present and p.got_memcpy
-                    and p.sdk and type(head)=="string" and #head==32) then
+                    and p.sdk and type(head)=="string" and #head==32
+                    and type(expect.memcpy_head)=="string" and #expect.memcpy_head==32
+                    and (tail==nil or (type(tail)=="string" and #tail==16
+                         and type(expect.present_tail_offset)=="number"))) then
                 complete=false
             end
             if head then
-                if seen[head] then dupe=head end
-                seen[head]=p.id
+                local signature=head.."|"..tostring(expect.present_tail_offset or 0)
+                                     .."|"..tostring(tail or "")
+                if seen[signature] then dupe=signature end
+                if heads[head] and (tail==nil or heads[head].tail==nil) then
+                    dupe=head.." (shared prefix without a disambiguating tail)"
+                end
+                seen[signature]=p.id
+                heads[head]={tail=tail}
             end
         end
         check("every profile is complete and signed",complete)
-        -- Two images sharing a signature would make selection ambiguous,
-        -- and declared order would silently decide which one wins.
-        check("no two profiles share a present signature",dupe==nil,dupe)
-        check("all three supported titles have profiles",
+        -- Two images may share the first 16 bytes only if their tails at
+        -- the first differing instruction distinguish them before base reads.
+        check("no two profiles share a full present signature",dupe==nil,dupe)
+        check("all three game families and the Japanese edition have profiles",
               registry.by_id("balatro-1.0.1f")~=nil
               and registry.by_id("gravity-circuit-v1.0")~=nil
+              and registry.by_id("gravity-circuit-japan-v1.0.8")~=nil
               and registry.by_id("arco-v0+v1.2.0")~=nil)
 
-        -- A per-image signature override must not widen any other image's
-        -- gate: that is the whole point of keeping it on the profile.
         local gc=registry.by_id("gravity-circuit-v1.0")
-        local shared=registry.signature("thunk_ptr")
-        local gc_list=registry.signature("thunk_ptr",gc)
-        check("the shared thunk_ptr list stays single-encoding",#shared==1)
-        check("an overriding profile gets its recovered single encoding",#gc_list==1
-              and gc_list[1]~=shared[1])
-        check("the override does not leak into the shared gate",
-              registry.accepts("thunk_ptr",shared[1])
-              and not registry.accepts("thunk_ptr",gc_list[1]))
-        check("and the overriding image refuses the other's encoding",
-              registry.accepts("thunk_ptr",gc_list[1],gc)
-              and not registry.accepts("thunk_ptr",shared[1],gc))
+        local update=registry.by_id("gravity-circuit-v1.2.1")
+        local japan=registry.by_id("gravity-circuit-japan-v1.0.8")
+        check("GC editions share one SDK profile but distinct main identities",
+              gc.sdk==update.sdk and gc.sdk==japan.sdk
+              and gc.expect.memcpy_head==japan.expect.memcpy_head
+              and gc.expect.present_head==japan.expect.present_head
+              and gc.expect.present_tail~=japan.expect.present_tail)
     end
 
-    -- The one byte gate every per-image feature stands on. Five callers
-    -- share it, so its length handling and its variant handling are tested
-    -- here rather than five times over.
+    -- The Western and Japanese GC main images have an identical 16-byte
+    -- present head at RVAs 0x239360 and 0x239370. Check the first
+    -- differing instruction BEFORE deriving a module base from either.
     do
         local registry=require("launcher.offsets")
         local bytes=require("launcher.bytes")
-        local SPAN=0x2000
-        local image=ffi.new("uint8_t[?]",SPAN)
-        ffi.fill(image,SPAN,0)
-        local base=tonumber(ffi.cast("uintptr_t",image))
-        -- A key with ONE accepted encoding, and a key with two.
-        local one=registry.signature("svc_close_handle")[1]
-        local two=registry.signature("fiber_capture")
-        local info={sdk_base=base,off={svc_close_handle=0x100,fiber_capture=0x200,
-                                       absent_offset=nil}}
-        ffi.copy(image+0x100,bytes.unhex(one),#one/2)
-        local ok,why=registry.verify(ffi,info,"svc_close_handle")
-        check("a matching gate passes",ok==true,why)
+        ---@param profile table one Western or Japanese GC profile
+        ---@param tamper boolean? replace the profile's main tail with unknown bytes
+        ---@param sdk_tamper boolean? replace the SDK's single identity anchor
+        ---@return table? image resolved image on success
+        ---@return string? reason refusal when the image is unknown
+        local function synthetic(profile,tamper,sdk_tamper)
+            local main_storage=ffi.new("uint8_t[?]",profile.got_memcpy+0x3000)
+            local sdk_storage=ffi.new("uint8_t[?]",profile.sdk.memcpy+0x3000)
+            local main_addr=tonumber(ffi.cast("uintptr_t",main_storage))
+            local sdk_addr=tonumber(ffi.cast("uintptr_t",sdk_storage))
+            local main=main_addr+(0x1000-main_addr%0x1000)%0x1000
+            local sdk=sdk_addr+(0x1000-sdk_addr%0x1000)%0x1000
+            local anchor=main+profile.present
+            local head=bytes.unhex(profile.expect.present_head)
+            local tail=tamper and string.rep("\0",8)
+                or bytes.unhex(profile.expect.present_tail)
+            ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",anchor)),head,#head)
+            ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",
+                anchor+profile.expect.present_tail_offset)),tail,#tail)
+            ffi.cast("uint32_t*",ffi.cast("uintptr_t",main+4))[0]=profile.mod0
+            ffi.cast("uint32_t*",ffi.cast("uintptr_t",main+profile.mod0))[0]=0x30444f4d
+            ffi.cast("uint32_t*",ffi.cast("uintptr_t",sdk+4))[0]=profile.sdk.mod0
+            ffi.cast("uint32_t*",ffi.cast("uintptr_t",sdk+profile.sdk.mod0))[0]=0x30444f4d
+            ffi.cast("uint64_t*",ffi.cast("uintptr_t",main+profile.got_memcpy))[0]=
+                sdk+profile.sdk.memcpy
+            local memcpy=bytes.unhex(profile.expect.memcpy_head)
+            ffi.copy(ffi.cast("void*",ffi.cast("uintptr_t",sdk+profile.sdk.memcpy)),
+                     memcpy,#memcpy)
+            if sdk_tamper then
+                ffi.cast("uint8_t*",ffi.cast("uintptr_t",sdk+profile.sdk.memcpy))[0]=0
+            end
+            local previous=package.loaded["jit.util"]
+            ---@return table info synthetic JIT C-function address
+            local function funcinfo() return {addr=anchor} end
+            package.loaded["jit.util"]={funcinfo=funcinfo}
+            local image,why=resolve.resolve(ffi)
+            package.loaded["jit.util"]=previous
+            return image,why
+        end
+        local base=registry.by_id("gravity-circuit-v1.0")
+        local japan=registry.by_id("gravity-circuit-japan-v1.0.8")
+        local b,bwhy=synthetic(base)
+        local j,jwhy=synthetic(japan)
+        check("Western GC selects its own profile despite Japan's shared head",
+              b and b.profile==base.id and b.app_id==base.app_id,bwhy)
+        check("Japanese GC selects its own app ID and save contract",
+              j and j.profile==japan.id and j.app_id==0x010030F01AF7E000,jwhy)
+        local unknown,why=synthetic(japan,true)
+        check("a shared head with an unfamiliar tail fails before base reads",
+              unknown==nil and tostring(why):find("unsupported present code image",1,true))
+        local mixed,mixed_why=synthetic(japan,false,true)
+        check("a matching main with an unknown SDK anchor fails centrally",
+              mixed==nil and tostring(mixed_why):find("interposed SDK image",1,true))
+    end
 
-        -- The SECOND variant must pass too: a key with alternatives is
-        -- checked one-of, and reading only the first would reject it.
-        ffi.copy(image+0x200,bytes.unhex(two[2]),#two[2]/2)
-        local ok2,_,which=registry.verify(ffi,info,"fiber_capture")
-        check("a second accepted encoding passes, and says which",
-              ok2==true and which==2)
-
-        -- One wrong byte must fail, including a byte PAST the first
-        -- encoding's length - the bug five separate length computations
-        -- could have hidden.
-        image[0x100+#one/2-1]=0xff
-        local bad,bad_why=registry.verify(ffi,info,"svc_close_handle")
-        check("a differing trailing byte fails, naming the key and offset",
-              bad==false and tostring(bad_why):find("svc_close_handle",1,true)~=nil
-              and tostring(bad_why):find("+100",1,true)~=nil)
-
-        local missing,missing_why=registry.verify(ffi,info,"save_find")
-        check("a key the image does not declare is refused by name",
-              missing==false and tostring(missing_why):find("no save_find offset",1,true)~=nil)
-        local unresolved=registry.verify(ffi,{},"svc_close_handle")
-        check("an unresolved image is refused",unresolved==false)
-
-        -- verify_all stops at the first disagreement and reports it.
-        local all,all_why=registry.verify_all(ffi,info,
-            {"fiber_capture","svc_close_handle"})
-        check("verify_all reports the first key that disagrees",
-              all==false and tostring(all_why):find("svc_close_handle",1,true)~=nil)
+    -- A selected profile supplies offsets, not a byte signature for every
+    -- native entry. Absence or an unresolved SDK is the capability refusal.
+    do
+        local registry=require("launcher.offsets")
+        local info={sdk_base=0x1000,
+                    off={svc_close_handle=0x100,fiber_capture=0x200}}
+        local ok,why=registry.require(info,{"fiber_capture","svc_close_handle"})
+        check("a declared offset family is available without reading code",
+              ok==true,why)
+        local missing,missing_why=registry.require(info,{"svc_close_handle","save_find"})
+        check("an undeclared capability names its missing offset",
+              missing==false and tostring(missing_why):find("no save_find offset",1,true))
+        local unresolved=registry.require({},{"svc_close_handle"})
+        check("an unresolved image cannot supply native offsets",unresolved==false)
     end
 
     local jank_ffi=require("launcher.jank_ffi")
@@ -190,6 +232,7 @@ return function(T,H)
     check("known-good coroutine tail thunk matches original image",
           jank_ffi.L_SLOT==0x18 and jank_ffi.VT_CALLEE==0x18
           and off.sdk.thunk_ptr==0x8b1ac)
+    ---@return string address
     local f=setmetatable({},{__tostring=function()return "function: 0x1234abcd" end})
     check("C-function object address parsed",jank_ffi.obj_addr(f)==0x1234abcd)
 
@@ -211,11 +254,15 @@ return function(T,H)
         local saved_obj_addr=jank_ffi.obj_addr
         local observed_during_borrow=nil
         slot[0]=0xcafef00dULL
+        ---@param what string garbage collector operation
+        ---@return boolean? running state
         collectgarbage=function(what)
             if what=="stop" then running=false events[#events+1]="stop"
             elseif what=="restart" then running=true events[#events+1]="restart"
             else return real_collect(what) end
         end
+        ---@param v any victim or thread
+        ---@return integer address
         jank_ffi.obj_addr=function(v)
             -- Mimics tostring()'s allocation: a GC step here must be
             -- impossible, i.e. the collector is already stopped.
@@ -223,6 +270,7 @@ return function(T,H)
             if type(v)=="thread" then return fake_L end
             return victim_addr
         end
+        ---@return nil
         local probe=setmetatable({},{__call=function()
             observed_during_borrow=tonumber(slot[0])
             events[#events+1]=running and "BORROW-WITH-GC-RUNNING" or "borrow"
@@ -255,6 +303,9 @@ return function(T,H)
     -- native call. Each case drives call_ptr with a fake collector that
     -- tracks its own state, so isrunning answers truthfully.
     do
+        ---@param initially_running boolean collector state
+        ---@param policy string? GC policy
+        ---@return table result and observed states
         local function drive(initially_running, policy)
             local slot=ffi.new("uint64_t[4]")
             local slot_addr=tonumber(ffi.cast("uintptr_t",slot))
@@ -264,18 +315,23 @@ return function(T,H)
             local real_collect=collectgarbage
             local saved_obj_addr=jank_ffi.obj_addr
             slot[0]=0xcafef00dULL
+            ---@param what string garbage collector operation
+            ---@return boolean? running state
             collectgarbage=function(what)
                 if what=="stop" then running=false events[#events+1]="stop"
                 elseif what=="restart" then running=true events[#events+1]="restart"
                 elseif what=="isrunning" then return running
                 else return real_collect(what) end
             end
+            ---@param v any victim or thread
+            ---@return integer address
             jank_ffi.obj_addr=function(v)
                 events[#events+1]=running and "ALLOC-WITH-GC-RUNNING" or "alloc"
                 if type(v)=="thread" then return slot_addr-jank_ffi.L_SLOT end
                 return victim_addr
             end
             local borrowed=false
+            ---@return nil
             local probe=setmetatable({},{__call=function()
                 borrowed=true
                 events[#events+1]=running and "BORROW-WITH-GC-RUNNING" or "borrow"
@@ -338,6 +394,8 @@ return function(T,H)
     -- selected, because it could not check its own precondition.
     do
         local real_collect=collectgarbage
+        ---@param what string garbage collector operation
+        ---@return any collector result
         collectgarbage=function(what)
             if what=="isrunning" then error("bad option 'isrunning'") end
             return real_collect(what)
@@ -361,7 +419,14 @@ return function(T,H)
     local info={sdk_base=0x10000000,off=off.sdk}
 
     local seen
+    ---@return nil
     local facade=require("launcher.native").install(love,ffi,function()end,info,
+        ---@param _ any unused ffi
+        ---@param _ any unused victim
+        ---@param _ any unused image
+        ---@param target integer native address
+        ---@param args table native arguments
+        ---@return table raw result
         function(_,_,_,target,args)
             seen={target=target,args=args}
             return {raw=ffi.cast("uint64_t",16),int32=ffi.cast("int32_t",16)}

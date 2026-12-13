@@ -1,17 +1,17 @@
 """Supported-title registry.
 
 Every title runs the SAME launcher payload: one tree under `src/`, one
-fingerprint, with the running image identified at boot by code signature
-(see `src/launcher/offsets.lua` and `resolve.lua`). So an entry here states
+fingerprint, with the running image identified once at boot by its main and
+SDK identity anchors (see `src/launcher/offsets.lua` and `resolve.lua`); an
+unrecognized image is unsupported. So an entry here states
 only what cannot be shared, which is everything the console and JKSV impose:
 
   * `app_id`, `save_size`, `journal_size` - written into the JKSV metadata,
     read from `ns_applet.NS_ApplicationControlData`.
   * `identity` - the save-identity directory the title itself sets, which is
-    the prefix inside the archive. The launcher also uses it at runtime as
-    independent evidence that the code signature picked the right image, so
-    build.py cross-checks this string against the profiles that claim the
-    game (see `check_identity`).
+    the prefix inside the archive. The native image is selected by code,
+    never by a save label; build.py cross-checks the archive prefix against
+    the profiles that claim this game (see `check_identity`).
   * `jksv_folder` and `display_name` - what the operator types and sees.
 
 To add a title: add an entry here, and add a profile to
@@ -79,6 +79,19 @@ GAMES: dict[str, Game] = {
         app_id=0x01008D9019128000,
         save_size=16 * 1024 * 1024,
         journal_size=16 * 1024 * 1024,
+    ),
+    # The Japanese Oizumi Amuzio release is a distinct application and save
+    # format, despite sharing the game's save identity and its SDK code.
+    # Its physical cartridge supplied the exact 1.0.8 image verified here;
+    # Japanese digital releases must still match that image to use its profile.
+    "gravity-circuit-japan": Game(
+        id="gravity-circuit-japan",
+        display_name="Gravity Circuit (Japan)",
+        jksv_folder="Gravity Circuit",
+        identity=".Gravity Circuit",
+        app_id=0x010030F01AF7E000,
+        save_size=4 * 1024 * 1024,
+        journal_size=1 * 1024 * 1024,
     ),
     "arco": Game(
         id="arco",

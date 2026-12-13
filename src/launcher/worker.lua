@@ -17,16 +17,8 @@
 -- a love.graphics table whose present IS that same C function.
 local M = {}
 
----@class launcher.worker.gadget
----@field offset integer bytes from sdk_base to the gadget
----@field bytes string lowercase hex the byte gate must find there
-
--- Gadgets a worker needs, byte-gated before use like every other native
--- entry point here.
----@type launcher.worker.gadget
-M.TICK = {offset = 1274432, bytes = "20e03bd5c0035fd6"} -- ARM generic timer
----@type launcher.worker.gadget
-M.SLEEP = {offset = 1274112, bytes = "b0cf1214"}        -- nn::os::SleepThread
+-- Worker timing offsets come only from the image profile resolved by main.
+-- There are no fallback addresses from a different build.
 
 -- Read a set of modules out of the save and register them.
 --
@@ -56,46 +48,6 @@ function M.load_modules(read, names, loaded)
         mods[modname] = mod
     end
     return mods
-end
-
--- Verify a gadget's bytes before anything calls it.
----@param ffi table
----@param address integer where the gadget is expected to be
----@param want_hex string lowercase hex the leading bytes must spell
----@return boolean? ok
----@return string? reason
-function M.gate(ffi, address, want_hex)
-    local p = ffi.cast("const uint8_t *", ffi.cast("uintptr_t", address))
-    -- Collected byte by byte, then concatenated in place: the name holds
-    -- the parts and then the hex they spell.
-    ---@type any
-    local got = {}
-    for i = 0, (#want_hex / 2) - 1 do got[#got + 1] = ("%02x"):format(tonumber(p[i])) end
-    got = table.concat(got)
-    if got ~= want_hex then
-        return nil, ("byte gate failed: %s, expected %s"):format(got, want_hex)
-    end
-    return true
-end
-
--- Worker VMs must receive the resolved image's gadget encodings as well as
--- its offsets. Profiles can replace the shared signatures (notably GC's
--- thunk_ptr); dropping them makes preflight compare against another title.
----@param signatures table? resolved signature map
----@return string source Lua chunk returning an equivalent signature map
-function M.serialize_signatures(signatures)
-    local entries = {}
-    for key, encodings in pairs(signatures or {}) do
-        assert(type(key) == "string", "non-string signature key")
-        assert(type(encodings) == "table", "signature encodings must be a table")
-        local values = {}
-        for i, encoding in ipairs(encodings) do
-            assert(type(encoding) == "string", "signature encoding must be a string")
-            values[#values + 1] = ("[%d]=%q"):format(i, encoding)
-        end
-        entries[#entries + 1] = ("[%q]={%s}"):format(key, table.concat(values, ","))
-    end
-    return "return {" .. table.concat(entries, ",") .. "}"
 end
 
 -- Install the shims the launcher's modules expect to find in a main state.
@@ -197,14 +149,10 @@ end
 ---@return string? reason
 function M.measure_hz(ffi, call, sdk_base, now, seconds, info)
     seconds = seconds or 0.25
-    local tick_offset = info and info.off and info.off.system_tick or M.TICK.offset
-    -- Gate the gadget BEFORE executing it. Measuring used to jump
-    -- straight to the address, so a base that was not this image - a
-    -- stubbed one in the offline harness, or an unprofiled build on
-    -- hardware - executed whatever happened to be there. That is a crash,
-    -- not an error, and pcall does not catch it.
-    local ok, why = M.gate(ffi, sdk_base + tick_offset, M.TICK.bytes)
-    if not ok then return nil, "tick gadget: " .. tostring(why) end
+    local tick_offset = info and info.off and info.off.system_tick
+    if type(tick_offset) ~= "number" then
+        return nil, "this image declares no system_tick offset"
+    end
     local t0 = now()
     local c0, dispatch_why = call(sdk_base + tick_offset, {})
     if not c0 then return nil, "tick dispatch failed: " .. tostring(dispatch_why) end
@@ -248,15 +196,12 @@ end
 ---@return launcher.worker.timing? timing
 ---@return string? reason
 function M.timing(ffi, call, sdk_base, hz, info)
-    local off = info and info.off or {}
-    local tick_offset = off.system_tick or M.TICK.offset
-    local sleep_offset = off.thread_sleep or M.SLEEP.offset
-    local sleep_bytes = info and info.signatures and info.signatures.thread_sleep
-        and info.signatures.thread_sleep[1] or M.SLEEP.bytes
-    local ok, why = M.gate(ffi, sdk_base + tick_offset, M.TICK.bytes)
-    if not ok then return nil, "tick gadget: " .. tostring(why) end
-    ok, why = M.gate(ffi, sdk_base + sleep_offset, sleep_bytes)
-    if not ok then return nil, "sleep gadget: " .. tostring(why) end
+    local off = info and info.off
+    if not (off and type(off.system_tick) == "number"
+            and type(off.thread_sleep) == "number") then
+        return nil, "this image declares no worker timer/sleep offsets"
+    end
+    local tick_offset, sleep_offset = off.system_tick, off.thread_sleep
     if not (type(hz) == "number" and hz > 0) then
         return nil, "no measured timer frequency"
     end

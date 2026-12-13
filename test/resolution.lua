@@ -1,3 +1,6 @@
+---@param T table
+---@param H table
+---@return nil
 return function(T,H)
     local check=T.check
     H.files["conf.lua"]="return 1"
@@ -5,6 +8,7 @@ return function(T,H)
     local log=require("launcher.log")
     local stamp=require("launcher.fingerprint")
     local console=require("launcher.console")
+    ---@return string time
     console.clock=function() return "21:48:07" end
     local status="RPC 192.168.131.151:9026    FTP 192.168.131.151:5000"
 
@@ -21,7 +25,9 @@ return function(T,H)
     local sizes,prev_rows={},nil
     for _,m in ipairs(modes) do
         local w,h=m[1],m[2]
+        ---@return integer width
         love.graphics.getWidth=function() return w end
+        ---@return integer height
         love.graphics.getHeight=function() return h end
         log.lines={}
         for _,line in ipairs(stamp.manifest_lines(log.manifest,3)) do
@@ -72,6 +78,9 @@ return function(T,H)
 
     -- Taller displays must get BIGGER text, not merely more rows: a fixed
     -- cap made 4K output unreadable while still passing every fit check.
+    ---@param a table
+    ---@param b table
+    ---@return boolean less
     table.sort(sizes,function(a,b) return a.h<b.h end)
     local scaled=true
     for i=2,#sizes do

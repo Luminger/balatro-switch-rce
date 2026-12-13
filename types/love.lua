@@ -82,6 +82,7 @@
 ---@field setColorMask fun(r?: boolean, g?: boolean, b?: boolean, a?: boolean)
 
 ---@class love.window
+---@field isOpen fun(): boolean
 ---@field setMode fun(w: number, h: number, flags?: table): boolean
 ---@field setTitle fun(title: string)
 

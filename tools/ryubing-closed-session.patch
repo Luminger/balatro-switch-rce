@@ -1,0 +1,12 @@
+diff --git a/src/Ryujinx.HLE/HOS/Services/ServerBase.cs b/src/Ryujinx.HLE/HOS/Services/ServerBase.cs
+--- a/src/Ryujinx.HLE/HOS/Services/ServerBase.cs
++++ b/src/Ryujinx.HLE/HOS/Services/ServerBase.cs
+@@ -288,7 +288,7 @@ namespace Ryujinx.HLE.HOS.Services
+                             _wakeEvent.WritableEvent.Clear();
+                         }
+                     }
+-                    else if (rc == KernelResult.PortRemoteClosed && signaledIndex >= 0 && SmObjectFactory != null)
++                    else if (rc == KernelResult.PortRemoteClosed && signaledIndex >= 0)
+                     {
+                         DestroySession(handles[signaledIndex]);
+                     }
