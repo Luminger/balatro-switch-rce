@@ -71,8 +71,7 @@ the save verbatim.
 - **RPC**: evaluate Lua in the title's process,
   `python3 rpc.py <console-ip> 'return 2+2'`.
 - **FTP**: read/replace the launcher's own files (`conf.lua`, `main.lua`,
-  `launcher/*.lua`, `workers/*.lua`), so the launcher re-stages itself without a
-  save restore.
+  `launcher/*.lua`), so the launcher re-stages itself without a save restore.
 - An append-only savedata log of every RPC/FTP peer, command and transfer
   (passwords are never logged), a phase breadcrumb that survives aborts,
   and socket rebind recovery after sleep/wake. Save logging is a switch
@@ -90,59 +89,28 @@ the save verbatim.
 
 ## Calling native code
 
-The retail build's LuaJIT cannot call a cdata function pointer at all: its
-`lj_vm_ffi_call` was linked with no body onto eight bytes of alignment
-padding, so `ffi.cast("int(*)(int)", addr)(1)` executes an undefined
-instruction and kills the process. The marshalling around it is intact and
-correct — only the dispatch is missing — so the launcher rebuilds that
-dispatch out of gadgets already present in the title's SDK and exposes it as
-plain Lua functions:
+The retail LuaJIT cannot call a cdata function pointer: its `lj_vm_ffi_call`
+was linked with no body, so `ffi.cast("int(*)(int)", addr)(1)` executes an
+undefined instruction and kills the process. The marshalling around it is
+intact, so the launcher rebuilds the dispatch from gadgets already in the
+title's SDK and exposes it as plain Lua:
 
 ```lua
--- in an RPC chunk: resolve from the SDK's export table, then declare
-local sdk  = package.loaded["launcher.app"].info.sdk_base
-local pow  = love.ffi.declare("double", {"double", "double"}, sdk + 0x544470)
-local blen = love.ffi.declare("size_t", {"const char *"},     sdk + 0x53b620)
-
+local sdk = package.loaded["launcher.app"].info.sdk_base
+local pow = love.ffi.declare("double", {"double", "double"}, sdk + 0x544470)
 return pow(2, 10)            --> 1024
 ```
 
-Supported: up to 8 integer/pointer arguments (`x0`–`x7`), up to 8
-float/double arguments (`d0`–`d7`), and a `void`/integer/pointer/`float`/
-`double` return. Stack-passed arguments are **refused** at declare time
-rather than mis-marshalled: both available return-capture gadgets pop their
-saved registers from exactly where AAPCS64 puts the first stack argument, and
-a census of the shipped images found no gadget without that collision.
-Struct-by-value, hidden-`x8` struct returns, varargs and `long double` are
-refused for the same reason — explicitly, with an error naming the cause.
-
-Three further quirks of this LuaJIT build will bite you if you write Lua
-against the title, and all four have one root cause (the VM was generated
-with DynASM's FFI conditional off while the C library has `LJ_HASFFI=1`):
-
-- `0ULL` is **not** a 64-bit literal — it evaluates to a plain number equal
-  to that literal's constant-table index. Build constants with `ffi.cast`.
-- 64-bit cdata `==` is **false for equal values**. Use `love.ffi.u64_eq` and
-  `love.ffi.u64_is_zero`.
-- Any **Lua metamethod on a cdata** kills the process. Use
-  `love.ffi.metatype`, which refuses every fatal shape with a Lua error and
-  allows the one that works (a table `__index`, methods included).
-
-`docs/luajit-build-defects.md` has the instruction-level evidence for each,
-including the dispatch-table artifact that proves the root cause.
-
-`love.ffi.invoke(addr, ...)` is the same call with the older
-integer-argument-only shape and a raw `x0` result. There is exactly **one**
-native-call implementation behind both. `resolve.lua` selects a profile once
-from main and SDK identity anchors; an unfamiliar image is refused before a
-native call. `preflight` checks that the selected profile declares every
-required RVA, not individual gadget bytes. Offline exact-image tests replay
-the chain through pinned private SDK code. New code should use `declare`.
-
-> Upgrading from the initial release: `launcher/fiber_call.lua` no longer exists.
-> `love.ffi.invoke` is unchanged, so scripts that used it keep working; code
-> that required that module directly should require `launcher.native_call` and call
-> `gp_invoke` instead.
+Up to 8 integer/pointer and 8 float/double arguments and a
+void/integer/pointer/float/double return; stack-passed arguments, struct
+returns, varargs and `long double` are refused at declare time with a reason.
+Three quirks of this build bite any Lua written against the title: `0ULL` is
+not a 64-bit literal, 64-bit cdata `==` is false for equal values (use
+`love.ffi.u64_eq`), and a Lua metamethod on a cdata kills the process (use
+`love.ffi.metatype`). The full call surface is in
+[`docs/LAUNCHER-API.md`](docs/LAUNCHER-API.md); the instruction-level evidence
+for the quirks is in
+[`docs/luajit-build-defects.md`](docs/luajit-build-defects.md).
 
 ## Supported titles
 
@@ -213,42 +181,27 @@ the image profiles that claim the title. A manifest is written next to the
 archive so a pulled log's per-file hashes can be matched to the exact tree
 that produced it.
 
-The exact-image gate recognizes the checked Balatro, Arco, and Gravity Circuit
-flat NSO dumps by their SHA256 hashes. It checks the native-call gadget bytes
-at each title's declared offsets and decodes the context-restore loads.
-Gravity Circuit's gate also resolves every declared NIFM/socket function RVA
-through the SDK dynamic symbol table, confirms the main `memcpy` GOT import,
-checks its worker timer/sleep exports, resolves the save-mount wrappers to
-their `MountTable` GOT entries, and checks each main-image signature,
-including the Japanese edition's disambiguating `present` tail.
-Balatro's gate checks its missing
-`lj_vm_ffi_call` stub; Arco uses a different path, so that Balatro-specific
-assertion is skipped for Arco. The image tests skip unless you point them at
-your own dumps:
-`LAUNCHER_FLAT_DIR=/path/to/dumps` containing `main.flat.bin` and
-`sdk.flat.bin` (file offset == virtual address). No dumps are redistributed
-here. Gravity Circuit uses a separate root containing `base/` and `update/`,
-each with `main.flat.bin` and `sdk.flat.bin`; point `LAUNCHER_GC_FLAT_DIR` at
-that root. The Japanese edition is a distinct application; its tested
-1.0.8 image came from a physical cartridge, but the title ID also appears
-in the Japanese download listing. `LAUNCHER_GC_JAPAN_FLAT_DIR` supplies its
-private flat `main`/SDK pair (and optionally its control metadata). Its SDK
-matches the Western image; its main NSO does not. No dumps are shipped.
+Opt-in exact-image tests check the native-call gadget bytes at each title's
+declared offsets (and, for Gravity Circuit, resolve every declared
+NIFM/socket and save-mount RVA through the SDK symbol table). They skip
+unless you point them at your own private flat dumps, each directory holding
+`main.flat.bin`/`sdk.flat.bin` at file-offset == virtual-address:
+`LAUNCHER_FLAT_DIR` (Balatro), `LAUNCHER_GC_FLAT_DIR` (Western Gravity
+Circuit, a root with `base/` and `update/`), `LAUNCHER_GC_JAPAN_FLAT_DIR`
+(the Japanese edition), and `LAUNCHER_ARCO_FLAT_DIR` (Arco). No dumps are
+redistributed.
 
-An opt-in, private-profile emulator integration runner is described in
-[`docs/EMULATOR-TESTS.md`](docs/EMULATOR-TESTS.md). It requires a vanilla
-title boot before testing the launcher. Both supported Balatro images passed
-its RPC/FTP checks in a Ryujinx-derived emulator; Arco v0 and v1.1.0
-also passed worker-hosted RPC/FTP, the account survey and rebind tests with
-the session-cleanup patch in `tools/ryubing-closed-session.patch`.
-Gravity Circuit's Western v0 code image and the Japanese 1.0.8 image
-recovered from a cartridge also passed worker-hosted RPC/FTP, account
-survey, stress and rebind tests. The cartridge itself was transferred into
-ignored local storage; a shared-launcher **hardware** check on it remains
-outstanding. The Western 1.2.1
-and Arco 1.2.0 updates were not locally rerun. *Arco v1.2.0 remains the
-porter's image claim.* Emulator observations are not hardware verification;
-no copyrighted title content, keys or firmware are shipped.
+The opt-in, private-profile emulator integration runner is described in
+[`docs/EMULATOR-TESTS.md`](docs/EMULATOR-TESTS.md); it boots the vanilla
+title before testing the launcher. Both Balatro images, Arco v0 and v1.1.0,
+and the Western v0 and Japanese 1.0.8 Gravity Circuit images passed
+worker-hosted RPC/FTP, account-survey, stress and rebind checks in a patched
+Ryujinx-derived emulator (`tools/ryubing-closed-session.patch`). A
+shared-launcher **hardware** check on the Japanese cartridge remains
+outstanding, and the Western 1.2.1 and Arco 1.2.0 updates were not locally
+rerun (*Arco v1.2.0 remains the porter's image claim*). Emulator observations
+are not hardware verification; no copyrighted title content, keys or firmware
+are shipped.
 
 The archive contains no game profiles or settings: only launcher files, the
 bundled font license, and generated JKSV metadata with a **zero account
@@ -291,12 +244,6 @@ A separately released **native Switch 2 Balatro** binary is a different
 image and cannot inherit these Switch 1 gadget offsets; the resolver fails
 closed on it.
 
-## RPC protocol
-
-The RPC server speaks JSON-RPC 2.0 with a `JSONRPC/1` connection opener:
-see `docs/rpc-protocol.md` for the wire format, methods, error codes and
-the client library (`launcher_rpc.py` / `rpc.py`).
-
 ## Live use
 
 The status bar shows the address of each service, for example
@@ -321,13 +268,39 @@ listening claim.
 A broken savedata shadow can be recovered with a known-good JKSV restore
 or an external save manager; there is no in-app kill switch.
 
+## Documentation
+
+- [`docs/LAUNCHER-API.md`](docs/LAUNCHER-API.md) - the API a payload or an
+  RPC `eval` can call (logging, the native-call surface, the payload `ctx`);
+  generated from source.
+- [`docs/rpc-protocol.md`](docs/rpc-protocol.md) - the RPC wire format,
+  methods, error codes and client library.
+- [`docs/EMULATOR-TESTS.md`](docs/EMULATOR-TESTS.md) - the opt-in emulator
+  integration harness and what each profile proves.
+- [`docs/ports/`](docs/ports/) - per-image port notes for Gravity Circuit
+  and Arco.
+- [`docs/SWITCH2.md`](docs/SWITCH2.md) - the Switch 2 compatibility-mode
+  portability boundary.
+- [`docs/RESTART-AND-AWAKE.md`](docs/RESTART-AND-AWAKE.md) and
+  [`docs/ROAMING.md`](docs/ROAMING.md) - suspend/wake and Wi-Fi roaming
+  recovery.
+- [`docs/luajit-build-defects.md`](docs/luajit-build-defects.md),
+  [`docs/vm-defects-observed.md`](docs/vm-defects-observed.md),
+  [`docs/NATIVE-CALL-STATE.md`](docs/NATIVE-CALL-STATE.md),
+  [`docs/native-entry-without-gclist.md`](docs/native-entry-without-gclist.md)
+  and [`docs/thread-lifetime-faults.md`](docs/thread-lifetime-faults.md) -
+  the LuaJIT/native-call internals and research notes.
+- [`AGENTS.md`](AGENTS.md) - contributor/agent orientation and the gates.
+
 ## Legal
 
 Code: **GPL-3.0** (see `LICENSE`). The bundled JetBrains Mono subset in
 `src/launcher/assets/` is under the SIL Open Font License 1.1 (`OFL.txt`), which
 also ships inside every built save archive.
 
-"Balatro" and "Nintendo Switch" are trademarks of their respective owners;
-this project is not affiliated with or endorsed by them. This is a proof
-of concept for consoles you own. The authors take no responsibility for
-what you do with it.
+"Balatro", "Gravity Circuit", "Arco" and "Nintendo Switch" are trademarks
+of their respective owners; this project is not affiliated with or endorsed
+by any of them, nor by the games' developers or publishers. It ships no
+copyrighted game code, assets, keys or firmware: you supply your own legally
+obtained titles. This is a proof of concept for consoles you own. The
+authors take no responsibility for what you do with it.
