@@ -392,6 +392,119 @@ def check_account_session_reuse(host: str, record) -> None:
             record(f"account session {attempt}: count IPC returned")
 
 
+# One reading of every clock a payload can reach, in whichever VM runs it.
+CLOCK_CHUNK = """
+local log = require("launcher.log")
+return {timer = love.timer and love.timer.getTime(), uptime = log.uptime(),
+        wall = log.wall(), os_time = os.time(), os_clock = os.clock(),
+        os_date = os.date("!%Y-%m-%d %H:%M:%S", os.time())}
+"""
+CLOCK_WINDOW_SECONDS = 1.0
+# The SDK reports whole seconds and the guest clock is the host's plus the
+# clone's configured offset; a few seconds is the honest bound on agreement.
+WALL_TOLERANCE_SECONDS = 3.0
+
+
+def clock_failures(samples: list[dict], guest_offset: float) -> list[str]:
+    """What is wrong with a series of clock readings, in the order taken.
+
+    Each sample is {"target", "reading", "before", "after", "host_before",
+    "host_after"}: the reading the console returned, bracketed by this host's
+    monotonic clock and wall clock. Empty when everything agrees.
+    """
+    wrong = []
+    for sample in samples:
+        reading = sample["reading"]
+        missing = [key for key in ("timer", "uptime", "wall", "os_time", "os_clock", "os_date")
+                   if not isinstance(reading, dict) or reading.get(key) is None]
+        if missing:
+            wrong.append(f"{sample['target']}: no {', '.join(missing)}")
+    if wrong:
+        return wrong
+
+    # ONE monotonic timeline: readings taken one after another, in main and
+    # in the worker, only ever go forwards, and both count from one zero.
+    for earlier, later in zip(samples, samples[1:]):
+        for key in ("timer", "uptime", "os_clock"):
+            if not later["reading"][key] > earlier["reading"][key]:
+                wrong.append(f"{key} went from {earlier['reading'][key]!r} in {earlier['target']} "
+                             f"to {later['reading'][key]!r} in {later['target']}")
+    # The two values are read a moment apart inside one chunk, so "the same
+    # zero" means the same to well under a millisecond, not bit for bit.
+    zeros = [s["reading"]["timer"] - s["reading"]["uptime"] for s in samples]
+    if max(zeros) - min(zeros) > 0.001:
+        wrong.append("the states count uptime from different timer readings: "
+                     f"{min(zeros):.6f} to {max(zeros):.6f}")
+    for sample in samples:
+        reading = sample["reading"]
+        if abs(reading["os_clock"] - reading["uptime"]) > 0.05:
+            wrong.append(f"{sample['target']}: os.clock() {reading['os_clock']!r} is not "
+                         f"uptime {reading['uptime']!r}")
+
+    # It advances at the real rate: across the measurement window the
+    # console's elapsed time must fit between this host's two brackets.
+    first, last = samples[0], samples[-1]
+    elapsed = last["reading"]["uptime"] - first["reading"]["uptime"]
+    least, most = last["before"] - first["after"], last["after"] - first["before"]
+    slack = 0.02 * most + 0.02
+    if not least - slack <= elapsed <= most + slack:
+        wrong.append(f"uptime advanced {elapsed:.3f}s while {least:.3f}s to {most:.3f}s passed here")
+
+    # The wall clock is the real one, and every state agrees on it.
+    for sample in samples:
+        reading, target = sample["reading"], sample["target"]
+        low = sample["host_before"] + guest_offset - WALL_TOLERANCE_SECONDS
+        high = sample["host_after"] + guest_offset + WALL_TOLERANCE_SECONDS
+        if not low <= reading["wall"] <= high:
+            wrong.append(f"{target}: wall clock is {reading['wall'] - sample['host_before'] - guest_offset:+.1f}s "
+                         "from this host's")
+        if reading["os_time"] - int(reading["wall"]) not in (0, 1):
+            wrong.append(f"{target}: os.time() {reading['os_time']!r} is not the wall clock "
+                         f"{reading['wall']!r}")
+        expected = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(reading["os_time"]))
+        if reading["os_date"] != expected:
+            wrong.append(f"{target}: os.date() gave {reading['os_date']!r} for {expected!r}")
+    epochs = [s["reading"]["wall"] - s["reading"]["uptime"] for s in samples]
+    if max(epochs) - min(epochs) > 0.001:
+        wrong.append("the states disagree on the wall time at uptime zero: "
+                     f"{min(epochs):.3f} to {max(epochs):.3f}")
+    return wrong
+
+
+def check_timekeeping(host: str, root: Path) -> list[str]:
+    """Prove the clocks on the running image, from outside it.
+
+    The monotonic clock must be one timeline across main and the worker and
+    advance at the real rate; the wall clock, and Lua's own clock functions
+    on top of it, must give this host's time in both.
+    """
+    guest_offset = float(json.loads((root / "Config.json").read_text())
+                         .get("system_time_offset", 0))
+    samples = []
+    with BlRpcClient(host, timeout=15) as rpc:
+        def read(target: str) -> None:
+            before, host_before = time.monotonic(), time.time()
+            try:
+                reading = rpc.eval(CLOCK_CHUNK, target=target, timeout=10)
+            except (RpcError, RpcTransportError) as exc:
+                raise TestFailure(f"{target}: clock reading did not answer: {exc}") from exc
+            samples.append({"target": target, "reading": reading,
+                            "before": before, "after": time.monotonic(),
+                            "host_before": host_before, "host_after": time.time()})
+        for target in ("worker", "main", "worker", "main"):
+            read(target)
+        # A measurement window, not a readiness wait: the rate check needs
+        # real time to have passed between the first and last readings.
+        time.sleep(CLOCK_WINDOW_SECONDS)
+        for target in ("worker", "main"):
+            read(target)
+    wrong = clock_failures(samples, guest_offset)
+    if wrong:
+        raise TestFailure("timekeeping: " + "; ".join(wrong))
+    return ["main+worker: one monotonic timeline, advancing at the real rate",
+            "main+worker: wall clock, os.time(), os.date() and os.clock() agree with this host"]
+
+
 def check_rpc_protocol(host: str, mode: str) -> list[str]:
     with BlRpcClient(host, timeout=25) as rpc:
         actual_mode = rpc.ping().get("host") if mode == "either" else mode
@@ -883,6 +996,8 @@ def run_case(data: dict, label: str, timeout: int = 150,
                           record=verdict["checks"].append, build_id=build_id,
                           timing=verdict["probe_seconds"].__setitem__)
         mark("native_and_savedata_probes")
+        verdict["checks"].extend(check_timekeeping(case["rpc_host"], root))
+        mark("timekeeping")
         verdict["checks"].extend(check_rpc_protocol(case["rpc_host"], case["rpc_mode"]))
         mark("rpc_protocol")
         verdict["checks"].extend(check_rpc_pipeline(case["rpc_host"]))
@@ -895,6 +1010,9 @@ def run_case(data: dict, label: str, timeout: int = 150,
             verdict["checks"].extend(check_rebind(process, root, case, game.identity,
                                                     build_id, staged, (log, guest_log)))
             mark("focus_rebind")
+            # The replacement workers must have inherited the same clock.
+            verdict["checks"].extend(check_timekeeping(case["rpc_host"], root))
+            mark("timekeeping_after_rebind")
         if deep_account:
             # This path sends profile/save IPC. On some emulator HLE builds,
             # GetProfile never answers and main wedges; run it last, on a

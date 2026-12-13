@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 import zipfile
@@ -100,6 +101,62 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaises(runner.TestFailure):
                 runner.stage_archive(archive, empty, ".test")
             self.assertEqual(list(empty.iterdir()), [])
+
+    @staticmethod
+    def clock_samples(**change):
+        """Six healthy readings: worker, main, worker, main, a window, worker, main."""
+        zero, epoch = 4.0, 1797187857.0
+        samples = []
+        for index, (target, at) in enumerate((("worker", 10.0), ("main", 10.1), ("worker", 10.2),
+                                              ("main", 10.3), ("worker", 11.4), ("main", 11.5))):
+            uptime = at - zero
+            samples.append({
+                "target": target, "before": at - 0.01, "after": at + 0.01,
+                "host_before": epoch + uptime - 0.01, "host_after": epoch + uptime + 0.01,
+                "reading": {"timer": at, "uptime": uptime, "wall": epoch + uptime,
+                            "os_time": int(epoch + uptime), "os_clock": uptime,
+                            "os_date": time.strftime("%Y-%m-%d %H:%M:%S",
+                                                     time.gmtime(int(epoch + uptime)))}})
+        for index, fields in change.items():
+            samples[int(index[1:])]["reading"].update(fields)
+        return samples
+
+    def test_timekeeping_accepts_one_timeline_at_the_real_rate(self):
+        self.assertEqual(runner.clock_failures(self.clock_samples(), 0), [])
+        # The guest clock may be configured ahead of the host.
+        ahead = self.clock_samples()
+        for sample in ahead:
+            sample["reading"]["wall"] += 3600
+            sample["reading"]["os_time"] += 3600
+            sample["reading"]["os_date"] = time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.gmtime(sample["reading"]["os_time"]))
+        self.assertEqual(runner.clock_failures(ahead, 3600), [])
+
+    def test_timekeeping_rejects_each_way_a_clock_can_be_wrong(self):
+        def wrong(**change):
+            return " ".join(runner.clock_failures(self.clock_samples(**change), 0))
+        # A worker counting from its own start instead of main's zero.
+        self.assertIn("different timer readings", wrong(s2={"uptime": 0.2, "os_clock": 0.2}))
+        # Time going backwards between two states.
+        self.assertIn("uptime went from", wrong(s1={"uptime": 5.0}))
+        # os.clock() as libc leaves it: a constant.
+        self.assertIn("os.clock()", wrong(s3={"os_clock": -1e-06}))
+        # A timer running at the wrong rate (a mis-scaled tick frequency).
+        fast = self.clock_samples()
+        for sample in fast[4:]:
+            sample["reading"]["uptime"] += 0.5
+            sample["reading"]["os_clock"] += 0.5
+            sample["reading"]["timer"] += 0.5
+        self.assertIn("uptime advanced", " ".join(runner.clock_failures(fast, 0)))
+        # libc's seconds-since-boot instead of the real clock.
+        self.assertIn("wall clock is", wrong(s1={"wall": 27.0, "os_time": 27,
+                                                 "os_date": "1970-01-01 00:00:27"}))
+        self.assertIn("os.time()", wrong(s3={"os_time": 27}))
+        self.assertIn("os.date()", wrong(s3={"os_date": "1970-01-01 00:00:27"}))
+        # A state that was never told the wall time.
+        self.assertIn("no wall", wrong(s0={"wall": None}))
+        # States that disagree on when uptime zero was.
+        self.assertIn("disagree on the wall time", wrong(s4={"wall": 1797187857.0 + 7.4 + 1.5}))
 
     def test_passthrough_chord_maps_to_keyboard_keys(self):
         self.assertEqual(runner._xkey("Q"), "q")

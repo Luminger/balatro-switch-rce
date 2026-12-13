@@ -176,6 +176,14 @@ not reuse a possibly corrupted run directory; create a fresh clone.
 
 ### Additional gates and timing
 
+Every run also proves the clocks from outside the image. It reads
+`love.timer`, the launcher's uptime and wall time, and `os.time()`,
+`os.date()` and `os.clock()` in the worker and in main, several times across
+a one-second window, and fails unless they form one monotonic timeline that
+advances at the host's rate and the wall clock is the host's (plus the
+clone's configured `system_time_offset`). libc's own clock would not pass
+this: it is seconds since boot on most supported SDKs.
+
 `--rebind` sends a single focus/wake event, requires an independent rebind
 log, and verifies that both RPC and FTP come back. `--stress-io` raises the
 FTP transfer to 128 KiB. These are opt-in so the default still exercises
