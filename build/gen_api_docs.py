@@ -89,7 +89,11 @@ MANIFEST = [
             "A payload is a Lua file that returns `{payload=<name>, summary=<text>, "
             "run=function(ctx, args) ... end}`. `run` returns a value to send back, "
             "or `nil` plus a reason. It is pushed and run over RPC, e.g. "
-            "`loverce run <ip> --payload mything.lua`. The `ctx` it is "
+            "`loverce run <ip> --payload mything.lua`. A payload can also be a "
+            "directory with a `main.lua`: that file runs, and every other Lua file "
+            "in the directory is loaded first as a module under the directory's "
+            "name (`lib/util.lua` in `survey/` is `survey.lib.util`); see "
+            "`payloads/README.md`. The `ctx` it is "
             "handed is described below; every field may be nil, because the console "
             "serves RPC even when the running image was not recognised."
         ),

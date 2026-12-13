@@ -146,6 +146,36 @@ def payload_chunk(source: str, args: list[str] | None = None) -> str:
             + lua_args(args or []) + ")\n")
 
 
+def is_module_name(name: str) -> bool:
+    """Whether `name` can be staged: dot-separated parts of letters, digits,
+    `_` and `-`. The name is written into a Lua string literal, so anything
+    else is refused rather than escaped."""
+    return bool(name) and all(
+        part and all(c.isascii() and (c.isalnum() or c in "_-") for c in part)
+        for part in name.split("."))
+
+
+def module_names(root: str, files: list[str], prefix: str = "") -> list[tuple[str, str]]:
+    """The modules a directory of Lua files provides, in staging order.
+
+    `root` is the directory's own name and `files` are paths inside it, with
+    `/` between parts. A file is required by its path with dots for slashes,
+    under the directory's name, without `.lua` and without a trailing
+    `init`. Files that are not Lua are not modules. Shallower paths come
+    first, so a package's own modules exist before anything deeper that
+    requires them while loading. Returns (module name, path) pairs.
+    """
+    out = []
+    for path in sorted((f for f in files if f.endswith(".lua")),
+                       key=lambda f: (f.count("/") + 1, f)):
+        parts = [root] + path[:-4].split("/")
+        if parts[-1] == "init":
+            parts.pop()
+        name = ".".join(parts)
+        out.append((f"{prefix}.{name}" if prefix else name, path))
+    return out
+
+
 class LauncherClient:
     def __init__(self, host: str, port: int = DEFAULT_PORT, timeout: float = 15.0):
         self.host = host
@@ -277,6 +307,27 @@ class LauncherClient:
         return self.eval(payload_chunk(source, args), target=PAYLOAD_TARGET,
                          timeout=timeout)
 
+    def run_payload(self, path, args: list[str] | None = None,
+                    timeout: float | None = None) -> Any:
+        """Run a payload from disk: one Lua file, or a directory.
+
+        A directory is a payload when it has a `main.lua`, which is what
+        runs. Every other Lua file in it is staged into the main state
+        first, as a module under the directory's name, so `main.lua` can
+        require them: `lib/util.lua` in `survey/` is `survey.lib.util`.
+        """
+        import pathlib
+        path = pathlib.Path(path).resolve()
+        if not path.is_dir():
+            return self.payload(path.read_text(), args, timeout)
+        main = path / "main.lua"
+        if not main.is_file():
+            raise ValueError(f"{path}: not a payload: a payload directory has a main.lua")
+        files = [p.relative_to(path).as_posix() for p in path.rglob("*.lua") if p != main]
+        for name, relative in module_names(path.name, files):
+            self.stage_module(name, (path / relative).read_text(), target=PAYLOAD_TARGET)
+        return self.payload(main.read_text(), args, timeout)
+
     def load(self, name: str, source: str) -> dict:
         return self.call("load", {"name": name, "source": source})
 
@@ -295,6 +346,8 @@ class LauncherClient:
         staging over an already-required module would otherwise do nothing
         and the console would keep running the version it first loaded.
         """
+        if not is_module_name(name):
+            raise ValueError(f"{name!r} cannot be a module name")
         chunk = (f'package.loaded["{name}"] = nil\n'
                  f'package.preload["{name}"] = function(...)\n'
                  f'{source}\nend\n'

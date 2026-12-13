@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use loverce_proto::Target;
+use loverce_proto::{is_module_name, module_names, Client, Target};
 use serde_json::Value;
 
 use crate::{Connection, Failure, Outcome, State};
@@ -36,43 +36,65 @@ pub struct Module {
     pub path: PathBuf,
 }
 
-fn lua_files(directory: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn walk(directory: &Path, inside: &str, found: &mut Vec<String>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(directory)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            lua_files(&path, found)?;
-        } else if path.extension().is_some_and(|extension| extension == "lua") {
-            found.push(path);
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let relative = if inside.is_empty() {
+            name
+        } else {
+            format!("{inside}/{name}")
+        };
+        if entry.path().is_dir() {
+            walk(&entry.path(), &relative, found)?;
+        } else {
+            found.push(relative);
         }
     }
     Ok(())
 }
 
-/// The name a file under `root` is required by: its path with slashes as
-/// dots, without `.lua`, and without a trailing `init`.
-fn module_name(path: &Path, root: &Path, prefix: &str) -> Result<String, String> {
-    let relative = path.strip_prefix(root).unwrap_or(path).with_extension("");
-    let mut parts: Vec<String> = relative
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    if parts.last().is_some_and(|last| last == "init") {
-        parts.pop();
-    }
-    let name = parts.join(".");
-    match (prefix.is_empty(), name.is_empty()) {
-        (true, true) => Err(format!(
-            "{}: cannot derive a module name; pass --prefix",
-            path.display()
-        )),
-        (true, false) => Ok(name),
-        (false, true) => Ok(prefix.to_string()),
-        (false, false) => Ok(format!("{prefix}.{name}")),
-    }
+/// Every file under `directory`, as a path inside it with `/` between parts.
+pub fn files_in(directory: &Path) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    walk(directory, "", &mut found).map_err(|e| format!("{}: {e}", directory.display()))?;
+    Ok(found)
 }
 
-/// Every module to stage, shallower paths first, so a package's own modules
-/// are installed before anything that requires them at load time.
+/// A directory's own name, even when it was given as `.` or with a slash.
+pub fn directory_name(directory: &Path) -> Result<String, String> {
+    let resolved = directory
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", directory.display()))?;
+    resolved
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or(format!(
+            "{}: has no name to stage under",
+            directory.display()
+        ))
+}
+
+/// The modules among `files` in `directory`, named and ordered for staging.
+pub fn modules_of(directory: &Path, files: &[String], prefix: &str) -> Result<Vec<Module>, String> {
+    module_names(&directory_name(directory)?, files, prefix)
+        .into_iter()
+        .map(|(name, relative)| {
+            if !is_module_name(&name) {
+                return Err(format!(
+                    "{}: {name:?} cannot be a module name; use letters, digits, _ and -",
+                    directory.join(&relative).display()
+                ));
+            }
+            Ok(Module {
+                name,
+                path: directory.join(relative),
+            })
+        })
+        .collect()
+}
+
+/// Every module to stage from a file or a directory.
 pub fn plan(source: &Path, prefix: &str) -> Result<Vec<Module>, String> {
     if source.is_file() {
         // For one file the prefix IS the module name: replacing a named
@@ -85,9 +107,9 @@ pub fn plan(source: &Path, prefix: &str) -> Result<Vec<Module>, String> {
         } else {
             prefix.to_string()
         };
-        if name.is_empty() {
+        if !is_module_name(&name) {
             return Err(format!(
-                "{}: cannot derive a module name; pass --prefix",
+                "{}: {name:?} cannot be a module name; pass --prefix",
                 source.display()
             ));
         }
@@ -99,30 +121,29 @@ pub fn plan(source: &Path, prefix: &str) -> Result<Vec<Module>, String> {
     if !source.is_dir() {
         return Err(format!("{}: not a file or directory", source.display()));
     }
-    // Names are relative to the directory's parent, so staging `fs/` gives
+    // Names start with the directory's own, so staging `fs/` gives
     // `fs.stats` and the tree's own require("fs.stats") resolves unchanged.
-    let root = source.parent().unwrap_or(Path::new("")).to_path_buf();
-    let mut files = Vec::new();
-    lua_files(source, &mut files).map_err(|e| format!("{}: {e}", source.display()))?;
-    if files.is_empty() {
+    let modules = modules_of(source, &files_in(source)?, prefix)?;
+    if modules.is_empty() {
         return Err(format!("{}: no Lua files", source.display()));
     }
-    let depth = |path: &PathBuf| {
-        path.strip_prefix(&root)
-            .unwrap_or(path)
-            .components()
-            .count()
-    };
-    files.sort_by(|a, b| depth(a).cmp(&depth(b)).then_with(|| a.cmp(b)));
-    files
-        .into_iter()
-        .map(|path| {
-            Ok(Module {
-                name: module_name(&path, &root, prefix)?,
-                path,
-            })
-        })
-        .collect()
+    Ok(modules)
+}
+
+/// Stage `modules` into `target`, calling `staged` after each one.
+pub fn send(
+    client: &mut Client,
+    modules: &[Module],
+    target: Target,
+    mut staged: impl FnMut(&Module, usize),
+) -> Result<(), Failure> {
+    for module in modules {
+        let source = std::fs::read_to_string(&module.path)
+            .map_err(|e| Failure::Refused(format!("{}: {e}", module.path.display())))?;
+        client.stage_module(&module.name, &source, target)?;
+        staged(module, source.len());
+    }
+    Ok(())
 }
 
 pub fn stage(args: StageArgs) -> Outcome {
@@ -151,12 +172,9 @@ pub fn stage(args: StageArgs) -> Outcome {
         build.get("build").and_then(Value::as_str).unwrap_or("?")
     );
     let target = Target::from(args.on);
-    for module in &modules {
-        let source = std::fs::read_to_string(&module.path)
-            .map_err(|e| Failure::Refused(format!("{}: {e}", module.path.display())))?;
-        client.stage_module(&module.name, &source, target)?;
-        println!("  staged {:<46} {:>7} B", module.name, source.len());
-    }
+    send(&mut client, &modules, target, |module, bytes| {
+        println!("  staged {:<46} {bytes:>7} B", module.name);
+    })?;
     println!(
         "\nstaged into the {} state; gone when the title restarts",
         target.as_str()
@@ -165,24 +183,24 @@ pub fn stage(args: StageArgs) -> Outcome {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// A scratch directory that removes itself.
-    struct Scratch(PathBuf);
+    pub struct Scratch(pub PathBuf);
 
     impl Scratch {
-        fn new(label: &str) -> Scratch {
+        pub fn new(label: &str) -> Scratch {
             let path = std::env::temp_dir().join(format!("loverce-{label}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).unwrap();
             Scratch(path)
         }
 
-        fn file(&self, name: &str) -> PathBuf {
+        pub fn file(&self, name: &str, contents: &str) -> PathBuf {
             let path = self.0.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "return {}").unwrap();
+            std::fs::write(&path, contents).unwrap();
             path
         }
     }
@@ -200,24 +218,31 @@ mod tests {
     #[test]
     fn a_tree_is_named_by_path_and_ordered_shallowest_first() {
         let scratch = Scratch::new("tree");
-        scratch.file("fs/race/lib/plan.lua");
-        scratch.file("fs/stats.lua");
-        scratch.file("fs/init.lua");
-        scratch.file("fs/race/init.lua");
-        scratch.file("fs/notes.txt");
+        scratch.file("fs/race/lib/plan.lua", "return {}");
+        scratch.file("fs/stats.lua", "return {}");
+        scratch.file("fs/init.lua", "return {}");
+        scratch.file("fs/race/init.lua", "return {}");
+        scratch.file("fs/notes.txt", "not a module");
         let modules = plan(&scratch.0.join("fs"), "").unwrap();
         assert_eq!(
             names(&modules),
             ["fs", "fs.stats", "fs.race", "fs.race.lib.plan"]
         );
+        assert_eq!(
+            modules[3].path,
+            scratch.0.join("fs").join("race/lib/plan.lua")
+        );
         let prefixed = plan(&scratch.0.join("fs"), "research").unwrap();
         assert_eq!(names(&prefixed)[..2], ["research.fs", "research.fs.stats"]);
+        // Given with a trailing slash, the directory still has its name.
+        let slashed = plan(&scratch.0.join("fs/"), "").unwrap();
+        assert_eq!(names(&slashed)[0], "fs");
     }
 
     #[test]
     fn a_single_file_takes_its_stem_or_the_prefix_as_its_whole_name() {
         let scratch = Scratch::new("file");
-        let file = scratch.file("stats.lua");
+        let file = scratch.file("stats.lua", "return {}");
         assert_eq!(names(&plan(&file, "").unwrap()), ["stats"]);
         assert_eq!(
             names(&plan(&file, "launcher.mounts").unwrap()),
@@ -226,14 +251,23 @@ mod tests {
     }
 
     #[test]
-    fn nothing_to_stage_is_refused_with_a_reason() {
-        let scratch = Scratch::new("empty");
-        scratch.file("only/notes.txt");
+    fn what_cannot_be_staged_is_refused_with_a_reason() {
+        let scratch = Scratch::new("refused");
+        scratch.file("only/notes.txt", "x");
         assert!(plan(&scratch.0.join("only"), "")
             .unwrap_err()
             .ends_with("no Lua files"));
         assert!(plan(&scratch.0.join("absent"), "")
             .unwrap_err()
             .ends_with("not a file or directory"));
+        // A name is written into a Lua string, so it is refused, not escaped.
+        scratch.file("tree/has space.lua", "return {}");
+        assert!(plan(&scratch.0.join("tree"), "")
+            .unwrap_err()
+            .contains("cannot be a module name"));
+        let odd = scratch.file("odd name.lua", "return {}");
+        assert!(plan(&odd, "")
+            .unwrap_err()
+            .contains("cannot be a module name"));
     }
 }

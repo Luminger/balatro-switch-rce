@@ -10,9 +10,34 @@ loverce run <ip> --payload payloads/manifest.lua
 loverce run <ip> --payload payloads/manifest.lua lines
 ```
 
+A payload is one Lua file, or a **directory with a `main.lua`**:
+
+```sh
+loverce run <ip> --payload research/survey          # runs research/survey/main.lua
+```
+
+`main.lua` is what runs. Every other Lua file in the directory is loaded
+into the launcher's state first, as a module under the directory's name, so
+`main.lua` and its modules can `require` each other:
+
+| file in `survey/`     | required as            |
+| --------------------- | ---------------------- |
+| `lib/util.lua`        | `survey.lib.util`      |
+| `steps/init.lua`      | `survey.steps`         |
+| `main.lua`            | not a module; it runs  |
+
+Files that are not Lua are left behind. The modules stay loaded until the
+title restarts; running the payload again replaces them. A directory without
+a `main.lua` is not a payload and is refused; `loverce stage` loads a plain
+module tree without running anything. A payload directory cannot be named
+`launcher`.
+
+Requiring a module that does not exist is an ordinary Lua error on every
+supported title, so `pcall(require, "survey.optional")` is safe.
+
 ## The format
 
-One file, returning one table:
+One file (or a directory's `main.lua`), returning one table:
 
 ```lua
 return {

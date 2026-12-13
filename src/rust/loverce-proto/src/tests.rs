@@ -101,6 +101,33 @@ fn framing_and_lua_rendering_match_the_shared_vectors() {
     }
 }
 
+#[test]
+fn module_naming_matches_the_shared_vectors() {
+    let v = vectors();
+    for case in v["module_names"].as_array().unwrap() {
+        let expected: Vec<(String, String)> = case["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| {
+                (
+                    pair[0].as_str().unwrap().to_string(),
+                    pair[1].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let got = module_names(
+            case["root"].as_str().unwrap(),
+            &strings(&case["files"]),
+            case["prefix"].as_str().unwrap(),
+        );
+        assert_eq!(got, expected);
+    }
+    for (name, valid) in v["is_module_name"].as_object().unwrap() {
+        assert_eq!(is_module_name(name), valid.as_bool().unwrap(), "{name:?}");
+    }
+}
+
 /// What the scripted server does with each request it reads.
 enum Step {
     /// Answer with this result, echoing the request id.

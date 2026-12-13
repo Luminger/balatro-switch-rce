@@ -102,6 +102,55 @@ pub fn stage_chunk(name: &str, source: &str) -> String {
     )
 }
 
+/// Whether `name` can be staged: dot-separated parts of letters, digits,
+/// `_` and `-`. The name is written into a Lua string literal, so anything
+/// else is refused rather than escaped.
+pub fn is_module_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
+}
+
+/// The modules a directory of Lua files provides, in staging order.
+///
+/// `root` is the directory's own name and `files` are paths inside it, with
+/// `/` between parts. A file is required by its path with dots for slashes,
+/// under the directory's name, without `.lua` and without a trailing
+/// `init`: `stats.lua` in `fs` is `fs.stats`, and `race/init.lua` is
+/// `fs.race`. Files that are not Lua are not modules. Shallower paths come
+/// first, so a package's own modules exist before anything deeper that
+/// requires them while loading.
+///
+/// Returns `(module name, path)` pairs.
+pub fn module_names<S: AsRef<str>>(root: &str, files: &[S], prefix: &str) -> Vec<(String, String)> {
+    let mut lua: Vec<&str> = files
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|path| path.ends_with(".lua"))
+        .collect();
+    lua.sort_by_key(|path| (path.split('/').count(), *path));
+    lua.into_iter()
+        .map(|path| {
+            let mut parts: Vec<&str> = vec![root];
+            parts.extend(path[..path.len() - 4].split('/'));
+            if parts.last() == Some(&"init") {
+                parts.pop();
+            }
+            let name = parts.join(".");
+            let name = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}.{name}")
+            };
+            (name, path.to_string())
+        })
+        .collect()
+}
+
 /// Which Lua state evaluates a chunk. States do not share memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {

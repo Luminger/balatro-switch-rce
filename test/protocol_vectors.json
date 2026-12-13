@@ -175,5 +175,41 @@
    "source": "return {1}\n",
    "chunk": "package.loaded[\"fs.race.lib.plan\"] = nil\npackage.preload[\"fs.race.lib.plan\"] = function(...)\nreturn {1}\n\nend\nreturn \"fs.race.lib.plan\""
   }
- ]
+ ],
+ "module_names": [
+  {
+   "root": "fs",
+   "files": ["race/lib/plan.lua", "stats.lua", "init.lua", "race/init.lua", "notes.txt"],
+   "prefix": "",
+   "modules": [["fs", "init.lua"], ["fs.stats", "stats.lua"], ["fs.race", "race/init.lua"],
+               ["fs.race.lib.plan", "race/lib/plan.lua"]]
+  },
+  {
+   "root": "fs",
+   "files": ["race/lib/plan.lua", "stats.lua", "init.lua"],
+   "prefix": "research",
+   "modules": [["research.fs", "init.lua"], ["research.fs.stats", "stats.lua"],
+               ["research.fs.race.lib.plan", "race/lib/plan.lua"]]
+  },
+  {
+   "root": "survey",
+   "files": ["steps/b.lua", "lib/util.lua", "steps/a.lua", "data/table.json"],
+   "prefix": "",
+   "modules": [["survey.lib.util", "lib/util.lua"], ["survey.steps.a", "steps/a.lua"],
+               ["survey.steps.b", "steps/b.lua"]]
+  },
+  {"root": "empty", "files": ["README.md"], "prefix": "", "modules": []}
+ ],
+ "is_module_name": {
+  "fs": true,
+  "fs.race.lib-2.plan_b": true,
+  "": false,
+  "a..b": false,
+  ".a": false,
+  "a.": false,
+  "has space": false,
+  "quo\"te": false,
+  "sl/ash": false,
+  "üml": false
+ }
 }

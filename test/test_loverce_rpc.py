@@ -48,6 +48,38 @@ class SharedVectorTests(unittest.TestCase):
             self.assertEqual(loverce_rpc.payload_chunk(case["source"], case["args"]),
                              case["chunk"])
 
+    def test_module_naming(self):
+        for case in self.vectors["module_names"]:
+            self.assertEqual(
+                [list(pair) for pair in
+                 loverce_rpc.module_names(case["root"], case["files"], case["prefix"])],
+                case["modules"])
+        for name, valid in self.vectors["is_module_name"].items():
+            self.assertEqual(loverce_rpc.is_module_name(name), valid, name)
+        with self.assertRaises(ValueError):
+            loverce_rpc.LauncherClient("unused").stage_module('quo"te', "return 1")
+
+    def test_a_payload_directory_stages_its_modules_then_runs_main(self):
+        import tempfile
+        client = loverce_rpc.LauncherClient("unused")
+        with tempfile.TemporaryDirectory() as temp:
+            payload = pathlib.Path(temp) / "survey"
+            (payload / "lib").mkdir(parents=True)
+            (payload / "main.lua").write_text("return {payload='survey'}")
+            (payload / "lib" / "util.lua").write_text("return {}")
+            (payload / "notes.txt").write_text("not a module")
+            with mock.patch.object(client, "eval", return_value="ran") as sent:
+                self.assertEqual(client.run_payload(payload, ["a"]), "ran")
+            chunks = [call.args[0] for call in sent.call_args_list]
+            self.assertEqual(len(chunks), 2)
+            self.assertIn('package.preload["survey.lib.util"]', chunks[0])
+            self.assertEqual(chunks[1], loverce_rpc.payload_chunk("return {payload='survey'}", ["a"]))
+            self.assertTrue(all(call.kwargs["target"] == "main" for call in sent.call_args_list))
+            # A directory without a main.lua is a module tree, not a payload.
+            (payload / "main.lua").unlink()
+            with self.assertRaisesRegex(ValueError, "not a payload"):
+                client.run_payload(payload)
+
     def test_staging_chunk(self):
         client = loverce_rpc.LauncherClient("unused")
         for case in self.vectors["stage_chunk"]:

@@ -618,6 +618,28 @@ def check_cli(host: str, cli: Path) -> list[str]:
                  f'and package.loaded["clicheck_{token}"] == nil').stdout,
          "true\n")
 
+    # A payload that is a directory: its main.lua runs, and requires a
+    # module that travelled with it. Both clients stage and run it.
+    with tempfile.TemporaryDirectory() as temp:
+        name = f"clipay_{token}"
+        payload = Path(temp) / name
+        (payload / "lib").mkdir(parents=True)
+        (payload / "lib" / "answer.lua").write_text("return {value = 41}\n")
+        (payload / "main.lua").write_text(
+            f'return {{payload = "{name}", summary = "directory payload check",\n'
+            f'  run = function(ctx, args) return require("{name}.lib.answer").value + #args end}}\n')
+        with LauncherClient(host, timeout=30) as rpc:
+            want = rpc.run_payload(payload, ["one"])
+        ran = loverce("run", host, "--payload", str(payload), "one")
+        if want != 42:
+            raise TestFailure(f"a directory payload answered {want!r} to the Python client")
+        same("run --payload <directory>", ran.stdout, "42\n")
+        if f"staged {name}.lib.answer" not in ran.stderr:
+            raise TestFailure("loverce did not report the module it staged for the payload")
+        refused = loverce("run", host, "--payload", str(payload / "lib"), expect=1)
+        if "not a payload" not in refused.stderr:
+            raise TestFailure("loverce ran a directory that has no main.lua")
+
     # The installer's survey runs, and refuses rather than guesses: this
     # emulator profile has no second account and no locked save.
     listed = subprocess.run([str(cli), "install", host, "--list"], capture_output=True,
@@ -633,8 +655,8 @@ def check_cli(host: str, cli: Path) -> list[str]:
     refused = loverce("status", host, "-p", str(unused), "-t", "3", expect=2)
     if "transport error (request NOT re-sent)" not in refused.stderr:
         raise TestFailure("loverce did not report a refused connection as a transport error")
-    return ["loverce: status, run (worker, main, payload, --time, errors), stage and the "
-            "installer's survey agree with the Python client"]
+    return ["loverce: status, run (worker, main, payload file and directory, --time, errors), "
+            "stage and the installer's survey agree with the Python client"]
 
 
 def check_rpc_protocol(host: str, mode: str) -> list[str]:
