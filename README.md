@@ -275,8 +275,16 @@ written: it is the way back in if the new build does not boot. Launch the
 title as the other account to run the new build. Nothing is deleted from the
 target save, and every file is read back and compared after writing.
 
-A console with only one account is updated the way it was installed, by
-restoring the archive with a save manager.
+This has run on hardware (OLED, Balatro 1.0.1o): from a launcher several
+builds old into an empty save, and into a save that already held an older
+build, with what landed compared against the archive independently of the
+launcher. The older launcher needs no installer of its own; the one in the
+archive is used.
+
+Two cases are updated the way the launcher was first installed, by
+restoring the archive with a save manager: a console with only one account,
+and a launcher from release v1.0.0 or v1.1.0, which speak an earlier
+protocol that `loverce` does not.
 
 If Wi-Fi is not ready, the screen stays responsive and network setup
 continues when an address arrives; a long update gap or repeated listener

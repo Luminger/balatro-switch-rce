@@ -19,7 +19,7 @@
 use std::path::PathBuf;
 
 use clap::Args;
-use loverce_proto::{Client, EvalOptions, Target};
+use loverce_proto::{Client, Error, EvalOptions, Target};
 use serde_json::Value;
 
 use crate::archive::{self, Archive};
@@ -257,6 +257,11 @@ pub fn parse_survey(reply: &str) -> Result<(Title, Vec<Slot>, u64), String> {
     }
 }
 
+/// Whether a runtime error is the console failing to find an installer module.
+fn no_installer(message: &str) -> bool {
+    message.contains("module 'launcher.") && message.contains("not found")
+}
+
 /// A Lua long-bracket literal of base64, which needs no escaping.
 fn lua_data(data: &[u8]) -> String {
     format!("[==[{}]==]", base64(data))
@@ -424,11 +429,25 @@ pub fn install(args: InstallArgs) -> Outcome {
         }
     }
 
-    let reply = drive(
+    let survey = drive(
         &mut client,
         &format!("{PRELUDE}{SURVEY}"),
         "console survey failed",
-    )?;
+    );
+    let reply = match survey {
+        // Without an archive nothing was staged, and an older launcher has
+        // no installer in its own save to answer with.
+        Err(Failure::Protocol(Error::Rpc {
+            code: 101, message, ..
+        })) if no_installer(&message) => {
+            return Err(
+                "this launcher carries no installer of its own. Give the archive you \
+                        mean to install: the installer travels in it."
+                    .into(),
+            );
+        }
+        other => other?,
+    };
     let (title, slots, leaked) = parse_survey(&reply)?;
     if leaked > 0 {
         println!("  warning: {leaked} console handle(s) could not be closed");
@@ -568,6 +587,15 @@ mod tests {
             slot("Sample 3", "bb33", "read"),
             slot("Empty", "cc44", "absent"),
         ]
+    }
+
+    #[test]
+    fn a_launcher_without_an_installer_is_recognised_from_its_error() {
+        // What a launcher from before the installer shipped answered on hardware.
+        assert!(no_installer(
+            "main-eval:2: module 'launcher.offsets' not found:\n\tno field package.preload['launcher.offsets']"
+        ));
+        assert!(!no_installer("main-eval:9: attempt to index a nil value"));
     }
 
     #[test]
