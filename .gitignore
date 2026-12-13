@@ -24,3 +24,5 @@ runs/
 *.jksv
 *.sqlite*
 *.log
+# Rust build output; Cargo.lock is tracked.
+target/

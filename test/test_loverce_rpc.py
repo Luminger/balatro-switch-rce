@@ -15,6 +15,47 @@ import loverce_rpc
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
+class SharedVectorTests(unittest.TestCase):
+    """The vectors src/rust/loverce-proto is held to as well.
+
+    Two clients implement one protocol. Each is checked against this file,
+    so neither can drift from the other without a test failing.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.vectors = json.loads((ROOT / "test" / "protocol_vectors.json").read_text())
+
+    def test_constants(self):
+        v = self.vectors
+        self.assertEqual(bytes.fromhex(v["opener_hex"]), loverce_rpc.OPENER)
+        self.assertEqual(v["default_port"], loverce_rpc.DEFAULT_PORT)
+        self.assertEqual(v["payload_target"], loverce_rpc.PAYLOAD_TARGET)
+        self.assertEqual({int(code): name for code, name in v["app_error_names"].items()},
+                         loverce_rpc.APP_ERROR_NAMES)
+
+    def test_digest_frame_and_lua_rendering(self):
+        v = self.vectors
+        for case in v["fnv32a"]:
+            data = b"".join(bytes.fromhex(part["hex"]) * part["times"] for part in case["parts"])
+            self.assertEqual(loverce_rpc.fnv32a(data), case["digest"])
+        for case in v["frame"]:
+            self.assertEqual(loverce_rpc.frame(bytes.fromhex(case["payload_hex"])).hex(),
+                             case["frame_hex"])
+        for case in v["lua_args"]:
+            self.assertEqual(loverce_rpc.lua_args(case["args"]), case["lua"])
+        for case in v["payload_chunk"]:
+            self.assertEqual(loverce_rpc.payload_chunk(case["source"], case["args"]),
+                             case["chunk"])
+
+    def test_staging_chunk(self):
+        client = loverce_rpc.LauncherClient("unused")
+        for case in self.vectors["stage_chunk"]:
+            with mock.patch.object(client, "eval", return_value=case["name"]) as sent:
+                client.stage_module(case["name"], case["source"])
+            self.assertEqual(sent.call_args.args[0], case["chunk"])
+
+
 class CodecTests(unittest.TestCase):
     def test_fnv32a_matches_lua(self):
         # parity with the server-side journal digest, computed by running

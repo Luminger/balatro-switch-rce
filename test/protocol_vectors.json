@@ -1,0 +1,179 @@
+{
+ "comment": "Shared by clients/python/loverce_rpc.py and src/rust/loverce-proto; both must agree with it. An fnv32a input is its parts concatenated, each repeated `times`.",
+ "opener_hex": "4a534f4e5250432f310a",
+ "default_port": 9026,
+ "fnv32a": [
+  {
+   "parts": [
+    {
+     "hex": "",
+     "times": 1
+    }
+   ],
+   "digest": "811c9dc5"
+  },
+  {
+   "parts": [
+    {
+     "hex": "61",
+     "times": 1
+    }
+   ],
+   "digest": "e40c2930"
+  },
+  {
+   "parts": [
+    {
+     "hex": "616263",
+     "times": 1
+    }
+   ],
+   "digest": "3852a5a0"
+  },
+  {
+   "parts": [
+    {
+     "hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+     "times": 1
+    }
+   ],
+   "digest": "a1249dc0"
+  },
+  {
+   "parts": [
+    {
+     "hex": "7b226a736f6e727063223a22322e30222c226964223a372c226d6574686f64223a226576616c222c22706172616d73223a7b226368756e6b223a2272657475726e2034312b31227d7d",
+     "times": 1
+    }
+   ],
+   "digest": "ef1d3018"
+  },
+  {
+   "parts": [
+    {
+     "hex": "78",
+     "times": 4096
+    }
+   ],
+   "digest": "aeb06220"
+  },
+  {
+   "parts": [
+    {
+     "hex": "78",
+     "times": 4096
+    },
+    {
+     "hex": "7461696c206973206e6f7420686173686564",
+     "times": 1
+    }
+   ],
+   "digest": "aeb06220"
+  },
+  {
+   "parts": [
+    {
+     "hex": "4cc396564520c3bc6ec3af63c3b664c3a9",
+     "times": 1
+    }
+   ],
+   "digest": "f2dd2b2b"
+  },
+  {
+   "parts": [
+    {
+     "hex": "ff",
+     "times": 37
+    }
+   ],
+   "digest": "12e4e5b8"
+  }
+ ],
+ "frame": [
+  {
+   "payload_hex": "",
+   "frame_hex": "00000000"
+  },
+  {
+   "payload_hex": "7b7d",
+   "frame_hex": "020000007b7d"
+  },
+  {
+   "payload_hex": "7b226a736f6e727063223a22322e30222c226964223a372c226d6574686f64223a226576616c222c22706172616d73223a7b226368756e6b223a2272657475726e2034312b31227d7d",
+   "frame_hex": "490000007b226a736f6e727063223a22322e30222c226964223a372c226d6574686f64223a226576616c222c22706172616d73223a7b226368756e6b223a2272657475726e2034312b31227d7d"
+  }
+ ],
+ "lua_args": [
+  {
+   "args": [],
+   "lua": "{}"
+  },
+  {
+   "args": [
+    "lines"
+   ],
+   "lua": "{\"lines\"}"
+  },
+  {
+   "args": [
+    "a",
+    "b"
+   ],
+   "lua": "{\"a\", \"b\"}"
+  },
+  {
+   "args": [
+    "he said \"hi\""
+   ],
+   "lua": "{\"he said \\\"hi\\\"\"}"
+  },
+  {
+   "args": [
+    "back\\slash"
+   ],
+   "lua": "{\"back\\\\slash\"}"
+  },
+  {
+   "args": [
+    "two\nlines"
+   ],
+   "lua": "{\"two\\nlines\"}"
+  },
+  {
+   "args": [
+    "ünï"
+   ],
+   "lua": "{\"ünï\"}"
+  }
+ ],
+ "payload_chunk": [
+  {
+   "source": "return {payload=\"demo\", summary=\"s\", run=function(ctx, args) return #args end}",
+   "args": [],
+   "chunk": "local spec = (function()\nreturn {payload=\"demo\", summary=\"s\", run=function(ctx, args) return #args end}\nend)()\nreturn require('launcher.payload').invoke(spec, {})\n"
+  },
+  {
+   "source": "return {payload=\"demo\", summary=\"s\", run=function(ctx, args) return #args end}",
+   "args": [
+    "lines",
+    "x"
+   ],
+   "chunk": "local spec = (function()\nreturn {payload=\"demo\", summary=\"s\", run=function(ctx, args) return #args end}\nend)()\nreturn require('launcher.payload').invoke(spec, {\"lines\", \"x\"})\n"
+  }
+ ],
+ "payload_target": "main",
+ "app_error_names": {
+  "100": "compile error",
+  "101": "runtime error",
+  "102": "eval quota exceeded",
+  "103": "request too large",
+  "104": "unserializable result"
+ },
+ "stage_chunk": [
+  {
+   "name": "fs.race.lib.plan",
+   "source": "return {1}\n",
+   "chunk": "package.loaded[\"fs.race.lib.plan\"] = nil\npackage.preload[\"fs.race.lib.plan\"] = function(...)\nreturn {1}\n\nend\nreturn \"fs.race.lib.plan\""
+  }
+ ]
+}

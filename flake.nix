@@ -47,6 +47,11 @@
             pkgs.jq
           ];
         };
+        # The command-line client (src/rust). Separate from the build shell,
+        # which needs no compiler: building a save archive is Python and Lua.
+        rust = pkgs.mkShell {
+          packages = [ pkgs.cargo pkgs.rustc pkgs.clippy pkgs.rustfmt ];
+        };
         # Emulator tests are opt-in: the normal build shell remains light.
         # Only the emulator binary and generic host tools are supplied here.
         # Title images, keys, firmware and provisioned profiles are never
