@@ -33,7 +33,7 @@
         default = pkgs.mkShellNoCC {
           packages = [
             # Build driver, metadata encoder and RPC client (stdlib only),
-            # Pillow crops reviewed emulator screenshots. Unicorn replays
+            # Pillow checks reviewed emulator screenshots. Unicorn replays
             # byte-built native frames against private exact SDK dumps;
             # rp++ (native C++) does the gadget census, not Python.
             (pkgs.python3.withPackages (ps: [ ps.pillow ps.unicorn ]))
@@ -55,7 +55,7 @@
         emulator = pkgs.mkShellNoCC {
           inputsFrom = [ self.devShells.${pkgs.stdenv.hostPlatform.system}.default ];
           packages = [ (sessionFixedRyubing pkgs) pkgs.xorg-server pkgs.xauth
-                       pkgs.iproute2 pkgs.imagemagick pkgs.xdotool ];
+                       pkgs.iproute2 pkgs.xdotool ];
         };
       });
     };

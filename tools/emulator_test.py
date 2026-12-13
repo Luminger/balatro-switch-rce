@@ -578,23 +578,69 @@ def check_rebind(process: subprocess.Popen, root: Path, case: dict,
     return ["focus/wake: observed rebind and recovered RPC/FTP endpoints"]
 
 
+def emulator_window(timeout: int = 30) -> str | None:
+    """The emulator's visible X window id, once it exists."""
+    try:
+        out = subprocess.run(["xdotool", "search", "--sync", "--onlyvisible",
+                              "--name", "Ryujinx"], capture_output=True, text=True,
+                             timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    ids = [w for w in out.stdout.split() if w.strip()]
+    return ids[-1] if ids else None
+
+
+PNG_END = b"IEND\xaeB`\x82"
+
+
 def capture_screenshot(process: subprocess.Popen, root: Path) -> Path:
-    """Capture the actual guest window on this run's private X display.
+    """Have the emulator write its own screenshot of the guest framebuffer.
+
+    The screenshot hotkey saves the presented guest frame under the clone's
+    `screenshots/`: guest pixels at guest resolution, with no window chrome
+    or scaling, and independent of how much of the window the X screen
+    shows. Grabbing the X screen instead silently cut off whatever part of
+    the window did not fit on it.
 
     This is evidence, not automatically a publishable screenshot: a person
     must inspect and redact it before copying it into tracked documentation.
     """
     if process.poll() is not None:
         raise TestFailure("cannot capture a stopped emulator")
+    if not shutil.which("xdotool"):
+        raise TestFailure("xdotool is required to press the screenshot hotkey; "
+                          "run inside .#emulator")
+    hotkey = json.loads((root / "Config.json").read_text()).get("hotkeys", {}).get("screenshot")
+    if not hotkey or hotkey == "Unbound":
+        raise TestFailure("clone config binds no screenshot hotkey")
+    window = emulator_window()
+    if window is None:
+        raise TestFailure("no visible emulator window to send the screenshot hotkey to")
+    shots = root / "screenshots"
+    before = set(shots.glob("*.png"))
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    deadline = time.monotonic() + 30
+    saved = None
+    while saved is None and time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise TestFailure("emulator exited while taking its screenshot")
+        # The hotkey is edge-triggered and polled once per frame, so the key
+        # is held across a few frames rather than tapped.
+        subprocess.run(["xdotool", "windowfocus", window], **quiet)
+        subprocess.run(["xdotool", "keydown", _xkey(hotkey)], **quiet)
+        time.sleep(0.3)
+        subprocess.run(["xdotool", "keyup", _xkey(hotkey)], **quiet)
+        wait = time.monotonic() + 3
+        while saved is None and time.monotonic() < wait:
+            fresh = [f for f in shots.glob("*.png") if f not in before
+                     and f.read_bytes().endswith(PNG_END)]
+            saved = fresh[0] if fresh else None
+            if saved is None:
+                time.sleep(0.1)
+    if saved is None:
+        raise TestFailure("emulator wrote no screenshot after its hotkey was pressed")
     output = root / "launcher-screen-private.png"
-    try:
-        subprocess.run(["import", "-silent", "-window", "root", str(output)],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                       timeout=20)
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-        raise TestFailure("emulator screen capture failed; check the private X display") from exc
-    if not output.is_file() or output.stat().st_size < 4096:
-        raise TestFailure("emulator screen capture is empty")
+    shutil.copyfile(saved, output)
     return output
 
 
@@ -608,8 +654,9 @@ CHORD_KEY_PATH = {
 
 
 def _xkey(name: str) -> str:
-    """A Ryujinx key name as an xdotool keysym: single letters are lower."""
-    return name.lower() if len(name) == 1 and name.isalpha() else name.lower()
+    """A Ryujinx key name as an xdotool keysym. Function keys keep their
+    case (`F8`); letters and the other named keys are lower case."""
+    return name if re.fullmatch(r"F\d+", name) else name.lower()
 
 
 def enable_keyboard_player(root: Path, chord: list[str]) -> list[str]:
@@ -649,21 +696,11 @@ class ChordHolder:
         self._thread = threading.Thread(target=self._run, daemon=True)
         self.held = False
 
-    def _window(self) -> str | None:
-        try:
-            out = subprocess.run(["xdotool", "search", "--sync", "--onlyvisible",
-                                  "--name", "Ryujinx"], capture_output=True, text=True,
-                                 timeout=30)
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        ids = [w for w in out.stdout.split() if w.strip()]
-        return ids[-1] if ids else None
-
     def _run(self) -> None:
         deadline = time.monotonic() + 60
         wid = None
         while not self._stop.is_set() and time.monotonic() < deadline:
-            wid = wid or self._window()
+            wid = wid or emulator_window()
             if wid:
                 subprocess.run(["xdotool", "windowfocus", wid],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

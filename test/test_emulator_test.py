@@ -104,6 +104,7 @@ class ProfileTests(unittest.TestCase):
     def test_passthrough_chord_maps_to_keyboard_keys(self):
         self.assertEqual(runner._xkey("Q"), "q")
         self.assertEqual(runner._xkey("Minus"), "minus")
+        self.assertEqual(runner._xkey("F8"), "F8")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "Config.json").write_text(json.dumps({

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Capture the real launcher in an emulator, then manually review/promote it.
 
-The first command leaves private raw pixels in an ignored disposable run.
-Only a separately approved command crops the guest viewport and replaces
-public documentation. Never publish an unreviewed title or account screen.
+The first command has the emulator save its own screenshot of the guest
+framebuffer into an ignored disposable run. Only a separately approved
+command copies it over public documentation. Never publish an unreviewed title or account screen.
 """
 from __future__ import annotations
 
@@ -21,24 +21,24 @@ DEFAULT_OUTPUT = ROOT / "docs" / "screenshot.png"
 
 
 def guest_frame(image: Image.Image) -> Image.Image:
-    """Find the launcher's magenta status separator and remove emulator chrome.
+    """Refuse anything that is not the emulator's own launcher framebuffer.
 
-    This is also a negative control: a blank frame or an original game's UI
-    cannot be promoted just because some emulator window was captured.
+    The capture is the guest frame as the emulator saved it, so nothing is
+    cropped. This is the negative control: a blank frame, an original game's
+    UI or a grab of the emulator window (menus, letterboxing) cannot be
+    promoted just because some image was captured.
     """
     image = image.convert("RGB")
     width, height = image.size
-    if width < 800 or height < 480:
-        raise TestFailure("captured window is too small to identify the launcher")
-    for y in range(25, min(height // 3, 150)):
-        row = [x for x in range(width) if (lambda p: p[0] > 170 and p[1] < 90
-                                                 and p[2] > 80)(image.getpixel((x, y)))]
-        if len(row) >= width * 0.55 and max(row) - min(row) >= width * 0.55:
-            left, right = min(row), max(row) + 1
-            top = y - 32
-            if top < 0 or height - top < 400:
-                raise TestFailure("launcher status line is not inside a full guest frame")
-            return image.crop((left, top, right, height))
+    if width < 1280 or width * 9 != height * 16:
+        raise TestFailure(f"{width}x{height} is not a 16:9 guest framebuffer")
+    # The launcher's magenta separator closes its status bar across the
+    # whole frame, near the top.
+    for y in range(8, height // 6):
+        magenta = sum(1 for x in range(width)
+                      if (lambda p: p[0] > 170 and p[1] < 90 and p[2] > 80)(image.getpixel((x, y))))
+        if magenta >= width * 0.98:
+            return image
     raise TestFailure("launcher status separator absent; refuse to publish unknown pixels")
 
 
@@ -72,7 +72,7 @@ def main() -> int:
     capture.add_argument("--profile", required=True, type=Path)
     capture.add_argument("--case", required=True)
     capture.add_argument("--timeout", type=int, default=120)
-    publish = sub.add_parser("promote", help="crop a reviewed, passed private run")
+    publish = sub.add_parser("promote", help="publish a reviewed, passed private run")
     publish.add_argument("run", type=Path)
     publish.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     publish.add_argument("--reviewed", action="store_true")

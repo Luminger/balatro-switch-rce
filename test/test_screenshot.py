@@ -21,16 +21,31 @@ SPEC.loader.exec_module(screenshot)
 class ScreenshotTests(unittest.TestCase):
     @staticmethod
     def launcher_frame() -> Image.Image:
-        image = Image.new("RGB", (1280, 720), (5, 5, 10))
+        """A 720p guest framebuffer as the emulator saves it."""
+        image = Image.new("RGB", (1280, 720), (6, 4, 11))
         draw = ImageDraw.Draw(image)
-        draw.rectangle((0, 0, 1279, 34), fill=(35, 35, 35))
-        draw.line((14, 66, 1265, 66), fill=(255, 0, 220))
+        draw.rectangle((0, 0, 1279, 30), fill=(28, 11, 48))        # status bar
+        draw.rectangle((0, 29, 1279, 30), fill=(237, 51, 173))     # separator
+        draw.rectangle((0, 698, 1279, 719), fill=(17, 8, 31))      # credit footer
         return image
 
-    def test_guest_crop_removes_emulator_chrome(self):
-        result = screenshot.guest_frame(self.launcher_frame())
-        self.assertEqual(result.size, (1252, 686))
-        self.assertEqual(result.getpixel((0, 32)), (255, 0, 220))
+    def test_guest_framebuffer_is_published_uncropped(self):
+        frame = self.launcher_frame()
+        result = screenshot.guest_frame(frame)
+        self.assertEqual(result.size, (1280, 720))
+        self.assertEqual(result.tobytes(), frame.tobytes())
+
+    def test_window_grab_cannot_be_published(self):
+        # A grab of the emulator window: menus around a letterboxed frame.
+        grab = Image.new("RGB", (1332, 791), (32, 32, 32))
+        grab.paste(self.launcher_frame().resize((1304, 734)), (14, 35))
+        with self.assertRaisesRegex(screenshot.TestFailure, "not a 16:9 guest framebuffer"):
+            screenshot.guest_frame(grab)
+        # Right shape, but the frame inside it is still letterboxed.
+        padded = Image.new("RGB", (1280, 720), (0, 0, 0))
+        padded.paste(self.launcher_frame().resize((1200, 675)), (40, 22))
+        with self.assertRaisesRegex(screenshot.TestFailure, "separator absent"):
+            screenshot.guest_frame(padded)
 
     def test_blank_or_wrong_window_cannot_be_published(self):
         with self.assertRaises(screenshot.TestFailure):
@@ -51,7 +66,7 @@ class ScreenshotTests(unittest.TestCase):
                 "private emulator framebuffer captured for manual review"]}))
             screenshot.promote(run, output, reviewed=True, replace=False)
             with Image.open(output) as image:
-                self.assertEqual(image.size, (1252, 686))
+                self.assertEqual(image.size, (1280, 720))
             with self.assertRaises(screenshot.TestFailure):
                 screenshot.promote(run, output, reviewed=True, replace=False)
 

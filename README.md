@@ -207,8 +207,8 @@ The archive contains no game profiles or settings: only launcher files, the
 bundled font license, and generated JKSV metadata with a **zero account
 UID**; no personal data is embedded or consulted.
 
-The screenshot above is a cropped **emulator framebuffer**, not a LuaJIT
-rasterization. Reproduce it with a private, provisioned profile, then
+The screenshot above is the emulator's own screenshot of the **guest
+framebuffer**, not a LuaJIT rasterization. Reproduce it with a private, provisioned profile, then
 manually inspect the untracked capture before publishing; see
 [`docs/EMULATOR-TESTS.md`](docs/EMULATOR-TESTS.md).
 

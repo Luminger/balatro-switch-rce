@@ -244,9 +244,12 @@ nix develop -c python3 tools/screenshot.py promote \
   .emulator-local/runs/<reviewed-run> --reviewed --replace
 ```
 
-Promotion refuses an unpassed run or a frame without the launcher's
-magenta status separator. It crops away emulator menus, leaving only the
-guest framebuffer; **review** it for private network addresses or any
+The capture is the emulator's own screenshot: the runner presses the
+clone's screenshot hotkey and takes the guest framebuffer the emulator
+saves, so there is no window chrome to crop and the X screen's size does not
+matter. Promotion refuses an unpassed run, an image that is not a 16:9 guest
+framebuffer, or a frame without the launcher's magenta status separator;
+**review** it for private network addresses or any
 unexpected copyrighted imagery before using `--reviewed`. This repository
 ships only the resulting launcher UI screenshot, never profile data or
 original game pixels.
