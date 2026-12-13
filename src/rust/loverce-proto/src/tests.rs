@@ -485,6 +485,33 @@ fn a_legacy_launcher_is_detected_and_evaluates_one_chunk_per_connection() {
 }
 
 #[test]
+fn a_legacy_launcher_never_answers_the_current_protocol() {
+    // It reads until the sender closes, so a client that assumes the
+    // current protocol just waits. That has to end as a timeout that says
+    // so, on every platform, because it is what the hint is hung on.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut sent = Vec::new();
+        let _ = stream.read_to_end(&mut sent);
+        sent
+    });
+    let mut current = Client::new("127.0.0.1", port, Duration::from_millis(300));
+    match current.ping() {
+        Err(Error::Transport {
+            message,
+            request: Some(_),
+        }) => {
+            assert!(message.starts_with("no reply within"), "{message}");
+        }
+        other => panic!("expected a timeout, got {other:?}"),
+    }
+    drop(current);
+    assert!(server.join().unwrap().starts_with(OPENER));
+}
+
+#[test]
 fn a_chunk_too_large_for_a_legacy_launcher_is_refused_before_it_is_sent() {
     // Nothing listens: the refusal must come without a connection.
     let chunk = "x".repeat(LEGACY_MAX_REQUEST + 1);

@@ -406,6 +406,10 @@ impl Client {
                 self.close();
                 let message = match e.kind() {
                     std::io::ErrorKind::UnexpectedEof => "connection closed by peer".to_string(),
+                    // How a read timeout arrives depends on the platform.
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                        format!("no reply within {:.0} s", self.timeout.as_secs_f64())
+                    }
                     _ => e.to_string(),
                 };
                 return Err(Error::Transport {
@@ -682,6 +686,10 @@ pub fn legacy_eval(host: &str, port: u16, timeout: Duration, chunk: &str) -> Res
 
 /// A launcher, whichever protocol it speaks, as far as both can do the same
 /// thing: run a chunk in the launcher's main state and get text back.
+///
+/// This is for updating a console, which is the one job that has to work
+/// against a release from before the current protocol. Everything else
+/// uses [`Client`] and assumes the current one.
 pub enum Session {
     JsonRpc(Client),
     Legacy {
@@ -722,64 +730,20 @@ impl Session {
     /// Run a chunk in the launcher's main state. What it returns comes back
     /// as text: a string as it is, anything else as the launcher prints it.
     pub fn eval_main(&mut self, chunk: &str) -> Result<String> {
-        Ok(self.eval_main_reply(chunk)?.result)
-    }
-
-    /// As [`Session::eval_main`], with what the chunk printed. Only a legacy
-    /// launcher sends that back on success.
-    pub fn eval_main_reply(&mut self, chunk: &str) -> Result<LegacyReply> {
         match self {
             Session::JsonRpc(client) => {
                 let options = EvalOptions::target(Target::Main).with_timeout(20.0);
-                let result = match client.eval(chunk, &options)? {
+                Ok(match client.eval(chunk, &options)? {
                     Value::String(text) => text,
                     other => other.to_string(),
-                };
-                Ok(LegacyReply {
-                    output: String::new(),
-                    result,
                 })
             }
             Session::Legacy {
                 host,
                 port,
                 timeout,
-            } => legacy_eval(host, *port, *timeout, chunk),
+            } => Ok(legacy_eval(host, *port, *timeout, chunk)?.result),
         }
-    }
-
-    /// Install a module in the launcher's main state, until the title
-    /// restarts. A source too large for one request goes in pieces.
-    pub fn stage_main(&mut self, name: &str, source: &str) -> Result<()> {
-        let whole = stage_chunk(name, source);
-        if whole.len() <= self.max_chunk() {
-            return self.eval_main(&whole).map(|_| ());
-        }
-        let piece = self.max_chunk() * 2 / 3;
-        let mut rest = source;
-        self.eval_main("rawset(_G, \"__LOVERCE_PARTS\", {})\nreturn 0")?;
-        while !rest.is_empty() {
-            let mut end = rest.len().min(piece);
-            while !rest.is_char_boundary(end) {
-                end -= 1;
-            }
-            self.eval_main(&format!(
-                "local parts = rawget(_G, \"__LOVERCE_PARTS\")\n\
-                 parts[#parts + 1] = {}\nreturn #parts",
-                lua_long_string(&rest[..end])
-            ))?;
-            rest = &rest[end..];
-        }
-        self.eval_main(&format!(
-            "local parts = rawget(_G, \"__LOVERCE_PARTS\")\n\
-             rawset(_G, \"__LOVERCE_PARTS\", nil)\n\
-             local chunk, why = loadstring(table.concat(parts), \"@{name}\")\n\
-             if not chunk then error(why, 0) end\n\
-             package.loaded[\"{name}\"] = nil\n\
-             package.preload[\"{name}\"] = chunk\n\
-             return \"{name}\""
-        ))
-        .map(|_| ())
     }
 }
 

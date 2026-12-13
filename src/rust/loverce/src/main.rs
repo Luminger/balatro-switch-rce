@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use loverce_proto::{Error, Session, Target, DEFAULT_PORT};
+use loverce_proto::{Client, Error, Session, Target, DEFAULT_PORT};
 
 #[derive(Parser)]
 #[command(name = "loverce", version, about, long_about = None)]
@@ -52,20 +52,22 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// Find out which protocol the launcher speaks and open a session that
-    /// waits at least `seconds` for each reply.
-    pub fn session(&self, seconds: f64) -> Result<Session, Failure> {
-        let timeout = Duration::from_secs_f64(seconds.max(self.timeout));
-        Ok(Session::open(&self.host, self.port, timeout)?)
+    /// A client for the current protocol that waits at least `seconds` for
+    /// each reply. This is what every command uses except the two that
+    /// update a console.
+    pub fn client(&self, seconds: f64) -> Client {
+        Client::new(self.host.clone(), self.port, self.wait(seconds))
     }
-}
 
-/// What a command says when the launcher is a release too old for it.
-pub fn legacy_only_runs_chunks(what: &str) -> Failure {
-    Failure::Refused(format!(
-        "{what} needs a newer launcher than this one: releases v1.0.0 and v1.1.0 only \
-         evaluate a chunk in their main state. Update it with `loverce install`."
-    ))
+    /// For updating a console, which may be running a release from before
+    /// the current protocol: find out which one it speaks first.
+    pub fn session(&self, seconds: f64) -> Result<Session, Failure> {
+        Ok(Session::open(&self.host, self.port, self.wait(seconds))?)
+    }
+
+    fn wait(&self, seconds: f64) -> Duration {
+        Duration::from_secs_f64(seconds.max(self.timeout))
+    }
 }
 
 /// Which Lua state runs something.
@@ -144,6 +146,14 @@ fn main() -> ExitCode {
         }
         Err(Failure::Protocol(error)) => {
             eprintln!("transport error (request NOT re-sent): {error}");
+            // A launcher from release v1.0.0 or v1.1.0 reads until the
+            // sender closes, so to this protocol it simply never answers.
+            if error.to_string().starts_with("no reply within") {
+                eprintln!(
+                    "if this launcher is release v1.0.0 or v1.1.0, only `loverce slots` and \
+                     `loverce install` reach it: update it first"
+                );
+            }
             ExitCode::from(2)
         }
     }

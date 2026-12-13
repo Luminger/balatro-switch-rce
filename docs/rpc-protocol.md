@@ -113,13 +113,13 @@ A chunk that does not compile is answered `compile error: ...`. There are
 no methods, no targets and no journal: only the main state, and only what
 `tostring` makes of one return value.
 
-`loverce` speaks both. It finds out which by sending a probe chunk on a
-first connection: a JSON-RPC launcher answers anything that is not its
-opener with the line `JSONRPC/1 expected`, and an earlier one evaluates the
-probe. Against an earlier launcher, `status`, `run` (a chunk or a file),
-`stage`, `slots` and `install` work; a payload, `--on worker`, `--time`
-and the journal need the newer protocol and say so. The Python client
-speaks only JSONRPC/1.
+`loverce` speaks it for one purpose: updating such a launcher. `slots` and
+`install` first find out which protocol is in front of them, by sending a
+probe chunk on a connection of its own: a JSON-RPC launcher answers anything
+that is not its opener with the line `JSONRPC/1 expected`, and an earlier
+one evaluates the probe. Every other command assumes JSONRPC/1 and does not
+probe; against an earlier launcher it gets no reply, and says that the
+launcher has to be updated first. The Python client speaks only JSONRPC/1.
 
 ## Error codes
 
