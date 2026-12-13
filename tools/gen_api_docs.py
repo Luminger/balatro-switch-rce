@@ -43,6 +43,28 @@ MANIFEST = [
                     "warn", "error", "success", "stage", "phase", "try"],
     },
     {
+        "title": "Time",
+        "module": "launcher.log",
+        "file": "src/launcher/log.lua",
+        "display": "log.",
+        "intro": (
+            "The launcher keeps one clock and it behaves the same on every "
+            "supported title, in the main state and in a worker. **Uptime** is "
+            "`love.timer`, counted from the launcher's boot; a log line is "
+            "captured in it. **Wall time** is uptime plus one reading of the SDK's "
+            "clock, and is what a log line prints once that reading exists "
+            "(`+HH:MM:SS.mmm` uptime before, `HH:MM:SS.mmm` UTC after). libc's "
+            "clock is not used: it is the real clock on one SDK and seconds since "
+            "boot on the others. For the same reason the launcher answers Lua's "
+            "own clock functions itself: `os.time()` is the wall clock in whole "
+            "seconds (seconds since boot until it is known), `os.date()` formats "
+            "it, and `os.clock()` is uptime rather than CPU time. `love.timer` "
+            "(`getTime`, `getDelta`, `getFPS`, `sleep`) needs no help and can be "
+            "used directly; a worker loads it with `require(\"love.timer\")`."
+        ),
+        "symbols": ["uptime", "wall", "timestamp"],
+    },
+    {
         "title": "Native calls (love.ffi)",
         "module": "love.ffi",
         "file": "src/launcher/native.lua",

@@ -29,17 +29,18 @@ return function(T,H)
         local n=0
         for line in H.log():gmatch("[^\n]+") do
             n=n+1
-            if not line:match("^%d%d:%d%d:%d%d%.%d%d%d  ") then return false end
+            if not line:match("^%+%d%d:%d%d:%d%d%.%d%d%d  ") then return false end
         end
         return n>0
     end)())
     check("screen log is stamped identically to the file",
-          log.lines[1]:match("^%d%d:%d%d:%d%d%.%d%d%d  S %[GAME%]")~=nil)
+          log.lines[1]:match("^%+%d%d:%d%d:%d%d%.%d%d%d  S %[GAME%]")~=nil
+          and H.log():find(log.lines[1],1,true)~=nil)
     check("timestamps carry milliseconds, not an elapsed-seconds column",
-          log.timestamp():match("^%d%d:%d%d:%d%d%.%d%d%d$")~=nil
+          log.timestamp():match("^%+%d%d:%d%d:%d%d%.%d%d%d$")~=nil
           and not H.log():find("%d%.%ds  "))
-    -- Stamps must never run backwards: the sub-second part is anchored to
-    -- the monotonic timer rather than sampled from a second clock.
+    -- Stamps must never run backwards: they are the monotonic timer, not a
+    -- second clock sampled beside it. test/timekeeping.lua covers the rest.
     check("timestamps are monotonic",
         ---@return boolean
         (function()
@@ -51,21 +52,6 @@ return function(T,H)
         end
         return true
     end)())
-    -- A worker has no love.timer, and os.clock is fixed on the target.
-    -- Its verified native timer is injected without changing main's clock.
-    local synthetic = 10
-    ---@return number
-    local function worker_clock() return synthetic end
-    log.set_clock(worker_clock)
-    local first = log.timestamp()
-    synthetic = synthetic + 0.625
-    local second = log.timestamp()
-    synthetic = synthetic + 0.625
-    local third = log.timestamp()
-    check("injected worker clock advances seconds and milliseconds",
-          first ~= second and second ~= third and
-          second:sub(-4) == ".625" and third:sub(-4) == ".250")
-    log.set_clock(nil)
     check("no boot count or uptime",not H.files["launcher_boots.txt"]
           and not H.log():find("uptime") and not H.log():find("boot #"))
     check("manifest identifies installed Lua",#log.manifest==3 and log.build_id:match("^%x%x%x%x%x%x%x%x$"))
@@ -358,8 +344,8 @@ return function(T,H)
     check("folding is cached per width",same==rows)
 
     -- The status clock is an uptime counter, not a wall time: nobody needs
-    -- the civil date on the console, and per-line log stamps keep their own
-    -- HH:MM:SS.mmm time regardless.
+    -- the civil date on the console. Log lines print wall time once the
+    -- wall clock is known.
     check("app status clock is an uptime counter",
           ---@return boolean
           (function()
@@ -367,7 +353,8 @@ return function(T,H)
               local c=app.clock()
               return c:match("^UPTIME %d%d:%d%d:%d%d$")~=nil
           end)())
-    check("log lines still carry a wall HH:MM:SS.mmm stamp",
+    log.set_wall(1797187857)
+    check("log lines carry a wall HH:MM:SS.mmm stamp once the wall clock is known",
           log.timestamp():match("^%d%d:%d%d:%d%d%.%d%d%d$")~=nil)
 
     -- Frame gating: an unchanged frame neither draws nor presents (the

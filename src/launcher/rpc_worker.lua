@@ -80,6 +80,7 @@ local info = {sdk_base = cfg.sdk_base, main_base = cfg.main_base,
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
                      build_id = cfg.build_id, timer_hz = cfg.timer_hz,
+                     uptime_zero = cfg.uptime_zero, wall_epoch = cfg.wall_epoch,
                      ---@param k string
                      ---@param v any
                      ---@return nil

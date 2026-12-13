@@ -6,7 +6,7 @@
 -- (the console renders `lines`, the attest path reads `manifest`), so they
 -- carry a contract rather than being inferred from empty initialisers.
 ---@class launcher.log
----@field lines string[] stamped lines, oldest first, at most `max` of them
+---@field lines string[] rendered lines, oldest first, at most `max` of them
 ---@field max integer
 ---@field manifest table[] per-file entries from launcher.fingerprint
 ---@field build_id string image identity, or a word saying why there is none
@@ -17,48 +17,156 @@ local M = { lines = {}, max = 160, manifest = {}, build_id = "identifying",
 
 local LOG_FILE, PHASE_FILE = "launcher_log.txt", "launcher_phase.txt"
 
--- Every event is stamped on arrival with a millisecond wall clock.
+-- TIME. A line is CAPTURED as uptime and PRINTED as wall time.
 --
--- os.date alone has one-second resolution, so the sub-second part comes from
--- the monotonic frame timer, anchored to os.time() once. Intervals between
--- entries are therefore exact, and the displayed time cannot run backwards
--- the way two independently sampled clocks can. The anchor is taken from an
--- integer os.time(), so the sub-second PHASE can be off by up to a second
--- against true civil time; the milliseconds are for ordering and durations,
--- not for correlating with another machine's clock.
----@type number?, number?
-local anchor_wall, anchor_mono = nil, nil
----@type (fun(): number)?
-local supplied_clock = nil
+-- Capturing costs one read of the monotonic frame timer: no system call, no
+-- service request, and the same resolution and behaviour on every title.
+-- Printing adds the wall time at uptime zero, which launcher.wallclock asks
+-- the SDK for once the native bridge is up. Until that is known a line
+-- prints its uptime with a leading "+", and the lines already on the screen
+-- are printed again in wall time the moment it arrives.
+--
+-- libc's time() is deliberately not involved. It reads the real clock on
+-- one supported SDK and counts seconds since boot on the others, so
+-- anything built on os.time() or os.date() behaves differently per title.
+--
+-- The wall time at uptime zero is stored PER LINE. If the wall clock turns
+-- out to have moved against the monotonic timer (a suspend the timer did not
+-- count), later lines get the corrected value and earlier ones keep theirs.
+--
+-- ONE CLOCK IN EVERY THREAD. love.timer.getTime() reads a process-wide
+-- timer: a worker that loads love.timer sees exactly the value main sees
+-- (measured on every supported title). So nothing is synchronised between
+-- threads. The state that owns the console fixes uptime zero as one timer
+-- reading, and a worker is handed that number when it starts.
+---@type number? love.timer reading at uptime zero
+local zero = nil
+---@type number? wall seconds at uptime zero, for lines captured from now on
+local epoch = nil
+---@type number? the first value `epoch` ever had; dates lines captured before it
+local first_epoch = nil
+-- {at = uptime seconds, epoch = wall seconds at uptime zero or nil, body = text}
+---@type table[]
+local records = {}
 
--- A worker without love.timer must install its own verified monotonic clock.
--- Reset this state's anchor when the clock changes; an os.clock anchor from
--- before the worker was ready is not in the native timer's epoch.
----@param clock (fun(): number)? nil restores the state's default clock
----@return boolean installed
-function M.set_clock(clock)
-    assert(clock == nil or type(clock) == "function", "a clock is a function")
-    supplied_clock = clock
-    anchor_wall, anchor_mono = nil, nil
-    return supplied_clock ~= nil
+---@return number? reading love.timer now; nil in a state that has not loaded it
+local function timer()
+    local module = rawget(_G, "love") and love.timer
+    return module and module.getTime and module.getTime() or nil
 end
 
----@return number seconds a clock that only moves forward
-local function monotonic()
-    if supplied_clock then return supplied_clock() end
-    if love and love.timer and love.timer.getTime then return love.timer.getTime() end
-    return os.clock()
+---@return number? zero the timer reading uptime counts from; nil before it is fixed
+function M.zero() return zero end
+
+---@return number? epoch wall seconds at uptime zero; nil until the wall clock is known
+function M.epoch() return epoch end
+
+-- Take over the clock another state already keeps: where its uptime starts
+-- and, when it knows, the wall time at that moment. A worker calls this with
+-- main's values, so its lines are captured on the same timeline as everyone
+-- else's and its own clock calls answer what main's would.
+---@param reading number a love.timer reading, as M.zero() returns
+---@param wall_at_zero number? wall seconds at uptime zero, as M.epoch() returns
+---@return number zero
+function M.adopt_clock(reading, wall_at_zero)
+    assert(type(reading) == "number", "uptime zero is a timer reading")
+    assert(wall_at_zero == nil or type(wall_at_zero) == "number",
+           "the wall time at uptime zero is a number")
+    zero = reading
+    epoch, first_epoch = wall_at_zero, wall_at_zero
+    return zero
 end
 
----@return string stamp "HH:MM:SS.mmm", or "--:--:--.mmm" if os.date refused
+-- Seconds since the launcher booted, read from love.timer: monotonic, at
+-- the timer's resolution, and the same value in every thread at the same
+-- moment. nil means this state cannot say - it has not loaded love.timer,
+-- or it is a worker that was not told where main counts from. It never
+-- guesses, because a private timeline would only look like the shared one.
+---@return number? seconds since this launcher booted
+function M.uptime()
+    local now = timer()
+    if not (now and zero) then return nil end
+    return now - zero
+end
+
+---@param seconds number
+---@return integer hours, integer minutes, integer seconds, integer milliseconds
+local function split(seconds)
+    local whole = math.floor(seconds)
+    return math.floor(whole / 3600), math.floor(whole / 60) % 60, whole % 60,
+           math.floor((seconds - whole) * 1000)
+end
+
+-- How a capture time prints: "HH:MM:SS.mmm" UTC once the wall clock is
+-- known, "+HH:MM:SS.mmm" since boot until then.
+---@param at number uptime the line was captured at
+---@param line_epoch number? wall seconds at uptime zero for that line
+---@return string stamp
+function M.stamp(at, line_epoch)
+    local base = line_epoch or first_epoch
+    if base then
+        return ("%02d:%02d:%02d.%03d"):format(split((base + at) % 86400))
+    end
+    return ("+%02d:%02d:%02d.%03d"):format(split(at))
+end
+
+-- The current time as a log line captured now would print it:
+-- "HH:MM:SS.mmm" UTC, or "+HH:MM:SS.mmm" of uptime before the wall clock is
+-- known.
+---@return string stamp the current time, as a line captured now would print
 function M.timestamp()
-    local mono = monotonic()
-    if not anchor_wall then anchor_wall, anchor_mono = os.time(), mono end
-    local wall = anchor_wall + (mono - anchor_mono)
-    local whole = math.floor(wall)
-    local ms = math.floor((wall - whole) * 1000)
-    local ok, clock = pcall(os.date, "%H:%M:%S", whole)
-    return ("%s.%03d"):format(ok and clock or "--:--:--", ms)
+    return M.stamp(M.uptime() or 0, epoch)
+end
+
+-- POSIX wall time now, UTC, with the timer's resolution: the SDK clock's
+-- reading carried forward by uptime. The same on every supported title,
+-- which os.time() is not unless the launcher has replaced it.
+---@return number? seconds POSIX wall time now; nil until the wall clock is known
+function M.wall()
+    local at = M.uptime()
+    if not (epoch and at) then return nil end
+    return epoch + at
+end
+
+-- The wall clock may disagree with the monotonic timer by its own
+-- resolution (it is read in whole seconds), so only a real jump moves it.
+local WALL_JUMP_SECONDS = 2
+
+-- Tell the log what the wall time is NOW. The first call dates every line
+-- already captured; a later one only matters when the wall clock has moved
+-- against the monotonic timer, and then it applies to lines from here on.
+---@param now number POSIX seconds, UTC
+---@return number drift seconds the wall clock moved against the timer; 0 the first time
+function M.set_wall(now)
+    local at = M.uptime() or 0
+    local measured = now - at
+    if not epoch then
+        epoch, first_epoch = measured, measured
+        for i, entry in ipairs(records) do
+            M.lines[i] = M.stamp(entry.at, entry.epoch) .. "  " .. entry.body
+        end
+        M.generation = M.generation + 1
+        return 0
+    end
+    local drift = measured - epoch
+    if math.abs(drift) >= WALL_JUMP_SECONDS then epoch = measured end
+    return drift
+end
+
+-- One captured line, into the ring.
+---@param at number uptime it was captured at
+---@param body string "L [FACILITY] text"
+---@return string line as printed
+local function record(at, body)
+    records[#records + 1] = {at = at, epoch = epoch, body = body}
+    local line = M.stamp(at, epoch) .. "  " .. body
+    M.lines[#M.lines + 1] = line
+    while #records > M.max do
+        table.remove(records, 1)
+        table.remove(M.lines, 1)
+    end
+    M.generation = M.generation + 1
+    return line
 end
 
 -- The filesystem this module writes through.
@@ -184,8 +292,6 @@ function M.stage(name, detail)
     return name
 end
 
--- Lines are stored already stamped, so the screen, the savedata file and an
--- RPC reader all see identical text; nothing re-derives a time later.
 -- Bumped by every rendered line; the console's frame cache rebuilds when
 -- it changes, so a new log event forces exactly one repaint.
 M.generation = 0
@@ -206,7 +312,11 @@ M.SINK = "launcher_console"
 M.owns_console = false
 
 ---@return nil
-function M.claim_console() M.owns_console = true end
+function M.claim_console()
+    M.owns_console = true
+    -- Uptime starts where the console's owner starts, once.
+    zero = zero or timer()
+end
 
 -- Drain whatever any state has pushed, onto the console. Called from main's
 -- tick, so it is BOUNDED: a thread that publishes faster than the screen
@@ -221,11 +331,12 @@ function M.drain_sink(budget)
     for _ = 1, (budget or 32) do
         local line = channel:pop()
         if line == nil then break end
-        -- Recorded as it arrived. It was stamped where it was written, and
-        -- re-stamping it here would date every line by when the screen got
-        -- round to it instead of when it happened.
-        M.lines[#M.lines + 1] = tostring(line)
-        M.generation = M.generation + 1
+        -- A line carries the uptime it was captured at, on this timeline,
+        -- so it is dated by when it happened and not by when the screen got
+        -- round to it. One from a state that had no clock yet carries none
+        -- and is dated on arrival.
+        local captured, body = tostring(line):match("^([%d.]*)\t(.*)$")
+        record(tonumber(captured) or M.uptime() or 0, body or tostring(line))
         drained = drained + 1
     end
     return drained
@@ -299,9 +410,9 @@ local function emit(level, facility, msg)
     assert(M.FACILITIES[facility] == true, "unknown log facility: " ..
            tostring(facility))
     msg = tostring(msg)
-    local stamp = M.timestamp()
+    local at = M.uptime()
     for line in (msg .. "\n"):gmatch("(.-)\n") do
-        local stamped = ("%s  %s [%s] %s"):format(stamp,level,facility,line)
+        local body = ("%s [%s] %s"):format(level,facility,line)
         -- A state that does not draw HANDS THE LINE OVER and keeps nothing:
         -- no local copy that nothing reads, and above all NO FILE WRITE.
         -- Appending to the log file means a filesystem request, and the
@@ -315,17 +426,15 @@ local function emit(level, facility, msg)
             if thread and thread.getChannel then
                 ---@return nil
                 handed_over = pcall(function()
-                    thread.getChannel(M.SINK):push(stamped)
+                    thread.getChannel(M.SINK):push(
+                        (at and ("%.3f"):format(at) or "") .. "\t" .. body)
                 end)
             end
         end
         if not handed_over then
-            M.lines[#M.lines + 1] = stamped
-            append_file(stamped)
+            append_file(record(at or 0, body))
         end
-        M.generation = M.generation + 1
     end
-    while #M.lines > M.max do table.remove(M.lines, 1) end
     return msg
 end
 

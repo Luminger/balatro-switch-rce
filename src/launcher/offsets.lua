@@ -78,6 +78,9 @@ local GRAVITY_CIRCUIT_SDK = {
     light_event_clear = 0x1239a0,
     light_event_finalize = 0x123830,
     auto_sleep_getter = 0x1acb00,
+    -- nn::time::IsInitialized and StandardUserSystemClock::GetCurrentTime.
+    time_initialized = 0x3dd990,
+    time_now = 0x3e0650,
 
     -- Reusable frame helpers; native threads use the raw svc veneers above.
     frame_longjmp = 0x5b5534,
@@ -181,6 +184,9 @@ local ARCO_SDK = {
 
     -- SDK exports used by optional launcher subsystems.
     auto_sleep_getter = 0x1b1fe0,
+    -- nn::time::IsInitialized and StandardUserSystemClock::GetCurrentTime.
+    time_initialized = 0x3cd240,
+    time_now = 0x3cf724,
     svc_get_service = 0x146ed0,
     svc_send_sync = 0x145cc0,
     svc_close_handle = 0x15f1a0,
@@ -293,6 +299,10 @@ M.profiles = {
 
             -- nn::oe GetSelfController, for the applet auto-sleep section.
             auto_sleep_getter = 0x5eefb0,
+            -- nn::time::IsInitialized and
+            -- StandardUserSystemClock::GetCurrentTime.
+            time_initialized = 0x3e69b0,
+            time_now = 0x3e8ccc,
 
             -- Service IPC: acquire a session, send a request on it, close
             -- it. Everything in launcher/service.lua rides these three.
@@ -422,6 +432,10 @@ M.profiles = {
             -- FileSystemAccessor::Commit, symbol-resolved in the pinned f SDK.
             save_find = 0xa7540,
             save_commit = 0xa05e0,
+            -- nn::time::IsInitialized and
+            -- StandardUserSystemClock::GetCurrentTime.
+            time_initialized = 0x3cd230,
+            time_now = 0x3cf714,
 
             -- Exact-image match to Arco's full-width call4 and supporting
             -- epilogues. The table target is at +0x78, NOT the older +0x80.

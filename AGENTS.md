@@ -27,6 +27,14 @@ The RPC **wire** protocol (methods, framing, error codes, `host`/`worker`/
 `main` eval targets) is [docs/rpc-protocol.md](docs/rpc-protocol.md). The
 emulator integration harness is [docs/EMULATOR-TESTS.md](docs/EMULATOR-TESTS.md).
 
+## Time
+
+Launcher code never calls `os.time()`, `os.clock()` or a bare `os.date()`:
+libc's clock differs per title. Uptime comes from `launcher.log` (`uptime()`,
+on `love.timer`), wall time from one SDK reading (`launcher.wallclock`, a
+profile offset), and `launcher.stdtime` replaces Lua's own clock functions
+with ones built on those. `test/timekeeping.lua` enforces this.
+
 ## Gates (run before claiming anything passes)
 
 ```sh

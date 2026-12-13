@@ -92,8 +92,8 @@ end
 
 -- Construct the RPC server.
 --
--- opts carries everything environment-specific: the clock (love.timer on
--- main, os.clock in a worker), the event sink, the eval environment and
+-- opts carries everything environment-specific: the clock (the worker's
+-- native timer, see launcher.worker), the event sink, the eval environment and
 -- any extra dispatch methods.
 ---@param deps table rpc module and the io transport it drives
 ---@param listener number the bound RPC listening descriptor
@@ -115,7 +115,7 @@ end
 ---@class launcher.services.ftp_options
 ---@field ip string            the address PASV advertises to clients
 ---@field passive_port? number defaults to M.PORTS.pasv
----@field clock? fun(): number seconds; love.timer on main, os.clock in a worker
+---@field clock? fun(): number seconds, from the worker's native timer
 ---@field on_event? fun(kind: string, detail: any)
 ---@field mounts? table        save-mount backend, injected by the research side
 

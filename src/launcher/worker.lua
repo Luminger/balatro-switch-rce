@@ -62,6 +62,9 @@ end
 ---@field ffi table? the worker's ffi module, exposed on the launcher table
 ---@field build_id string? what this worker reports as its fingerprint
 ---@field timer_hz number? the timer frequency main measured, published as-is
+---@field uptime_zero number? main's love.timer reading at uptime zero
+---@field wall_epoch number? wall seconds at uptime zero, when main knows it
+---@field os table? the state's `os` table; the real one by default
 ---@field setglobal fun(name: string, value: any) installs a global in this VM
 ---@field loaded table? registry to shim into; package.loaded by default
 
@@ -124,7 +127,21 @@ function M.install_shims(env)
     -- no files, so the save keeps exactly one writer.
     --
     -- Worker events use the same severity methods and console sink as main.
-    loaded["launcher.log"] = require("launcher.log")
+    local log = require("launcher.log")
+    loaded["launcher.log"] = log
+    -- And the same clock. love.timer is process-wide, so once this state
+    -- loads it and is told where main counts uptime from, a line captured
+    -- here carries a time on main's timeline with nothing to synchronise.
+    -- Without either, its lines carry no time and main dates them on arrival.
+    local global_love = rawget(_G, "love")
+    local has_timer = (global_love and global_love.timer ~= nil)
+        or pcall(require, "love.timer")
+    if type(env.uptime_zero) == "number" and has_timer then
+        log.adopt_clock(env.uptime_zero, env.wall_epoch)
+        -- With the clock adopted, Lua's own clock functions answer here
+        -- what they answer on main.
+        require("launcher.stdtime").install(env.os or os, log)
+    end
     loaded["launcher.fingerprint"] = {
         ---@return string build_id
         compute = function() return env.build_id or "worker" end}

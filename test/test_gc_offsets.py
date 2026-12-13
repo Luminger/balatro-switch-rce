@@ -77,6 +77,8 @@ SDK_EXPORTS = {
     "save_find": (0xD9340, "_ZN2nn2fs6detail22FindSaveDataWithFilterEPNS0_12SaveDataInfoENS0_15SaveDataSpaceIdERKNS0_14SaveDataFilterE"),
     "save_commit": (0x9BD20, "_ZN2nn2fs6detail18FileSystemAccessor6CommitEv"),
     "account_user_count": (0x192CB0, "_ZN2nn7account12GetUserCountEPi"),
+    "time_initialized": (0x3DD990, "_ZN2nn4time13IsInitializedEv"),
+    "time_now": (0x3E0650, "_ZN2nn4time23StandardUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE"),
     "account_list_users": (0x192D40, "_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi"),
     "svc_get_service": (0x140700, "_ZN2nn2sm16GetServiceHandleEPNS_3svc6HandleEPKcm"),
     "svc_send_sync": (0x13F2B0, "_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm"),

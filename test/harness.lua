@@ -32,9 +32,18 @@ local function channel(name)
     }
 end
 
+-- The interpreter's own clock functions. launcher.stdtime replaces them in
+-- any state that boots the launcher, and one interpreter runs every file.
+local REAL_OS = {time = os.time, date = os.date, clock = os.clock}
+
 ---@return table
 function H.install()
+    os.time, os.date, os.clock = REAL_OS.time, REAL_OS.date, REAL_OS.clock
     H.files, H.channels, H.threads = {}, {}, {}
+    -- What love.timer.getTime() answers. A test moves it to move time.
+    H.clock = 1.5
+    -- What a stubbed SDK wall clock answers, for the tests that install one.
+    H.wall = nil
     H.identity = ".lovegame"
     H.romfs = {}
 
@@ -275,7 +284,7 @@ function H.install()
         },
         timer = {
             ---@return number
-            getTime = function() return 1.5 end,
+            getTime = function() return H.clock end,
             ---@return number
             step = function() return 1/60 end,
             ---@return nil
@@ -337,7 +346,7 @@ function H.reset_modules()
                             "launcher.eval_bridge", "launcher.locked_filesystem",
                             "launcher.frames", "launcher.frames_ctx", "launcher.threads",
                             "launcher.mem", "launcher.thread_demo", "launcher.passthrough",
-                            "launcher.save_commit",
+                            "launcher.save_commit", "launcher.wallclock", "launcher.stdtime",
                             "launcher.socket", "launcher.offsets", "launcher.resolve", "launcher.awake" }) do
         package.loaded[name] = nil
     end

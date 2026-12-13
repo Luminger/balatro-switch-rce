@@ -63,6 +63,8 @@ if not ok_boot then fatal("bootstrap: " .. tostring(worker)) return end
 ---@field ip string the address PASV advertises to clients
 ---@field build_id string
 ---@field timer_hz number ticks per second of the generic timer
+---@field uptime_zero number? main's love.timer reading at uptime zero
+---@field wall_epoch number? wall seconds at uptime zero, when main knows it
 ---@field lock_address integer shared memory holding the two-party lock
 ---@field lock_timeout number? seconds before a refused lock fails an op
 ---@field idle_sleep number? seconds to sleep when the server has no work
@@ -99,7 +101,8 @@ local info = {sdk_base = cfg.sdk_base, version = cfg.version or "1.0.1o-FULL",
               off = assert(loadstring(cfg.off, "@worker/off"))()}
 local victim = love.filesystem.getInfo
 worker.install_shims{love = love, victim = victim, ffi = ffi, info = info,
-                     build_id = cfg.build_id,
+                     build_id = cfg.build_id, uptime_zero = cfg.uptime_zero,
+                     wall_epoch = cfg.wall_epoch,
                      ---@param k string
                      ---@param v any
                      ---@return nil

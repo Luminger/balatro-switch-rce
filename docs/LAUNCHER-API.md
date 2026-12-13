@@ -73,6 +73,28 @@ Call f, logging a raise instead of propagating it. The return type is whatever f
 - **param** ... any arguments for f
 - **return** any result f's first result, true if that was nil, nil if f raised
 
+## Time
+
+The launcher keeps one clock and it behaves the same on every supported title, in the main state and in a worker. **Uptime** is `love.timer`, counted from the launcher's boot; a log line is captured in it. **Wall time** is uptime plus one reading of the SDK's clock, and is what a log line prints once that reading exists (`+HH:MM:SS.mmm` uptime before, `HH:MM:SS.mmm` UTC after). libc's clock is not used: it is the real clock on one SDK and seconds since boot on the others. For the same reason the launcher answers Lua's own clock functions itself: `os.time()` is the wall clock in whole seconds (seconds since boot until it is known), `os.date()` formats it, and `os.clock()` is uptime rather than CPU time. `love.timer` (`getTime`, `getDelta`, `getFPS`, `sleep`) needs no help and can be used directly; a worker loads it with `require("love.timer")`.
+
+#### `log.uptime()`
+
+Seconds since the launcher booted, read from love.timer: monotonic, at the timer's resolution, and the same value in every thread at the same moment. nil means this state cannot say - it has not loaded love.timer, or it is a worker that was not told where main counts from. It never guesses, because a private timeline would only look like the shared one.
+
+- **return** number? seconds since this launcher booted
+
+#### `log.wall()`
+
+POSIX wall time now, UTC, with the timer's resolution: the SDK clock's reading carried forward by uptime. The same on every supported title, which os.time() is not unless the launcher has replaced it.
+
+- **return** number? seconds POSIX wall time now; nil until the wall clock is known
+
+#### `log.timestamp()`
+
+The current time as a log line captured now would print it: "HH:MM:SS.mmm" UTC, or "+HH:MM:SS.mmm" of uptime before the wall clock is known.
+
+- **return** string stamp the current time, as a line captured now would print
+
 ## Native calls (love.ffi)
 
 The launcher installs a native-call surface at `love.ffi` (also `ctx.launcher.call`). `declare` is the primary entry: it returns an ordinary Lua function that calls an absolute SDK address with the AAPCS64 ABI. Addresses come from the resolved image, e.g. `ctx.info.sdk_base + ctx.info.off.memcpy`. `love.ffi` also indexes through to the real LuaJIT `ffi` for casts, reads and `cdef`.

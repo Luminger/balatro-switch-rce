@@ -159,6 +159,10 @@ return function(T,H)
         wrap=function(fs) return fs end}
     -- The stage committer walks the real mount table off the resolved
     -- sdk_base; this test uses a stub base, so stub the walk.
+    package.loaded['launcher.wallclock']={
+        ---@return nil
+        ---@return string reason
+        bind=function() return nil,"no SDK clock in this test" end}
     package.loaded['launcher.save_commit']={
         ---@return nil
         ---@return string reason

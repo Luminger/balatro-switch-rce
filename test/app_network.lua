@@ -23,8 +23,9 @@ return function(T, H)
     ---@param side table the per-service counter table
     ---@param tag string "RPC" or "FTP"
     ---@return table host a synthetic worker host
-    local function make_host(side, tag)
+    local function make_host(side, tag, deps)
         side.started = side.started + 1
+        side.deps = deps
         return {kind = "worker", tag = tag, stopped = false,
                 timer_hz = 31250000, requests = {}, replies = {},
                 lock = {party = "main"}, status = {}, ctl = {}}
@@ -63,7 +64,8 @@ return function(T, H)
         package.loaded["launcher.rpc_host"] = {
             CTL_CHANNEL = "rpc_ctl", STATUS_CHANNEL = "rpc_status",
             ---@return table host
-            start_worker = function() return make_host(rpc, "RPC") end,
+            ---@param deps table what app.lua hands the worker host
+            start_worker = function(deps) return make_host(rpc, "RPC", deps) end,
             ---@param host table
             ---@return nil
             stop = function(host) rpc.stopped = rpc.stopped + 1; host.stopped = true end,
@@ -72,7 +74,8 @@ return function(T, H)
         package.loaded["launcher.ftp_host"] = {
             CTL_CHANNEL = "ftp_ctl", STATUS_CHANNEL = "ftp_status",
             ---@return table host
-            start_worker = function() return make_host(ftp, "FTP") end,
+            ---@param deps table what app.lua hands the worker host
+            start_worker = function(deps) return make_host(ftp, "FTP", deps) end,
             ---@param host table
             ---@return nil
             stop = function(host) ftp.stopped = ftp.stopped + 1; host.stopped = true end,
@@ -96,6 +99,18 @@ return function(T, H)
         -- resolved sdk_base; this test boots the app against a stub base, so
         -- stub the walk (a console with the table not yet up behaves the
         -- same: the commit is deferred, never fatal).
+        -- The wall clock is a native read off the resolved sdk_base too.
+        -- H.wall is what the SDK would answer; nil is "not initialised".
+        package.loaded["launcher.wallclock"] = {
+            ---@return fun(): number?, string? reader
+            bind = function()
+                ---@return number? seconds
+                ---@return string? reason
+                return function()
+                    if H.wall then return H.wall end
+                    return nil, "the title has not initialised nn::time"
+                end
+            end}
         package.loaded["launcher.save_commit"] = {
             ---@return nil
             ---@return string reason
@@ -122,6 +137,8 @@ return function(T, H)
     H.files["conf.lua"], H.files["main.lua"] = "return 1", "return 2"
     H.files["launcher/app.lua"] = "return 3"
     install_fakes()
+    -- What the SDK's clock answers: 2026-12-13 18:50:57 UTC.
+    H.wall = 1797187857
     local app = require("launcher.app").boot()
     ---@return nil
     function love.update() end
@@ -155,6 +172,29 @@ return function(T, H)
           app.listeners ~= nil and #app.listeners == 0)
     check("both workers are held on the launcher table",
           app.rpc_worker ~= nil and app.ftp_worker ~= nil)
+
+    -- The clock: read from the SDK once the bridge is up, shared with both
+    -- workers, and behind Lua's own clock functions.
+    do
+        local log = require("launcher.log")
+        check("boot dates the log from the SDK's wall clock",
+              log.epoch() ~= nil
+              and H.log():find("I [SYS] wall clock 2026-12-13 18:50:57 UTC", 1, true) ~= nil)
+        check("lines captured before the wall clock was read are printed in wall time",
+              ---@return boolean
+              (function()
+                  for _, line in ipairs(log.lines) do
+                      if not line:match("^%d%d:%d%d:%d%d%.%d%d%d  ") then return false end
+                  end
+                  return #log.lines > 0
+              end)())
+        check("both workers are handed main's uptime zero and wall time",
+              rpc.deps.uptime_zero == log.zero() and rpc.deps.wall_epoch == log.epoch()
+              and ftp.deps.uptime_zero == log.zero() and ftp.deps.wall_epoch == log.epoch()
+              and log.zero() ~= nil)
+        check("os.time() and os.clock() answer from the launcher's clock",
+              os.time() == math.floor(assert(log.wall())) and os.clock() == log.uptime())
+    end
 
     local row = bar()
     check("status bar shows brand, clock and both worker endpoints",
@@ -203,46 +243,60 @@ return function(T, H)
     check("wake gap restarts the workers",
           app.state == "serving" and rpc.started == 3 and sockets == 1)
 
+    -- A sleep the timer did not count: the SDK's wall clock is suddenly a
+    -- minute ahead of it. Noticed at the network poll, not every frame.
+    H.wall = math.floor(assert(require("launcher.log").wall())) + 60
+    now = 14.4
+    frames(1)
+    check("a wall clock that ran ahead of the timer is treated as a wake",
+          app.state == "connecting" and rpc.stopped == 3)
+    now = 14.7
+    frames(2)
+    check("the workers restart after a wall-clock wake, with the corrected time",
+          app.state == "serving" and rpc.started == 4
+          and rpc.deps.wall_epoch == require("launcher.log").epoch())
+    H.wall = nil
+
     -- A roamed DHCP address rebinds.
     current_ip = "192.168.131.152"
-    now = 14.6
+    now = 16.8
     frames(1)
     check("roamed DHCP address change retires the workers",
-          app.state == "connecting" and ftp.stopped == 3)
-    now = 14.8
+          app.state == "connecting" and ftp.stopped == 4)
+    now = 17
     frames(2)
     check("roamed IP is advertised after the workers restart",
           app.state == "serving" and app.net.ip == "192.168.131.152"
-          and rpc.started == 4 and sockets == 1)
+          and rpc.started == 5 and sockets == 1)
 
     -- A lost IP waits rather than advertising a stale address.
     current_ip = nil
-    now = 17
+    now = 19.2
     frames(1)
     check("lost Wi-Fi IP retires the workers",
           app.state == "connecting" and app.net.ip == nil)
-    now = 17.2
+    now = 19.4
     frames(2)
     check("reconnect waits without an IP",
-          app.state == "connecting" and rpc.started == 4)
+          app.state == "connecting" and rpc.started == 5)
     current_ip = "192.168.131.153"
-    now = 17.5
+    now = 19.7
     frames(2)
     check("new IP recovers without a title relaunch",
           app.state == "serving" and app.net.ip == "192.168.131.153"
-          and rpc.started == 5 and sockets == 1)
+          and rpc.started == 6 and sockets == 1)
 
     -- A stopped worker triggers a reconnect rather than a silently dead
     -- endpoint. A fresh host reports stopped on its next service tick.
-    now = 20
+    now = 22.2
     app.rpc_worker.stopped = true
     frames(1)
     check("a stopped RPC worker does not leave a falsely advertised service",
           app.state == "connecting" and #app.retiring == 2)
-    now = 20.3
+    now = 22.5
     frames(3)
     check("a stopped RPC worker triggers a fresh startup",
-          app.state == "serving" and rpc.started == 6)
+          app.state == "serving" and rpc.started == 7)
 
     -- A worker that will not start is a reported network error, never a
     -- downgrade to a main-thread server.

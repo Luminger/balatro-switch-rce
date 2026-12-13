@@ -21,6 +21,7 @@ local worker_host=require("launcher.worker_host")
 ---@field call love.ffi? the native-call surface, once native.install ran
 ---@field ffi table? the LuaJIT ffi module, once it loaded
 ---@field timer_hz number? counter rate measured here, for any state that needs it
+---@field wallclock (fun(): number?, string?)? reads the SDK wall clock, once bound
 -- The section is a launcher.awake.section; that class declares the data it
 -- carries but not its enable/disable/on_resume methods, so the field stays
 -- a table until it does.
@@ -30,6 +31,8 @@ local worker_host=require("launcher.worker_host")
 local M = {state="first-frame", log=log, console=console, hooks=hooks}
 local REPL_PORT, FTP_PORT, PASV_PORT = 9026, 5000, 5001
 local IP_CHECK_SECONDS = 2
+-- A wall clock this far ahead of the monotonic timer means the console slept.
+local WAKE_GAP_SECONDS = 8
 -- How long to wait for a retiring worker to release its listener before
 -- rebinding anyway. Long enough for a worker busy in a transfer to come
 -- round its loop, short enough that a dead one does not strand the
@@ -42,21 +45,15 @@ local LABEL = {["first-frame"]="BOOTING", identifying="SCANNING",
                ["ui-only"]="UI ONLY"}
 
 -- The status clock is an UPTIME counter, not a wall time. Nobody reading a
--- console needs the civil date, and showing one invites the question of
--- whether it is right (it depends on the console's RTC and sync, which is
--- not ours to vouch for). Uptime since this launcher booted is a time we
--- can always state honestly. Per-line log timestamps are unaffected: they
--- keep their own HH:MM:SS.mmm stamp (see launcher.log).
----@type number?
-local uptime_start = nil
+-- console needs the civil date in the corner, and uptime is a time this
+-- launcher can always state. It is the same uptime every log line is
+-- captured in; the lines print it as wall time once launcher.wallclock has
+-- read the SDK's clock (see the TIME notes in launcher.log).
 
 -- The clock is rendered separately, right-aligned by the console.
 ---@return string elapsed "UPTIME HH:MM:SS" since boot
 function M.clock()
-    local now = (love.timer and love.timer.getTime and love.timer.getTime())
-        or os.clock()
-    if not uptime_start then uptime_start = now end
-    local elapsed = math.max(0, math.floor(now - uptime_start))
+    local elapsed = math.floor(log.uptime() or 0)
     return ("UPTIME %02d:%02d:%02d"):format(
         math.floor(elapsed / 3600), math.floor(elapsed / 60) % 60, elapsed % 60)
 end
@@ -213,6 +210,7 @@ local function start_rpc(ffi, info, socket)
                     ffi, love.graphics.present, info, target, args or {})
             end,
             clock = love.timer.getTime,
+            uptime_zero = log.zero(), wall_epoch = log.epoch(),
             wait = love.timer.sleep,
             port = REPL_PORT,
             ip = socket.ip,
@@ -283,6 +281,7 @@ local function start_ftp(ffi, info, socket)
                     ffi, love.graphics.present, info, target, args or {})
             end,
             clock = love.timer.getTime,
+            uptime_zero = log.zero(), wall_epoch = log.epoch(),
             wait = love.timer.sleep,
             port = FTP_PORT, passive_port = PASV_PORT,
             ip = socket.ip,
@@ -487,6 +486,22 @@ local function bring_up()
     end
     M.info=info
     M.call=call.install(love,ffi,love.graphics.present,info)
+    -- The wall clock, from the SDK. One reading dates every line already on
+    -- the screen; from here on M.tick re-reads it at the network poll's pace
+    -- to notice a suspend the monotonic timer did not count.
+    do
+        local reader,bind_why=require("launcher.wallclock").bind(ffi,info,M.call.declare)
+        local now,read_why
+        if reader then now,read_why=reader() end
+        if now then
+            M.wallclock=reader
+            log.set_wall(now)
+            log.info("SYS","wall clock "..os.date("!%Y-%m-%d %H:%M:%S",now).." UTC")
+        else
+            log.warn("SYS","no wall clock, log times stay uptime: "..
+                     tostring(bind_why or read_why))
+        end
+    end
     -- Durable stage committer. LAZY by design: the mount-table walk reads
     -- live image memory and must not run during boot (or in host-side
     -- tests with a stubbed sdk base); it resolves on the first stage
@@ -655,13 +670,20 @@ function M.tick(dt)
     -- redraws must not be able to hold a frame.
     log.drain_sink()
     local monotonic=love.timer.getTime()
-    local clock_ok,wall=pcall(os.time)
-    if M.state=="serving" and
-       ((M.last_tick and (monotonic<M.last_tick or monotonic-M.last_tick>8)) or
-        (clock_ok and M.last_wall and wall-M.last_wall>8)) then
+    if M.state=="serving" and M.last_tick and
+       (monotonic<M.last_tick or monotonic-M.last_tick>WAKE_GAP_SECONDS) then
         M.wake_pending=true
     end
-    M.last_tick,M.last_wall=monotonic,clock_ok and wall or nil
+    M.last_tick=monotonic
+    -- A suspend the monotonic timer did not count shows up as the SDK's wall
+    -- clock running ahead of it. Asked at the network poll's pace, not every
+    -- frame; the log takes the reading either way, so lines after a suspend
+    -- carry the right time.
+    if M.state=="serving" and M.wallclock and monotonic>=(M.next_wall_check or 0) then
+        M.next_wall_check=monotonic+IP_CHECK_SECONDS
+        local now=M.wallclock()
+        if now and log.set_wall(now)>WAKE_GAP_SECONDS then M.wake_pending=true end
+    end
     if M.wake_pending and M.state=="serving" then
         M.wake_pending=false
         if M.awake then
@@ -755,6 +777,9 @@ function M.boot()
     log.claim_console()
     if rawget(_G,"__LAUNCHER") then return rawget(_G,"__LAUNCHER") end
     rawset(_G,"__LAUNCHER",M)
+    -- os.time, os.date and os.clock answer from the launcher's clock from
+    -- here on, so they mean the same on every title (see launcher.stdtime).
+    require("launcher.stdtime").install(os,log)
     console.clock = M.clock
     hooks.install({update=M.tick,status=status,focus=visibility_event,
                    visible=visibility_event,quit=shutdown,
