@@ -33,8 +33,10 @@ run evidence there or in a separate private directory; never commit them.
    offers the **session-fixed** Ryujinx-derived emulator, Xvfb and ordinary
    build/test tools). The patch is applied at build time to the MIT-licensed
    upstream source; no emulator source tree or binary is vendored here.
-   `nix build .#ryubing-session-fixed --no-link --print-out-paths` prints the
-   exact output whose `bin/Ryujinx.sh` your private profile should select.
+   The `.#emulator` shell puts that `bin/Ryujinx.sh` on `PATH`, and the
+   runner uses it for **every** profile, so two profiles cannot drift onto
+   different emulator builds. A profile never names an emulator; set
+   `$LAUNCHER_EMULATOR` only for a deliberate one-off override.
    This runner uses its `--root-data-dir` launch interface. Reports of
    Balatro and Gravity Circuit running on Eden exist, but those are mostly
    Android gameplay reports, not a Linux launcher/RPC result; Arco's
@@ -60,7 +62,6 @@ The schema is shown with placeholders, **not real content filenames**:
 
 ```json
 {
-  "executable": "/private/emulator-binary",
   "runs": ".emulator-local/runs",
   "keys": "/private/user-keyset",
   "firmware": "/private/user-firmware-archive",

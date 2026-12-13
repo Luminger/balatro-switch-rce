@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -34,8 +35,7 @@ class ProfileTests(unittest.TestCase):
             (template / "save").mkdir()
             (template / "keys").write_text("mock")
             config = root / "profile.json"
-            data = {"executable": str(exe),
-                    "runs": str(root / "runs"), "keys": str(keys), "firmware": str(firmware),
+            data = {"runs": str(root / "runs"), "keys": str(keys), "firmware": str(firmware),
                     "cases": {"base": {"game": "balatro", "image": str(image),
                                         "template": str(template),
                                         "save_relatives": ["save"], "keys_relative": "keys",
@@ -46,17 +46,27 @@ class ProfileTests(unittest.TestCase):
                                         "rpc_mode": "main", "ftp_mode": "main",
                                         "baseline_ready_pattern": "Message: SYNTHETIC READY"}}}
             config.write_text(json.dumps(data))
-            loaded = runner.load_profile(config)
-            self.assertEqual(list(loaded["cases"]), ["base"])
-            data["cases"]["base"]["save_relatives"] = ["../outside"]
-            config.write_text(json.dumps(data))
-            with self.assertRaises(ValueError):
-                runner.load_profile(config)
-            data["cases"]["base"]["save_relatives"] = ["save"]
-            data["runs"] = str(template / "runs")
-            config.write_text(json.dumps(data))
-            with self.assertRaises(ValueError):
-                runner.load_profile(config)
+            # The emulator is never named in a profile; the test shell
+            # provides it. Point the resolver at the fixture exe instead.
+            with mock.patch.dict(os.environ, {"LAUNCHER_EMULATOR": str(exe)}):
+                loaded = runner.load_profile(config)
+                self.assertEqual(list(loaded["cases"]), ["base"])
+                self.assertEqual(loaded["executable"], exe)
+                data["cases"]["base"]["save_relatives"] = ["../outside"]
+                config.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    runner.load_profile(config)
+                data["cases"]["base"]["save_relatives"] = ["save"]
+                data["runs"] = str(template / "runs")
+                config.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    runner.load_profile(config)
+                # A profile that still names an emulator is refused.
+                data["runs"] = str(root / "runs")
+                data["executable"] = str(exe)
+                config.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    runner.load_profile(config)
 
     def test_symlink_cannot_escape_clone(self):
         with tempfile.TemporaryDirectory() as temp:

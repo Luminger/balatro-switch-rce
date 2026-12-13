@@ -73,16 +73,35 @@ def _external_path(value: str, config: Path) -> Path:
     return (p if p.is_absolute() else config.parent / p).resolve()
 
 
+def resolve_emulator() -> Path:
+    """The ONE emulator every profile runs on: the session-fixed Ryubing the
+    `.#emulator` dev shell puts on PATH. A profile never names an emulator,
+    so two profiles cannot drift onto different builds. $LAUNCHER_EMULATOR
+    overrides for a one-off, but the default is the shell's."""
+    override = os.environ.get("LAUNCHER_EMULATOR")
+    if override:
+        path = Path(override).expanduser()
+        if not (path.is_file() and os.access(path, os.X_OK)):
+            raise ValueError("$LAUNCHER_EMULATOR is not an executable file")
+        return path
+    found = shutil.which("Ryujinx.sh") or shutil.which("Ryujinx")
+    if not found:
+        raise ValueError("no emulator on PATH; run inside `nix develop .#emulator` "
+                         "or set $LAUNCHER_EMULATOR")
+    return Path(found)
+
+
 def load_profile(filename: Path) -> dict:
-    """All private paths and patch claims come from the user's ignored file."""
+    """All private paths and patch claims come from the user's ignored file.
+    The emulator is NOT one of them: it comes from the test shell, so every
+    profile runs on the same build."""
     filename = filename.expanduser().resolve()
     data = json.loads(filename.read_text())
-    if set(data) != {"executable", "runs", "keys", "firmware", "cases"}:
-        raise ValueError("profile requires executable, runs, keys, firmware and cases only")
-    for key in ("executable", "runs", "keys", "firmware"):
+    if set(data) != {"runs", "keys", "firmware", "cases"}:
+        raise ValueError("profile requires runs, keys, firmware and cases only")
+    for key in ("runs", "keys", "firmware"):
         data[key] = _external_path(data[key], filename)
-    if not data["executable"].is_file() or not os.access(data["executable"], os.X_OK):
-        raise ValueError("emulator executable is absent or not executable")
+    data["executable"] = resolve_emulator()
     if not data["keys"].is_file() or not zipfile.is_zipfile(data["firmware"]):
         raise ValueError("private keys or firmware archive are absent/invalid")
     if not isinstance(data["cases"], dict) or not data["cases"]:
