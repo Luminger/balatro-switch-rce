@@ -9,6 +9,7 @@ source template; each case uses a new, untracked clone.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ftplib
 import hashlib
 import io
@@ -18,6 +19,7 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
+import signal
 import threading
 import socket
 import subprocess
@@ -532,8 +534,8 @@ def check_cli(host: str, cli: Path) -> list[str]:
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise TestFailure(f"loverce {args[0]} did not run: {exc}") from exc
         if done.returncode != expect:
-            raise TestFailure(f"loverce {args[0]}: exit {done.returncode}, expected {expect}: "
-                              f"{done.stderr.strip()[:300]}")
+            raise TestFailure(f"loverce {' '.join(args)[:120]}: exit {done.returncode}, "
+                              f"expected {expect}: {done.stderr.strip()[:300]}")
         return done
 
     def same(what: str, got, want) -> None:
@@ -583,9 +585,12 @@ def check_cli(host: str, cli: Path) -> list[str]:
          loverce("run", host, "--on", "worker",
                  f'return require("clicheck_{token}.inner.leaf").token').stdout,
          f"{token}/leaf\n")
+    # Asked of the tables staging writes rather than by requiring it.
     same("stage stays out of main",
-         loverce("run", host, "--on", "main", f'return (pcall(require, "clicheck_{token}"))').stdout,
-         "false\n")
+         loverce("run", host, "--on", "main",
+                 f'return package.preload["clicheck_{token}"] == nil '
+                 f'and package.loaded["clicheck_{token}"] == nil').stdout,
+         "true\n")
 
     # The installer's survey runs, and refuses rather than guesses: this
     # emulator profile has no second account and no locked save.
@@ -950,10 +955,46 @@ def _stop(process: subprocess.Popen) -> None:
         process.wait(timeout=5)
 
 
+@contextlib.contextmanager
+def private_display(size: str = "1280x720x24"):
+    """A virtual X display that exists for this run only.
+
+    Xvfb picks a free display number itself and writes it once it is ready
+    to serve, so there is nothing to guess and nothing to wait for.
+    """
+    xvfb = shutil.which("Xvfb")
+    if not xvfb:
+        raise TestFailure("--headless needs Xvfb; run inside .#emulator")
+    read_fd, write_fd = os.pipe()
+    server = subprocess.Popen([xvfb, "-displayfd", str(write_fd), "-screen", "0", size,
+                               "-nolisten", "tcp"], pass_fds=(write_fd,),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.close(write_fd)
+    previous = os.environ.get("DISPLAY")
+    try:
+        with os.fdopen(read_fd) as ready:
+            number = ready.readline().strip()
+        if not number:
+            raise TestFailure("Xvfb did not start a display")
+        os.environ["DISPLAY"] = ":" + number
+        yield os.environ["DISPLAY"]
+    finally:
+        if previous is None:
+            os.environ.pop("DISPLAY", None)
+        else:
+            os.environ["DISPLAY"] = previous
+        server.terminate()
+        try:
+            server.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            server.kill()
+
+
 def run_case(data: dict, label: str, timeout: int = 150,
              deep_account: bool = False, rebind: bool = False,
              stress_io: bool = False, screenshot: bool = False,
-             account_control: bool = False, passthrough: list[str] | None = None) -> Path:
+             account_control: bool = False, passthrough: list[str] | None = None,
+             hold: float | None = None) -> Path:
     case = data["cases"][label]
     game = games.get(case["game"])
     data["runs"].mkdir(parents=True, exist_ok=True)
@@ -992,6 +1033,16 @@ def run_case(data: dict, label: str, timeout: int = 150,
     try:
         if verdict["image_sha256"] != case["image_sha256"]:
             raise TestFailure("user-supplied title image does not match the pinned SHA-256")
+        # Every check below asks "whoever answers on this port". If something
+        # already does - an emulator left over from an interrupted run - it
+        # would be tested in place of the instance started here.
+        for port in (9026, 5000):
+            try:
+                socket.create_connection((case["rpc_host"], port), timeout=2).close()
+            except OSError:
+                continue
+            raise TestFailure(f"something is already listening on {case['rpc_host']}:{port}; "
+                              "stop it before testing")
         # Vanilla control: prove that this emulator/profile loads the title
         # without the launcher before attributing a negative to our code.
         baseline = root / "baseline.log"
@@ -1084,6 +1135,18 @@ def run_case(data: dict, label: str, timeout: int = 150,
                                               expected_ftp_mode=case["ftp_mode"],
                                               timing=verdict["rpc_seconds"]))
         mark("rpc_ready_and_attested")
+        if hold is not None:
+            # `serve`: the launcher is up and attested; leave it up for
+            # whoever asked, and check nothing else.
+            print(f"{label}: serving on {case['rpc_host']}:9026, build {build_id}"
+                  + (f", for {hold:g}s" if hold else "; interrupt to stop"), flush=True)
+            until = time.monotonic() + hold if hold else None
+            while process.poll() is None and (until is None or time.monotonic() < until):
+                time.sleep(0.5)
+            if process.poll() is not None:
+                raise TestFailure("the emulator exited while serving")
+            verdict["status"] = "served"
+            return root
         if account_control:
             if not PROFILE_FEATURES[case["profile"]]["accounts"]:
                 raise TestFailure("this image has no account IPC capability to control")
@@ -1154,8 +1217,15 @@ def run_case(data: dict, label: str, timeout: int = 150,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, required=True, help="private JSON profile")
-    parser.add_argument("command", choices=("plan", "run", "run-all"))
-    parser.add_argument("case", nargs="?", help="patch case for 'run'")
+    parser.add_argument("command", choices=("plan", "run", "run-all", "serve"),
+                        help="plan: check the private inputs. run / run-all: test one case "
+                             "or every case. serve: boot one case's launcher and leave it "
+                             "up, for loverce or anything else to talk to")
+    parser.add_argument("case", nargs="?", help="patch case for 'run' and 'serve'")
+    parser.add_argument("--headless", action="store_true",
+                        help="run on a private virtual display started for this run")
+    parser.add_argument("--for", dest="hold", type=float, default=0, metavar="SECONDS",
+                        help="serve: stop after this long instead of on interrupt")
     parser.add_argument("--timeout", type=int, default=150)
     parser.add_argument("--deep-account", action="store_true",
                         help="opt-in account profile/save IPC; may wedge emulator HLE")
@@ -1181,14 +1251,24 @@ def main() -> int:
     if args.command == "plan":
         print("Private inputs checked; provisioned cases:", ", ".join(profile["cases"]))
         return 0
-    if args.command == "run" and args.case not in profile["cases"]:
-        parser.error("run requires an existing case")
-    for label in ([args.case] if args.command == "run" else profile["cases"]):
-        result = run_case(profile, label, timeout=args.timeout,
-                          deep_account=args.deep_account, rebind=args.rebind,
-                          stress_io=args.stress_io, screenshot=args.screenshot,
-                          account_control=args.account_control, passthrough=chord)
-        print(f"{label}: PASS (private evidence: {result})")
+    if args.command in ("run", "serve") and args.case not in profile["cases"]:
+        parser.error(f"{args.command} requires an existing case")
+    # A terminated run still has an emulator and a display to take down.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    with private_display() if args.headless else contextlib.nullcontext():
+        if args.command == "serve":
+            try:
+                run_case(profile, args.case, timeout=args.timeout, hold=args.hold)
+            except KeyboardInterrupt:
+                pass
+            print(f"{args.case}: stopped")
+            return 0
+        for label in ([args.case] if args.command == "run" else profile["cases"]):
+            result = run_case(profile, label, timeout=args.timeout,
+                              deep_account=args.deep_account, rebind=args.rebind,
+                              stress_io=args.stress_io, screenshot=args.screenshot,
+                              account_control=args.account_control, passthrough=chord)
+            print(f"{label}: PASS (private evidence: {result})")
     return 0
 
 

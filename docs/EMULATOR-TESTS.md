@@ -110,18 +110,28 @@ does not substitute a fixed sleep or report success from a blank emulator.
 
 ## Run
 
-Use an existing desktop display, or start a **private** virtual display
-before running (`Xvfb :94 -screen 0 1280x720x24 & export DISPLAY=:94`). The
-runner does not take over an existing X server. If Vulkan on a virtual
-display fails its vanilla title baseline, choose the OpenGL host backend in
-your private emulator template; do not turn off that failure gate.
+Use an existing desktop display, or pass `--headless` to have the runner
+start a **private** virtual display for the run and remove it afterwards.
+It does not take over an existing X server. If Vulkan on a virtual display
+fails its vanilla title baseline, choose the OpenGL host backend in your
+private emulator template; do not turn off that failure gate.
 
 ```sh
 nix develop .#emulator -c python3 build/emulator_test.py \
   --profile .emulator-local/profile.json plan
 nix develop .#emulator -c python3 build/emulator_test.py \
-  --profile .emulator-local/profile.json run balatro-base
+  --profile .emulator-local/profile.json --headless run balatro-base
+nix develop .#emulator -c python3 build/emulator_test.py \
+  --profile .emulator-local/profile.json --headless serve balatro-base
 ```
+
+`serve` boots one case's launcher the same way and then leaves it up, so
+`loverce` or anything else can talk to it on the case's `rpc_host`. It stops
+on interrupt, or after `--for SECONDS`.
+
+A run refuses to start while something already listens on the RPC or FTP
+port: an emulator left over from an interrupted run would otherwise be
+tested in place of the one being started.
 
 `run-all` runs every declared case independently. Every run clones the
 **stopped** template to a new untracked directory. It first boots the
@@ -183,6 +193,14 @@ a one-second window, and fails unless they form one monotonic timeline that
 advances at the host's rate and the wall clock is the host's (plus the
 clone's configured `system_time_offset`). libc's own clock would not pass
 this: it is seconds since boot on most supported SDKs.
+
+When a `loverce` binary is available (`$LOVERCE`, a release build under
+`src/rust/target/`, or `PATH`), the run also drives it against the image and
+compares every answer with the Python client's: `status`, `run` in the
+worker and in main, a payload, `--time`, a runtime error, `stage` into the
+worker only, and the installer's survey. The installer's write path is not
+reached: the template has one account and the emulator reports no save as
+locked, so `install` refuses rather than guess which slot is in use.
 
 `--rebind` sends a single focus/wake event, requires an independent rebind
 log, and verifies that both RPC and FTP come back. `--stress-io` raises the
