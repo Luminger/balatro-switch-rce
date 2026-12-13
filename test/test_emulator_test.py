@@ -101,6 +101,30 @@ class ProfileTests(unittest.TestCase):
                 runner.stage_archive(archive, empty, ".test")
             self.assertEqual(list(empty.iterdir()), [])
 
+    def test_passthrough_chord_maps_to_keyboard_keys(self):
+        self.assertEqual(runner._xkey("Q"), "q")
+        self.assertEqual(runner._xkey("Minus"), "minus")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "Config.json").write_text(json.dumps({
+                "enable_keyboard": False, "disable_input_when_out_of_focus": True,
+                "input_config": [{"backend": "WindowKeyboard",
+                                  "left_joycon": {"button_zl": "Q"},
+                                  "right_joycon": {"button_zr": "O"}}]}))
+            keys = runner.enable_keyboard_player(root, ["zl"])
+            self.assertEqual(keys, ["q"])
+            self.assertEqual(runner.enable_keyboard_player(root, ["zl", "zr"]), ["q", "o"])
+            # The clone is reconfigured so the keyboard player is active.
+            cfg = json.loads((root / "Config.json").read_text())
+            self.assertTrue(cfg["enable_keyboard"])
+            self.assertFalse(cfg["disable_input_when_out_of_focus"])
+            # An unbound button is refused, not silently held as nothing.
+            (root / "Config.json").write_text(json.dumps({
+                "enable_keyboard": False, "input_config": [
+                    {"backend": "WindowKeyboard", "left_joycon": {"button_zl": "Unbound"}}]}))
+            with self.assertRaises(runner.TestFailure):
+                runner.enable_keyboard_player(root, ["zl"])
+
     def test_patch_gate_rejects_wrong_version_and_requires_process_survival(self):
         with tempfile.TemporaryDirectory() as temp:
             log = Path(temp) / "emulator.log"

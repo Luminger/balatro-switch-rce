@@ -75,7 +75,14 @@ the save verbatim.
   save restore.
 - An append-only savedata log of every RPC/FTP peer, command and transfer
   (passwords are never logged), a phase breadcrumb that survives aborts,
-  and socket rebind recovery after sleep/wake.
+  and socket rebind recovery after sleep/wake. Save logging is a switch
+  (`log.set_file_logging(false)`) for heap-sensitive work; the console is
+  unaffected.
+- **Play the game instead**: hold **ZL or ZR** while the title starts and
+  the launcher steps aside and runs the game normally. The chord is
+  configurable in `src/launcher/passthrough.lua` (`M.CHORDS`) - single
+  buttons or combinations such as ZL+ZR. If the game cannot be started the
+  launcher just comes up as usual.
 - **Native calls with the full AArch64 ABI**: `love.ffi.declare` turns any
   address in the title's process into an ordinary Lua function, with up to
   eight integer/pointer and eight float/double arguments and a

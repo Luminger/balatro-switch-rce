@@ -103,6 +103,16 @@
 ---@class love.arg
 ---@field parseGameArguments fun(argv: table): table
 
+-- One connected controller. The passthrough reads the trigger axes and
+-- gamepad buttons to decide whether to play the game instead of booting.
+---@class love.Joystick
+---@field isGamepad fun(self: love.Joystick): boolean
+---@field getGamepadAxis fun(self: love.Joystick, axis: string): number
+---@field isGamepadDown fun(self: love.Joystick, button: string): boolean
+
+---@class love.joystick
+---@field getJoysticks fun(): love.Joystick[]
+
 -- The launcher's own native-call surface, installed onto the love table at
 -- boot by launcher/native.lua. It is part of the love table on the console
 -- precisely so pushed code can reach it without a require.
@@ -126,6 +136,7 @@
 ---@field timer love.timer
 ---@field event love.event
 ---@field thread love.thread
+---@field joystick love.joystick?
 ---@field arg love.arg
 ---@field ffi love.ffi
 ---@field conf fun(t: table)

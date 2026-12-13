@@ -55,7 +55,7 @@
         emulator = pkgs.mkShellNoCC {
           inputsFrom = [ self.devShells.${pkgs.stdenv.hostPlatform.system}.default ];
           packages = [ (sessionFixedRyubing pkgs) pkgs.xorg-server pkgs.xauth
-                       pkgs.iproute2 pkgs.imagemagick ];
+                       pkgs.iproute2 pkgs.imagemagick pkgs.xdotool ];
         };
       });
     };

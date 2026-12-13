@@ -180,6 +180,16 @@ not reuse a possibly corrupted run directory; create a fresh clone.
 log, and verifies that both RPC and FTP come back. `--stress-io` raises the
 FTP transfer to 128 KiB. These are opt-in so the default still exercises
 multiple SDK data chunks without repeatedly spending time on stress volume.
+
+`--passthrough [CHORD]` (default `zl`; e.g. `zr` or `zl+zr`) proves the
+game escape hatch end to end. It stages the launcher as usual, then relaunches
+holding the chord: the clone's keyboard player is enabled, the window is
+given input focus and `xdotool` holds the mapped keys (ZL is `Q`, ZR is `O`
+in the template) through boot. The run passes only if the game reaches its
+own `baseline_ready_pattern` with the launcher installed **and** the launcher
+RPC never answers - i.e. the game, not the launcher, took the title. A normal
+run (no chord) is the negative control: the launcher serves. `xdotool` comes
+from the `.#emulator` shell.
 `--deep-account` separately exercises account session reuse, profile open,
 nickname and save-space queries **after** the network checks. Two separate
 faults were isolated:

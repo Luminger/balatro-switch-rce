@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
+import threading
 import socket
 import subprocess
 import sys
@@ -597,6 +598,95 @@ def capture_screenshot(process: subprocess.Popen, root: Path) -> Path:
     return output
 
 
+# Chord names to the clone Config.json keyboard mapping that holds them.
+CHORD_KEY_PATH = {
+    "zl": ("left_joycon", "button_zl"), "zr": ("right_joycon", "button_zr"),
+    "l": ("left_joycon", "button_l"), "r": ("right_joycon", "button_r"),
+    "a": ("right_joycon", "button_a"), "b": ("right_joycon", "button_b"),
+    "x": ("right_joycon", "button_x"), "y": ("right_joycon", "button_y"),
+}
+
+
+def _xkey(name: str) -> str:
+    """A Ryujinx key name as an xdotool keysym: single letters are lower."""
+    return name.lower() if len(name) == 1 and name.isalpha() else name.lower()
+
+
+def enable_keyboard_player(root: Path, chord: list[str]) -> list[str]:
+    """Turn the clone's keyboard player on and return the xdotool keys that
+    hold the chord. The emulator is never named by the profile and the clone
+    is disposable, so configuring its input here touches nothing durable."""
+    config = root / "Config.json"
+    data = json.loads(config.read_text())
+    data["enable_keyboard"] = True
+    data["disable_input_when_out_of_focus"] = False
+    players = data.get("input_config") or []
+    keyboard = next((p for p in players if p.get("backend") == "WindowKeyboard"), None)
+    if keyboard is None:
+        raise TestFailure("clone has no WindowKeyboard player to hold a chord with")
+    keys = []
+    for name in chord:
+        group, field = CHORD_KEY_PATH[name]
+        mapped = keyboard.get(group, {}).get(field)
+        if not mapped or mapped == "Unbound":
+            raise TestFailure(f"keyboard player does not bind {name}")
+        keys.append(_xkey(mapped))
+    config.write_text(json.dumps(data, indent=2) + "\n")
+    return keys
+
+
+class ChordHolder:
+    """Hold a keyboard chord down on the emulator window for the boot window.
+
+    Xvfb has no window manager, so the window is given input focus directly
+    (xdotool windowfocus) and the keys are injected with XTEST to the focused
+    window, re-asserted periodically in case the guest debounces.
+    """
+
+    def __init__(self, keys: list[str]) -> None:
+        self.keys = keys
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self.held = False
+
+    def _window(self) -> str | None:
+        try:
+            out = subprocess.run(["xdotool", "search", "--sync", "--onlyvisible",
+                                  "--name", "Ryujinx"], capture_output=True, text=True,
+                                 timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        ids = [w for w in out.stdout.split() if w.strip()]
+        return ids[-1] if ids else None
+
+    def _run(self) -> None:
+        deadline = time.monotonic() + 60
+        wid = None
+        while not self._stop.is_set() and time.monotonic() < deadline:
+            wid = wid or self._window()
+            if wid:
+                subprocess.run(["xdotool", "windowfocus", wid],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for key in self.keys:
+                    subprocess.run(["xdotool", "keydown", key],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.held = True
+            self._stop.wait(0.25)
+        for key in self.keys:
+            subprocess.run(["xdotool", "keyup", key],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def __enter__(self) -> "ChordHolder":
+        if not shutil.which("xdotool"):
+            raise TestFailure("xdotool is required to hold a chord; run inside .#emulator")
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._stop.set()
+        self._thread.join(timeout=10)
+
+
 def _stop(process: subprocess.Popen) -> None:
     if process.poll() is not None:
         return
@@ -612,7 +702,7 @@ def _stop(process: subprocess.Popen) -> None:
 def run_case(data: dict, label: str, timeout: int = 150,
              deep_account: bool = False, rebind: bool = False,
              stress_io: bool = False, screenshot: bool = False,
-             account_control: bool = False) -> Path:
+             account_control: bool = False, passthrough: list[str] | None = None) -> Path:
     case = data["cases"][label]
     game = games.get(case["game"])
     data["runs"].mkdir(parents=True, exist_ok=True)
@@ -691,6 +781,42 @@ def run_case(data: dict, label: str, timeout: int = 150,
             staged = stage_archive(archive, within(root, relative), game.identity)
         verdict["checks"].append("archive built and staged in every declared disposable save slot")
         mark("save_slot_staging")
+        if passthrough is not None:
+            # The launcher is installed, but a chord is held at boot: the
+            # game must run (reach its OWN readiness event) and the launcher
+            # must NOT serve. This proves the escape hatch end to end.
+            keys = enable_keyboard_player(root, passthrough)
+            with log.open("wb") as output, ChordHolder(keys) as holder:
+                process = subprocess.Popen([str(data["executable"]), "--root-data-dir",
+                                            str(root), str(case["image"])], stdout=output,
+                                           stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                           env=env, start_new_session=True)
+                deadline = time.monotonic() + timeout
+                wait_for_log(process, guest_log, game.app_id, case["title_label"],
+                             deadline, fallback_log=log)
+                # The game's own readiness event, the same one the vanilla
+                # control used: reaching it with the launcher installed means
+                # the game, not the launcher, took the title.
+                wait_for_baseline_ready(process, guest_log, log,
+                                        case["baseline_ready_pattern"], deadline)
+                if not holder.held:
+                    raise TestFailure("could not hold the passthrough chord on the emulator window")
+                verdict["checks"].append(
+                    "held " + "+".join(passthrough) + "; game reached its readiness event")
+                # And the launcher must be absent: a short RPC probe that
+                # MUST fail, or the takeover was not actually skipped.
+                until = time.monotonic() + 8
+                while time.monotonic() < until:
+                    try:
+                        with BlRpcClient(case["rpc_host"], timeout=2) as rpc:
+                            rpc.ping()
+                        raise TestFailure("launcher RPC answered; passthrough did NOT skip the takeover")
+                    except (OSError, RpcTransportError, RpcError):
+                        time.sleep(1)
+                verdict["checks"].append("launcher never served while the chord was held")
+            mark("passthrough_game_takeover")
+            verdict["status"] = "passed"
+            return root
         with log.open("wb") as output:
             process = subprocess.Popen([str(data["executable"]), "--root-data-dir", str(root),
                                         str(case["image"])], stdout=output, stderr=subprocess.STDOUT,
@@ -779,7 +905,16 @@ def main() -> int:
                         help="capture an untracked emulator screenshot for manual review")
     parser.add_argument("--account-control", action="store_true",
                         help="diagnose two identical acc:u0 count requests on fresh sessions")
+    parser.add_argument("--passthrough", nargs="?", const="zl", metavar="CHORD",
+                        help="hold a chord (default zl; e.g. zr or zl+zr) at boot and "
+                             "assert the game runs and the launcher does not")
     args = parser.parse_args()
+    chord = None
+    if args.passthrough is not None:
+        chord = [p.strip().lower() for p in args.passthrough.split("+") if p.strip()]
+        for name in chord:
+            if name not in CHORD_KEY_PATH:
+                parser.error(f"--passthrough: unknown button {name!r}")
     profile = load_profile(args.profile)
     if args.command == "plan":
         print("Private inputs checked; provisioned cases:", ", ".join(profile["cases"]))
@@ -790,7 +925,7 @@ def main() -> int:
         result = run_case(profile, label, timeout=args.timeout,
                           deep_account=args.deep_account, rebind=args.rebind,
                           stress_io=args.stress_io, screenshot=args.screenshot,
-                          account_control=args.account_control)
+                          account_control=args.account_control, passthrough=chord)
         print(f"{label}: PASS (private evidence: {result})")
     return 0
 

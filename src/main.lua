@@ -40,11 +40,27 @@ local function ensure_window()
     pcall(window.setTitle, "LOVE 2D Switch RCE")
 end
 
--- Takes no arguments: love.run below calls it with the parsed argv, which
--- nothing here needs.
+-- love.run below calls this with the parsed argv; it is forwarded to the
+-- game's own love.load when a passthrough chord is held, and otherwise
+-- unused.
+---@param args table? the parsed command-line arguments
 ---@return nil
-function love.load()
+function love.load(args)
     ensure_window()
+    -- Hold a configured chord (ZL or ZR by default) to play the game
+    -- instead of the launcher. If the game cannot be started, carry on and
+    -- boot the launcher as usual.
+    local ok_pt, passthrough = pcall(require, "launcher.passthrough")
+    if ok_pt and love.joystick and love.joystick.getJoysticks then
+        local held = pcall(love.joystick.getJoysticks) and passthrough.held(love.joystick.getJoysticks())
+        if held then
+            local ran, why = passthrough.run_game(love, args)
+            if ran then return end
+            pcall(love.filesystem.append, "launcher_log.txt",
+                  "[main] game passthrough requested but the game would not start: "
+                  .. tostring(why) .. "; booting the launcher\n")
+        end
+    end
     -- conf.lua normally booted the launcher already; reuse it if so.
     local ok, mod = pcall(require, "launcher.app")
     if ok then
