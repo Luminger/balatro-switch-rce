@@ -92,6 +92,14 @@ return function(T, H)
             ---@param fs table
             ---@return table wrapped
             wrap = function(fs) return fs end}
+        -- The durable-stage committer walks the real mount table off the
+        -- resolved sdk_base; this test boots the app against a stub base, so
+        -- stub the walk (a console with the table not yet up behaves the
+        -- same: the commit is deferred, never fatal).
+        package.loaded["launcher.save_commit"] = {
+            ---@return nil
+            ---@return string reason
+            find_save_accessor = function() return nil, "no mount table in this test" end}
         -- love.thread must look available so the worker path is taken.
         love.thread = love.thread or {
             ---@return table thread

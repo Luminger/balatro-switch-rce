@@ -157,6 +157,12 @@ return function(T,H)
         ---@param fs table
         ---@return table wrapped
         wrap=function(fs) return fs end}
+    -- The stage committer walks the real mount table off the resolved
+    -- sdk_base; this test uses a stub base, so stub the walk.
+    package.loaded['launcher.save_commit']={
+        ---@return nil
+        ---@return string reason
+        find_save_accessor=function() return nil,"no mount table in this test" end}
     local app=require('launcher.app').boot()
     ---@return nil
     function love.update()end

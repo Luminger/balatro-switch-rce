@@ -743,10 +743,11 @@ return function(T,H)
                   got3==nil and tostring(why3):find("mount in table",1,true) ~= nil,
                   "why3="..tostring(why3))
             -- An image that never declared the offsets must refuse before it
-            -- reads anything, rather than borrow another image's RVAs.
-            local f_off=registry.by_id("balatro-1.0.1f").sdk
+            -- reads anything, rather than borrow another image's RVAs. Every
+            -- supported image now declares them, so strip one to make this.
+            local bare=setmetatable({save_commit=false},{__index=sdk_off})
             local got4,why4=save_commit.find_save_accessor(
-                ffi,{sdk_base=sdk,off=f_off},host_ok)
+                ffi,{sdk_base=sdk,off=bare},host_ok)
             check("an image without save-commit offsets has no committer",
                   got4==nil and tostring(why4):find("declares no",1,true)~=nil,
                   "why4="..tostring(why4))

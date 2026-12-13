@@ -418,6 +418,10 @@ M.profiles = {
             account_list_users = 0x1997d0,
             save_mount_head = 0xce7840,
             save_mount_sentinel = 8,
+            -- Durable stage records: nn::fs::detail::Find and
+            -- FileSystemAccessor::Commit, symbol-resolved in the pinned f SDK.
+            save_find = 0xa7540,
+            save_commit = 0xa05e0,
 
             -- Exact-image match to Arco's full-width call4 and supporting
             -- epilogues. The table target is at +0x78, NOT the older +0x80.

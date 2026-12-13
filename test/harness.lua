@@ -337,6 +337,7 @@ function H.reset_modules()
                             "launcher.eval_bridge", "launcher.locked_filesystem",
                             "launcher.frames", "launcher.frames_ctx", "launcher.threads",
                             "launcher.mem", "launcher.thread_demo", "launcher.passthrough",
+                            "launcher.save_commit",
                             "launcher.socket", "launcher.offsets", "launcher.resolve", "launcher.awake" }) do
         package.loaded[name] = nil
     end
