@@ -1,9 +1,10 @@
--- launcher.rpc_host: choosing between a worker-hosted and an in-process RPC.
+-- launcher.rpc_host: spawning the worker that serves RPC.
 --
--- The failure paths matter more than the happy one here. A worker that
--- cannot start must degrade to an in-process server rather than leaving
--- the console unreachable: "no RPC and no FTP" is the one state this
--- project cannot recover from over the network.
+-- The failure paths matter more than the happy one here. RPC runs only in
+-- a worker; a worker that cannot start is a reported network error the
+-- caller retries, never a main-thread server. Per-request RPC activity
+-- must also never touch the save - an append is an fsp-srv request in the
+-- heap a campaign measures - which this file pins as an invariant below.
 ---@param T table|{check: fun(string, any, any?): nil}
 ---@param H table
 ---@return nil
@@ -459,4 +460,21 @@ return function(T, H)
                 worker_host.stopped(nil) == true)
     end
 
+    -- Per-request RPC chatter reaches neither the save nor the screen. The
+    -- RPC engine never logs or writes a file, and the worker constructs its
+    -- server with no per-request event sink, so there is nothing to append
+    -- as requests arrive. Pinned as source invariants so a future edit
+    -- cannot quietly reintroduce the heap noise the worker exists to avoid.
+    do
+        ---@param path string
+        ---@return string
+        local function slurp(path) local f = assert(io.open(path)); local s = f:read("*a"); f:close(); return s end
+        local rpc = slurp("src/launcher/rpc.lua")
+        T.check("the RPC engine never writes the save or logs per request",
+                not rpc:find("launcher%.log") and not rpc:find("%.append%(")
+                and not rpc:find("%.write%(") and not rpc:find("filesystem"))
+        local worker = slurp("src/launcher/rpc_worker.lua")
+        T.check("the RPC worker server is built with no per-request event sink",
+                not worker:find("on_event") and not worker:find("on_stage"))
+    end
 end
