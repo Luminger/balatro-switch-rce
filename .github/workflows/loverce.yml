@@ -36,8 +36,10 @@ jobs:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x86_64 }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x86_64 }
-          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64 }
-          - { os: macos-latest, target: x86_64-apple-darwin, name: macos-x86_64 }
+          # Named by version: each architecture has its own runner now, so
+          # the Intel build is native and its tests run too.
+          - { os: macos-26, target: aarch64-apple-darwin, name: macos-arm64 }
+          - { os: macos-26-intel, target: x86_64-apple-darwin, name: macos-x86_64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -47,8 +49,7 @@ jobs:
       - if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       # The tests run on every platform the binary is built for.
-      - if: matrix.target != 'x86_64-apple-darwin'
-        run: cargo test --target ${{ matrix.target }}
+      - run: cargo test --target ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }} -p loverce
       - name: Package
         shell: bash
