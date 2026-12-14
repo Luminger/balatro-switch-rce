@@ -1,0 +1,14 @@
+# Every text file is LF in every checkout, whatever the platform's default.
+#
+# This is not cosmetic. The launcher's Lua sources are embedded in loverce
+# and sent to the console inside Lua long strings, which turn CR LF into LF:
+# a checkout with CR LF would send something other than what was reviewed.
+# The same sources are fingerprinted byte for byte in the save archive. A
+# Windows checkout with git's autocrlf did exactly that, and the tests that
+# guard against it failed there.
+* text=auto eol=lf
+
+*.ttf binary
+*.png binary
+*.jpg binary
+*.zip binary

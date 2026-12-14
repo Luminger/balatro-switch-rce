@@ -184,6 +184,7 @@ fn server(connections: Vec<Vec<Step>>) -> (u16, thread::JoinHandle<Vec<Vec<u8>>>
                 };
                 let request: Value = serde_json::from_slice(&payload).unwrap();
                 seen.push(payload);
+                let mut heartbeat_due = false;
                 let reply = match step {
                     Step::Result(result) => {
                         json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
@@ -198,12 +199,20 @@ fn server(connections: Vec<Vec<Step>>) -> (u16, thread::JoinHandle<Vec<Vec<u8>>>
                         stream
                             .write_all(&frame(notice.to_string().as_bytes()))
                             .unwrap();
+                        heartbeat_due = true;
                         json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
                     }
                 };
                 stream
                     .write_all(&frame(reply.to_string().as_bytes()))
                     .unwrap();
+                if heartbeat_due {
+                    // The client answers the pushed batch with a heartbeat.
+                    // It is read here, because a connection closed with
+                    // bytes still unread is RESET, and on Windows a reset
+                    // throws away the reply the client has not read yet.
+                    assert_eq!(read_frame(&mut stream), Some(Vec::new()));
+                }
             }
         }
         seen
