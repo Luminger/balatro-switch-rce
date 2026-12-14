@@ -43,6 +43,29 @@ MANIFEST = [
                     "warn", "error", "success", "stage", "phase", "try"],
     },
     {
+        "title": "Following the log",
+        "module": "launcher.log_stream",
+        "file": "src/lua/launcher/log_stream.lua",
+        "display": "log_stream.",
+        "intro": (
+            "**A payload does not need a status channel of its own: it logs.** "
+            "Every line logged through `launcher.log`, in any Lua state, is "
+            "handed by that state to the one that serves RPC, which writes it to "
+            "every connection that subscribed (`loverce logs`, "
+            "`LauncherClient.follow_logs()`, `log.subscribe` in "
+            "`docs/rpc-protocol.md`). Nobody polls, and the path does not go "
+            "through the main thread: what a worker or a payload's own thread "
+            "logs reaches a follower while main is busy, and after main has "
+            "wedged. Lines are numbered where they are published, in one "
+            "sequence across all states, so a reader can always tell \"nothing "
+            "new\" from \"I missed some\". With nobody draining - a title whose RPC "
+            "worker never came up - the newest `log_stream.max` lines are kept. "
+            "The functions below are what `launcher.log` and the server use; a "
+            "payload calls `log.info` and the rest."
+        ),
+        "symbols": ["publish", "drain", "count", "set_epoch", "epoch", "clear"],
+    },
+    {
         "title": "Time",
         "module": "launcher.log",
         "file": "src/lua/launcher/log.lua",

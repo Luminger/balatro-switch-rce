@@ -1,8 +1,11 @@
 """Offline JSON-RPC client tests; no network, plus Lua codec interop."""
 import json
 import pathlib
+import socket
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -350,3 +353,291 @@ class TimingTests(unittest.TestCase):
         result, duration = c.timed("eval", {"chunk": "return 1"})
         self.assertEqual(result, "result-of-eval")
         self.assertIsNone(duration)
+
+
+class FollowLogTests(unittest.TestCase):
+    """The log as the launcher pushes it.
+
+    A subscribed connection carries two kinds of frame: replies to what this
+    client asked, and log lines it did not ask for. What has to hold is that
+    one is never taken for the other, that nothing is dropped quietly, and
+    that a gap is reported where it happened.
+    """
+
+    def _client(self, frames):
+        """A client whose socket will read `frames` (dicts), in order."""
+        client = loverce_rpc.LauncherClient("127.0.0.1")
+        sock = mock.MagicMock()
+        sock.sendall.side_effect = lambda data: None
+        flat = b"".join(loverce_rpc.frame(json.dumps(f).encode()) for f in frames)
+        pos = [0]
+
+        def recv(n):
+            chunk = flat[pos[0]:pos[0] + n]
+            pos[0] += len(chunk)
+            if not chunk:
+                raise TimeoutError()
+            return chunk
+
+        sock.recv.side_effect = recv
+        sock.gettimeout.return_value = 15.0
+        with mock.patch.object(loverce_rpc.socket, "create_connection",
+                              return_value=sock):
+            client.connect()
+        return client, sock
+
+    @staticmethod
+    def _notice(first, last, lines):
+        return {"jsonrpc": "2.0", "method": "log",
+                "params": {"first": first, "last": last, "held": len(lines),
+                           "lines": lines}}
+
+    def test_a_pushed_line_is_not_mistaken_for_a_reply(self):
+        client, _ = self._client([
+            self._notice(3, 3, ["pushed before the reply"]),
+            {"jsonrpc": "2.0", "id": 1, "result": {"seq": 7}},
+        ])
+        # The notification arrives first; the call still gets its own answer.
+        self.assertEqual(client.ping(), {"seq": 7})
+        # And the line was kept, not dropped.
+        self.assertEqual(client.next_log(1.0)["lines"], ["pushed before the reply"])
+
+    def test_following_yields_numbered_lines_and_names_the_gap(self):
+        client, _ = self._client([
+            {"jsonrpc": "2.0", "id": 1,
+             "result": {"first": 1, "last": 2, "held": 2, "lines": ["one", "two"]}},
+            self._notice(3, 3, ["three"]),
+            # Lines 4..19 were written while nothing was reading and are gone.
+            self._notice(20, 21, ["twenty", "twentyone"]),
+        ])
+        seen = []
+        with self.assertRaises(loverce_rpc.RpcTransportError) as ctx:
+            for item in client.follow_logs():
+                seen.append(item)
+        self.assertEqual(seen, [
+            (1, "one"), (2, "two"), (3, "three"),
+            (20, None),            # the gap, before the lines that follow it
+            (20, "twenty"), (21, "twentyone"),
+        ])
+        # The stream ended because the launcher said nothing at all, which is
+        # reported rather than treated as the end of the log.
+        self.assertIn("not even its keepalive", str(ctx.exception))
+
+    def test_every_pushed_batch_is_answered_with_a_heartbeat(self):
+        # The launcher finds a follower that has gone by what it no longer
+        # sends, so one that is there answers each batch as it reads it:
+        # whether it read it on purpose or on the way to a reply.
+        vectors = json.loads((ROOT / "test" / "protocol_vectors.json").read_text())
+        self.assertEqual(bytes.fromhex(vectors["heartbeat_frame_hex"]), loverce_rpc.HEARTBEAT)
+        client, sock = self._client([
+            self._notice(1, 1, ["read while waiting for a reply"]),
+            {"jsonrpc": "2.0", "id": 1, "result": {"seq": 7}},
+            self._notice(2, 2, ["read on purpose"]),
+        ])
+        client.ping()
+        beats = lambda: [call.args[0] for call in sock.sendall.call_args_list  # noqa: E731
+                         ].count(loverce_rpc.HEARTBEAT)
+        self.assertEqual(beats(), 1)
+        client.next_log(1.0)          # the one put aside: already answered
+        self.assertEqual(beats(), 1)
+        client.next_log(1.0)
+        self.assertEqual(beats(), 2)
+
+    def test_a_follower_may_ask_to_be_checked_on_more_often(self):
+        keepalive = json.loads(
+            (ROOT / "test" / "protocol_vectors.json").read_text())["log"]["keepalive_field"]
+        client, sock = self._client([
+            {"jsonrpc": "2.0", "id": 1,
+             "result": {"first": 1, "last": 0, "held": 0, "lines": [], keepalive: 2}},
+        ])
+        self.assertEqual(client.subscribe_logs(5, keepalive=2)[keepalive], 2)
+        request = json.loads(sock.sendall.call_args_list[-1].args[0][4:].decode())
+        self.assertEqual(request["params"], {"from": 5, keepalive: 2})
+
+    def test_a_keepalive_moves_nobody_and_a_silent_launcher_is_not_an_error(self):
+        client, _ = self._client([self._notice(4, 3, [])])
+        batch = client.next_log(1.0)
+        self.assertEqual(batch["lines"], [])
+        self.assertEqual(batch["last"], 3)
+        # Nothing left to read: a timeout is None, not an exception.
+        self.assertIsNone(client.next_log(0.01))
+
+    def test_a_subscription_the_launcher_ended_says_why(self):
+        end_field = json.loads(
+            (ROOT / "test" / "protocol_vectors.json").read_text())["log"]["end_field"]
+        farewell = self._notice(3, 2, [])
+        farewell["params"][end_field] = "displaced by a newer follower"
+        client, _ = self._client([
+            {"jsonrpc": "2.0", "id": 1,
+             "result": {"first": 1, "last": 2, "held": 2, "lines": ["one", "two"]}},
+            farewell,
+        ])
+        seen = []
+        with self.assertRaises(loverce_rpc.RpcTransportError) as ctx:
+            for item in client.follow_logs():
+                seen.append(item)
+        self.assertEqual(seen, [(1, "one"), (2, "two")])
+        self.assertIn("displaced by a newer follower", str(ctx.exception))
+
+    def test_a_reply_nobody_asked_for_ends_the_following(self):
+        client, _ = self._client([{"jsonrpc": "2.0", "id": 99, "result": 1}])
+        with self.assertRaises(loverce_rpc.RpcTransportError) as ctx:
+            client.next_log(1.0)
+        self.assertIn("unexpected reply", str(ctx.exception))
+
+    def test_subscribing_and_tailing_send_what_the_console_expects(self):
+        client, sock = self._client([
+            {"jsonrpc": "2.0", "id": 1,
+             "result": {"first": 1, "last": 0, "held": 0, "lines": []}},
+            {"jsonrpc": "2.0", "id": 2,
+             "result": {"first": 1, "last": 0, "held": 0, "lines": []}},
+            {"jsonrpc": "2.0", "id": 3, "result": {"following": False}},
+        ])
+        client.subscribe_logs()
+        client.tail_logs(12)
+        client.unsubscribe_logs()
+        sent = [json.loads(call.args[0][4:].decode())
+                for call in sock.sendall.call_args_list
+                if call.args[0] != loverce_rpc.OPENER]
+        methods = json.loads(
+            (ROOT / "test" / "protocol_vectors.json").read_text())["log"]["methods"]
+        self.assertEqual([(r["method"], r.get("params")) for r in sent], [
+            (methods["subscribe"], {"from": None}),
+            (methods["tail"], {"from": 12}),
+            (methods["unsubscribe"], None),
+        ])
+
+
+class LogFollowerTests(unittest.TestCase):
+    """The background collector, against a launcher scripted on a real socket.
+
+    A mock cannot stand in here: the point is a thread blocked in a read
+    while the caller does something else, and what happens to it when the
+    connection ends or is stopped.
+    """
+
+    def _launcher(self, script):
+        """Serve one connection with `script(stream, read_frame)`."""
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+
+        def read_exact(stream, n):
+            data = b""
+            while len(data) < n:
+                chunk = stream.recv(n - len(data))
+                if not chunk:
+                    raise ConnectionError("closed")
+                data += chunk
+            return data
+
+        def read_frame(stream):
+            return read_exact(stream, int.from_bytes(read_exact(stream, 4), "little"))
+
+        def serve():
+            stream, _ = listener.accept()
+            with stream:
+                assert read_exact(stream, len(loverce_rpc.OPENER)) == loverce_rpc.OPENER
+                request = json.loads(read_frame(stream))
+                assert request["method"] == "log.subscribe"
+                self._send(stream, {"jsonrpc": "2.0", "id": request["id"],
+                                    "result": {"first": 1, "last": 2, "held": 2,
+                                               "lines": ["boot one", "boot two"],
+                                               "keepalive": 25}})
+                try:
+                    script(stream, read_frame)
+                except (ConnectionError, OSError):
+                    pass
+            listener.close()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        return port, thread
+
+    @staticmethod
+    def _send(stream, message):
+        stream.sendall(loverce_rpc.frame(json.dumps(message).encode()))
+
+    def _push(self, stream, first, lines, **extra):
+        self._send(stream, {"jsonrpc": "2.0", "method": "log",
+                            "params": {"first": first, "last": first + len(lines) - 1,
+                                       "held": 2, "lines": lines, **extra}})
+
+    def test_lines_are_collected_while_the_caller_is_elsewhere(self):
+        answered = []
+        release = threading.Event()
+
+        def script(stream, read_frame):
+            self._push(stream, 3, ["campaign started"])
+            answered.append(read_frame(stream))
+            release.wait(5)
+            self._push(stream, 4, ["campaign finished"])
+            answered.append(read_frame(stream))
+            read_frame(stream)          # until the follower hangs up
+
+        port, server = self._launcher(script)
+        with loverce_rpc.LogFollower("127.0.0.1", port) as log:
+            hit = log.wait_for("campaign started", timeout=5)
+            self.assertEqual(hit, (3, "campaign started"))
+            self.assertEqual(log.lines(), [(1, "boot one"), (2, "boot two"),
+                                           (3, "campaign started")])
+            # Nothing is asked for: the next line is not there yet, and
+            # waiting for it is not what makes it arrive.
+            self.assertIsNone(log.wait_for("campaign finished", timeout=0.2))
+            release.set()
+            self.assertEqual(log.wait_for("campaign finished", timeout=5, after=3),
+                             (4, "campaign finished"))
+            self.assertEqual(log.lines(after=3), [(4, "campaign finished")])
+            self.assertEqual(log.last(), 4)
+            self.assertTrue(log.alive)
+            self.assertIsNone(log.error)
+        # Leaving the block stops the thread, promptly, though it was
+        # blocked reading.
+        self.assertFalse(log.alive)
+        self.assertIsNone(log.error)
+        server.join(5)
+        # The launcher was answered for each batch it pushed, without the
+        # caller having read anything itself.
+        self.assertEqual(answered, [b"", b""])
+        self.assertEqual(len(log.lines()), 4, "what was collected stays readable")
+
+    def test_a_subscription_that_ends_says_why_and_keeps_what_it_had(self):
+        def script(stream, read_frame):
+            self._push(stream, 3, [], end="displaced by a newer follower")
+
+        port, server = self._launcher(script)
+        log = loverce_rpc.LogFollower("127.0.0.1", port).start()
+        server.join(5)
+        deadline = time.monotonic() + 5
+        while log.alive and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(log.alive)
+        self.assertIn("displaced by a newer follower", str(log.error))
+        self.assertEqual(log.lines(), [(1, "boot one"), (2, "boot two")])
+        # Waiting on a follower that has stopped returns instead of sleeping
+        # out its timeout.
+        started = time.monotonic()
+        self.assertIsNone(log.wait_for("never", timeout=30))
+        self.assertLess(time.monotonic() - started, 5)
+        log.stop()
+
+    def test_a_launcher_that_cannot_be_reached_fails_where_it_is_started(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            unused = probe.getsockname()[1]
+        with self.assertRaises(loverce_rpc.RpcTransportError):
+            loverce_rpc.LogFollower("127.0.0.1", unused, timeout=2).start()
+
+    def test_what_is_kept_is_bounded_and_the_cut_is_marked(self):
+        log = loverce_rpc.LogFollower("127.0.0.1", 1, keep=4)
+        for number in range(1, 5):
+            log._take((number, f"line {number}"))
+        self.assertEqual([n for n, _ in log.lines()], [1, 2, 3, 4])
+        log._take((5, "line 5"))
+        # One line more than fits: the oldest two make way for a mark and
+        # the newest, and no line that is still here lost its text.
+        self.assertEqual(log.lines(), [(3, None), (3, "line 3"), (4, "line 4"), (5, "line 5")])
+        log._take((6, "line 6"))
+        self.assertEqual(log.lines(), [(4, None), (4, "line 4"), (5, "line 5"), (6, "line 6")])
+        self.assertIsNone(log.wait_for("line 3", timeout=0))

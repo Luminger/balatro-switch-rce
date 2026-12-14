@@ -256,6 +256,7 @@ shell has the toolchain: `nix develop .#rust`).
 
 ```sh
 loverce status  <console-ip>                          # build, image, state
+loverce logs    <console-ip>                          # the log, as it is written
 loverce run     <console-ip> 'return 2+2'             # a Lua chunk
 loverce run     <console-ip> --payload payloads/mounts.lua
 loverce stage   <console-ip> my/modules --on worker   # until the title restarts
@@ -266,7 +267,9 @@ curl --disable-epsv ftp://<console-ip>:5000/launcher_log.txt
 
 `run` evaluates in the RPC worker unless told `--on main`; a payload always
 runs in the launcher's own state. `stage` loads Lua modules into a running
-state and writes nothing to the save.
+state and writes nothing to the save. `logs` prints what the launcher has
+logged and then every line as it is written, from any thread, pushed by the
+console rather than polled; it keeps working while the main thread is busy.
 
 ## Updating
 

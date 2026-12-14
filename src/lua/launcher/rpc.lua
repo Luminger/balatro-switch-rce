@@ -11,10 +11,24 @@
 --
 -- Methods: ping, eval (coroutine-isolated, instruction-quota bounded),
 -- load (module cache with reload semantics), journal (per-server request
--- ring with FNV-1a digests), plus any options.dispatch extensions such
--- as attest. Spec error codes are used for protocol faults; app codes
--- 100..104 for compile/runtime/quota/size/marshalling failures.
+-- ring with FNV-1a digests), log.tail and log.subscribe, plus any
+-- options.dispatch extensions such as attest. Spec error codes are used
+-- for protocol faults; app codes 100..104 for compile/runtime/quota/size/
+-- marshalling failures.
 -- Notifications (requests without id) are executed but never answered.
+--
+-- THE SERVER ALSO SPEAKS FIRST, for one thing: a connection that subscribed
+-- to the log is sent a `log` notification - a frame with a method and no id
+-- - whenever there are new lines. No reply is expected and none may be sent.
+-- That is the whole reason a follower does not poll: the state that writes
+-- the log hands each line to this server (launcher.log_stream), and this
+-- server is already awake in its own loop.
+--
+-- AN EMPTY FRAME IS A HEARTBEAT: four zero bytes, a length with nothing
+-- after it. It is not a request, is not journalled and is never answered;
+-- all it says is that the sender is still there. A follower answers every
+-- `log` frame with one, and that is how this server tells a follower that
+-- is quiet from one that is gone.
 --
 -- Multiple clients are served concurrently (bounded like the FTP
 -- server): a persistent watcher connection cannot starve the driver or
@@ -78,6 +92,11 @@ local DEFAULT_MAX_REPLY = 1024 * 1024
 ---@field last_progress number clock() of the last byte moved, for the idle timeout
 ---@field closed boolean the descriptor is closed; step reaps it
 ---@field pending launcher.rpc.parked? the deferred reply this connection awaits
+---@field follows boolean this connection asked for the log as it happens
+---@field followed integer the number of the last log line written to it
+---@field follow_sent number clock() of the last log frame, for the keepalive
+---@field follow_keepalive number seconds of silence before this follower is written to anyway
+---@field heard number clock() of the last byte received from the peer
 
 ---@param n integer frame length, below 2^32
 ---@return string bytes the length, 4 bytes little-endian
@@ -155,6 +174,10 @@ end
 ---@field on_event? fun(kind: string, detail: string) connect/call/reply/reject trace
 ---@field on_stage? fun(entry: launcher.rpc.journal_entry, event: string) durable stage hook
 ---@field max_clients number? connections served at once, default 4
+---@field log_source? fun(budget: integer?): launcher.log_stream.line[] where new log lines come from
+---@field log_backlog number? log lines the server keeps for a follower that joins, default 200
+---@field log_keepalive number? seconds of silence before a follower is sent an empty log frame, default 25; a follower may ask for 1..60
+---@field log_followers number? connections that may follow at once, default 2; a newer one displaces the oldest
 ---@field dispatch table<string, fun(params: table?): launcher.rpc.outcome>? methods beyond the builtins, such as attest
 ---@field eval_env? fun(out: string[]): table environment eval chunks run in
 ---@field eval_quota number? instruction quota for eval, 0 for unlimited
@@ -178,6 +201,14 @@ function M.new(io, listener, options)
                   on_event=options.on_event,
                   on_stage=options.on_stage,
                   max_clients=options.max_clients or 4,
+                  -- Following the log: where lines come from, how many are
+                  -- kept for a follower that joins late, and how long a
+                  -- quiet connection goes before it is written to anyway.
+                  log_source=options.log_source,
+                  log_backlog=options.log_backlog or 200,
+                  log_keepalive=options.log_keepalive or 25,
+                  log_followers=options.log_followers or 2,
+                  log_items={},
                   dispatch=options.dispatch,
                   eval_env=options.eval_env,
                   eval_quota=options.eval_quota or DEFAULT_QUOTA,
@@ -468,8 +499,194 @@ function M.new(io, listener, options)
                           uptime = self.clock() - (self.started_at or self.clock())}}
     end
 
+    -- --------------------------------------------------------- the log
+    -- The server's own copy of the end of the log.
+    --
+    -- Kept whether or not anyone is following: it is what a follower that
+    -- connects now is given for what just happened, and draining is also
+    -- what keeps the publisher's queue from backing up. The publisher
+    -- numbers the lines; a number missing from this mirror is a line that
+    -- was dropped before this server took it, which is why what a client is
+    -- sent always carries the numbers rather than a count.
+    ---@return integer taken how many lines arrived this call
+    local function collect_log()
+        if not self.log_source then return 0 end
+        local ok, lines = pcall(self.log_source, 64)
+        if not (ok and type(lines) == "table") then return 0 end
+        local items = self.log_items
+        for _, line in ipairs(lines) do
+            if type(line) == "table" and type(line.text) == "string" then
+                items[#items + 1] = {seq = tonumber(line.seq) or 0, text = line.text}
+            end
+        end
+        while #items > self.log_backlog do table.remove(items, 1) end
+        return #lines
+    end
+
+    -- The held lines after number `from`, as a client is told them.
+    ---@param from number? the last number the client has; nil for everything held
+    ---@return table batch {first, last, lines, held}
+    local function log_after(from)
+        local items = self.log_items
+        local last = #items > 0 and items[#items].seq or 0
+        -- A position past the newest line is not from this title session:
+        -- numbering starts again with each one. Answering it literally
+        -- would send nothing until this session had logged that many
+        -- lines, so it is read as "nothing read yet".
+        if from and from > last then from = nil end
+        local lines, first = {}, nil
+        for _, item in ipairs(items) do
+            if from == nil or item.seq > from then
+                lines[#lines + 1] = item.text
+                first = first or item.seq
+            end
+        end
+        -- With nothing to send, "first" is where the next line will be: a
+        -- client compares it with its own position and sees no gap.
+        return {first = first or (last + 1), last = last, lines = lines,
+                held = #items}
+    end
+
+    ---@param params table? {from?: number}
+    ---@return launcher.rpc.outcome
+    local function method_log_tail(params)
+        -- A server that was given no log does not offer the methods at
+        -- all: the same answer as for any other method it does not have.
+        if not self.log_source then
+            return {error = rpc_error(-32601, "method not found: this server has no log")}
+        end
+        collect_log()
+        local from = params and tonumber(params.from) or nil
+        return {result = log_after(from)}
+    end
+
+    -- Stop a follower from this side, and say why before closing: a
+    -- client that is told nothing sees only a dropped connection.
+    ---@param st launcher.rpc.session
+    ---@param reason string
+    ---@return nil
+    local function end_follow(st, reason)
+        local batch = log_after(st.followed)
+        batch.lines = {}
+        batch.first = batch.last + 1
+        batch["end"] = reason
+        local encoded = json.encode({jsonrpc = "2.0", method = "log",
+                                     params = batch})
+        if encoded then st.outbox = st.outbox .. le32(#encoded) .. encoded end
+        st.follows = false
+        st.done_reading = true
+        st.state = "writing"
+        emit("unfollow", ("%s %s"):format(st.peer or "peer unknown", reason))
+    end
+
+    -- Follow the log on THIS connection: the lines held now come back as the
+    -- reply, and every line after them is written as a `log` notification as
+    -- it happens. The connection stays usable for ordinary calls.
+    ---@param st launcher.rpc.session
+    ---@param params table? {from?: number, keepalive?: number}
+    ---@return launcher.rpc.outcome
+    local function method_log_subscribe(st, params)
+        local outcome = method_log_tail(params)
+        if outcome.error then return outcome end
+        -- FOLLOWERS ARE BOUNDED, AND THE NEWEST WINS. A follower holds its
+        -- client slot for as long as it follows, which is the point of it,
+        -- so followers may not take every slot: at most log_followers of
+        -- them follow, the rest always stay free for calls, and a new
+        -- subscription takes the place of the oldest. A follower that has
+        -- gone is found by its missing heartbeats (follower_gone), but that
+        -- takes a moment, and a client coming back after a roam should not
+        -- have to wait out its own ghost.
+        local following = {}
+        for _, other in ipairs(self.clients) do
+            if other ~= st and other.follows and not other.closed then
+                following[#following + 1] = other
+            end
+        end
+        for index = 1, #following - self.log_followers + 1 do
+            end_follow(following[index], "displaced by a newer follower")
+        end
+        -- How long this follower is left in silence before it is written to
+        -- anyway. It may ask for less than the default, to learn sooner
+        -- that the console is gone and to be found sooner when it is.
+        local keepalive = params and tonumber(params.keepalive) or self.log_keepalive
+        st.follow_keepalive = math.max(1, math.min(60, keepalive))
+        st.follows = true
+        st.followed = outcome.result.last
+        st.follow_sent = self.clock()
+        outcome.result.keepalive = st.follow_keepalive
+        emit("follow", ("%s from #%d"):format(st.peer or "peer unknown",
+            outcome.result.first))
+        return outcome
+    end
+
+    -- Has this follower stopped answering?
+    --
+    -- A peer that closed its connection is seen at once, by the read that
+    -- returns end-of-file. One that VANISHED - powered off, out of range,
+    -- roamed to another address - closes nothing: its socket goes on
+    -- accepting what is written to it until the network stack gives up
+    -- retransmitting, minutes later and on the stack's schedule. So the
+    -- follower is asked to prove it is there: it answers every `log` frame
+    -- with a heartbeat, and it is sent a frame at least every keepalive.
+    -- Two of those missed, and a margin for a slow network, is a follower
+    -- that is not reading any more.
+    ---@param st launcher.rpc.session
+    ---@return number? silent seconds since it was last heard, when that is too long
+    local function follower_gone(st)
+        if not st.follows then return nil end
+        local silent = self.clock() - st.heard
+        if silent > 2 * st.follow_keepalive + 5 then return silent end
+        return nil
+    end
+
+    ---@param st launcher.rpc.session
+    ---@return launcher.rpc.outcome
+    local function method_log_unsubscribe(st)
+        local was = st.follows
+        st.follows = false
+        return {result = {following = false, was_following = was == true,
+                          last = st.followed or 0}}
+    end
+
+    -- Write new lines to a follower. Called from its step, so a line reaches
+    -- the wire in the same pass of the loop that took it from the log.
+    ---@param st launcher.rpc.session
+    ---@return boolean wrote true when a frame was queued
+    local function service_follow(st)
+        if not (st.follows and not st.pending) then return false end
+        -- ONE FRAME IN FLIGHT. Nothing is queued while earlier bytes are
+        -- still waiting for the peer: the lines stay in the server's hold
+        -- and go out together in the next frame, and if they fall out of
+        -- the hold first, the numbers in that frame say so. Queueing
+        -- regardless would grow the outbox without bound in the one case
+        -- where that cannot be afforded - a follower that stopped reading -
+        -- and it is also what makes a busy log arrive in batches rather
+        -- than a frame per line.
+        if #st.outbox > st.sent then return false end
+        local batch = log_after(st.followed)
+        local quiet = self.clock() - (st.follow_sent or 0)
+        if #batch.lines == 0 and quiet < st.follow_keepalive then return false end
+        st.followed = batch.last
+        st.follow_sent = self.clock()
+        local encoded = json.encode({jsonrpc = "2.0", method = "log",
+                                     params = batch})
+        -- A batch that cannot be encoded is skipped, not retried: the
+        -- follower's position has moved past it, so the next frame shows
+        -- the gap instead of this one failing again on every pass.
+        if not encoded then return false end
+        st.outbox = st.outbox .. le32(#encoded) .. encoded
+        if st.state == "reading" then st.state = "writing" end
+        return true
+    end
+
     local BUILTINS = {ping = method_ping, eval = method_eval,
-                      load = method_load, journal = method_journal}
+                      load = method_load, journal = method_journal,
+                      ["log.tail"] = method_log_tail}
+
+    -- Methods that act on the connection they arrived on, which is what
+    -- following is: a subscription belongs to one socket, not to the server.
+    local SESSION_BUILTINS = {["log.subscribe"] = method_log_subscribe,
+                              ["log.unsubscribe"] = method_log_unsubscribe}
 
     ---@param st launcher.rpc.session
     ---@param payload string one complete frame, without its length prefix
@@ -516,6 +733,12 @@ function M.new(io, listener, options)
         local is_notification = value.id == nil
         local id = value.id
         local handler = BUILTINS[method]
+        if not handler and SESSION_BUILTINS[method] then
+            local on_session = SESSION_BUILTINS[method]
+            ---@param p table?
+            ---@return launcher.rpc.outcome
+            handler = function(p) return on_session(st, p) end
+        end
         if not handler and self.dispatch and self.dispatch[method] then
             handler = self.dispatch[method]
         end
@@ -592,7 +815,9 @@ function M.new(io, listener, options)
             if #st.buf < 4 + n then return nil end
             local payload = st.buf:sub(5, 4 + n)
             st.buf = st.buf:sub(5 + n)
-            handle_jsonrpc(st, payload)
+            -- An empty frame is a heartbeat. Having been received is all it
+            -- was for: no journal entry, no reply.
+            if n > 0 then handle_jsonrpc(st, payload) end
         end
     end
 
@@ -616,7 +841,26 @@ function M.new(io, listener, options)
             st.last_progress = self.clock()
             if service_pending(st) then return "pending" end
         end
-        if self.clock() - st.last_progress > self.idle_timeout then
+        -- A follower is written to rather than read from, so its bytes
+        -- move when the log says something - which may be minutes apart.
+        -- It is therefore exempt from the idle timeout, but ONLY WHILE IT
+        -- IS KEEPING UP: once bytes are waiting for it, the timeout runs
+        -- from the moment they were queued, and a peer that stopped reading
+        -- is closed like any other. A frame is only ever queued onto an
+        -- empty outbox, so the clock below starts once per frame and is not
+        -- pushed back by the lines that pile up behind it.
+        local silent = follower_gone(st)
+        if silent then
+            -- Told why, in case it is alive after all and only stopped
+            -- reading; then closed once that is written, or by the idle
+            -- timeout when it cannot be.
+            end_follow(st, ("nothing heard from this follower for %d s")
+                :format(math.floor(silent)))
+            st.last_progress = self.clock()
+        end
+        if service_follow(st) then st.last_progress = self.clock() end
+        local keeping_up = st.follows and #st.outbox == st.sent
+        if not keeping_up and self.clock() - st.last_progress > self.idle_timeout then
             -- A half-open TCP client after an AP roam can remain readable as
             -- would_block indefinitely and starve the client slots; expire
             -- connections whose bytes stop moving.
@@ -627,6 +871,7 @@ function M.new(io, listener, options)
             local data, err = self.io.recv(st.fd, self.chunk)
             if data and #data > 0 then
                 st.last_progress = self.clock()
+                st.heard = st.last_progress
                 st.buf = st.buf .. data
                 if not st.opener_seen then
                     if #st.buf < #OPENER then return "read" end
@@ -687,6 +932,11 @@ function M.new(io, listener, options)
                     self:close_client(st, "reply sent")
                     return "done"
                 end
+                -- What was written is dropped here. It used to be kept for
+                -- the life of the connection, which nobody noticed while a
+                -- connection lived for one command; a follower stays for
+                -- hours and would have carried every line it was ever sent.
+                st.outbox, st.sent = "", 0
                 st.state = "reading"
                 return "drained"
             end
@@ -707,6 +957,7 @@ function M.new(io, listener, options)
                     self:close_client(st, "reply sent")
                     return "done"
                 end
+                st.outbox, st.sent = "", 0
                 st.state = "reading"
                 return "drained"
             end
@@ -719,6 +970,9 @@ function M.new(io, listener, options)
     function self:step()
         if not self.started_at then self.started_at = self.clock() end
         local result = "idle"
+        -- Before the clients, so a line published since the last pass is on
+        -- the wire in this one.
+        if collect_log() > 0 then result = "log" end
         for i = #self.clients, 1, -1 do
             local st = self.clients[i]
             local why = service(st)
@@ -732,7 +986,9 @@ function M.new(io, listener, options)
                 self.clients[#self.clients + 1] =
                     {fd=fd, peer=peer_or_err, buf="", outbox="", sent=0,
                      opener_seen=false, state="reading",
-                     done_reading=false, last_progress=self.clock(), closed=false}
+                     done_reading=false, last_progress=self.clock(), closed=false,
+                     follows=false, followed=0, follow_sent=0,
+                     follow_keepalive=self.log_keepalive, heard=self.clock()}
                 emit("connect", ("%s fd=%s"):format(peer_or_err or "peer unknown",
                     tostring(fd)))
                 sync_client_mirror()

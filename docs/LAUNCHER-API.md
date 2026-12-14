@@ -73,6 +73,48 @@ Call f, logging a raise instead of propagating it. The return type is whatever f
 - **param** ... any arguments for f
 - **return** any result f's first result, true if that was nil, nil if f raised
 
+## Following the log
+
+**A payload does not need a status channel of its own: it logs.** Every line logged through `launcher.log`, in any Lua state, is handed by that state to the one that serves RPC, which writes it to every connection that subscribed (`loverce logs`, `LauncherClient.follow_logs()`, `log.subscribe` in `docs/rpc-protocol.md`). Nobody polls, and the path does not go through the main thread: what a worker or a payload's own thread logs reaches a follower while main is busy, and after main has wedged. Lines are numbered where they are published, in one sequence across all states, so a reader can always tell "nothing new" from "I missed some". With nobody draining - a title whose RPC worker never came up - the newest `log_stream.max` lines are kept. The functions below are what `launcher.log` and the server use; a payload calls `log.info` and the rest.
+
+#### `log_stream.publish(at, body)`
+
+Hand one line over, from whichever state logged it. Never raises: the caller is in the middle of logging, and a logger that can fail is a logger that gets wrapped in pcall at every call site.
+
+- **param** at number? uptime the line was captured at; nil from a state with no clock
+- **param** body string the line without its time: "L [FACILITY] text"
+- **return** boolean published false in a state with no channel to publish on
+
+#### `log_stream.drain(budget)`
+
+Take what has been published, up to `budget` lines.
+
+- **param** budget integer? lines at most this call; 64 by default
+- **return** launcher.log_stream.item[] items oldest first, empty when nothing is new
+
+#### `log_stream.count()`
+
+How many lines have been published since the title started.
+
+- **return** integer count
+
+#### `log_stream.set_epoch(epoch)`
+
+Say what the wall time at uptime zero is. Called by the state that keeps the clock, whenever it learns or corrects it, so that whoever stamps a published line prints the time the console prints.
+
+- **param** epoch number wall seconds at uptime zero
+- **return** boolean told false in a state with no channel
+
+#### `log_stream.epoch()`
+
+- **return** number? epoch wall seconds at uptime zero; nil until it is known
+
+#### `log_stream.clear()`
+
+Throw away every line held. The count is kept: numbers never run twice.
+
+- **return** integer cleared how many lines were discarded
+
 ## Time
 
 The launcher keeps one clock and it behaves the same on every supported title, in the main state and in a worker. **Uptime** is `love.timer`, counted from the launcher's boot; a log line is captured in it. **Wall time** is uptime plus one reading of the SDK's clock, and is what a log line prints once that reading exists (`+HH:MM:SS.mmm` uptime before, `HH:MM:SS.mmm` UTC after). libc's clock is not used: it is the real clock on one SDK and seconds since boot on the others. For the same reason the launcher answers Lua's own clock functions itself: `os.time()` is the wall clock in whole seconds (seconds since boot until it is known), `os.date()` formats it, and `os.clock()` is uptime rather than CPU time. `love.timer` (`getTime`, `getDelta`, `getFPS`, `sleep`) needs no help and can be used directly; a worker loads it with `require("love.timer")`.

@@ -15,6 +15,8 @@ local M = { lines = {}, max = 160, manifest = {}, build_id = "identifying",
             CREDIT = "Free and open source, download at: "..
                      "https://github.com/luminger/love2d-switch-rce" }
 
+local stream = require("launcher.log_stream")
+
 local LOG_FILE, PHASE_FILE = "launcher_log.txt", "launcher_phase.txt"
 
 -- TIME. A line is CAPTURED as uptime and PRINTED as wall time.
@@ -142,6 +144,7 @@ function M.set_wall(now)
     local measured = now - at
     if not epoch then
         epoch, first_epoch = measured, measured
+        stream.set_epoch(epoch)
         for i, entry in ipairs(records) do
             M.lines[i] = M.stamp(entry.at, entry.epoch) .. "  " .. entry.body
         end
@@ -149,7 +152,11 @@ function M.set_wall(now)
         return 0
     end
     local drift = measured - epoch
-    if math.abs(drift) >= WALL_JUMP_SECONDS then epoch = measured end
+    if math.abs(drift) >= WALL_JUMP_SECONDS then
+        epoch = measured
+        -- Whoever stamps lines for followers prints the corrected time too.
+        stream.set_epoch(epoch)
+    end
     return drift
 end
 
@@ -167,6 +174,27 @@ local function record(at, body)
     end
     M.generation = M.generation + 1
     return line
+end
+
+-- What followers are served: the lines every state has published since the
+-- last call, numbered where they were published and stamped here, the way
+-- the console stamps them. Called by the one state that serves followers;
+-- a line it takes is gone from the stream.
+--
+-- A line is stamped with the wall time as it is known NOW, which is within
+-- one pass of the server's loop of when it was captured. One from a state
+-- that had no clock carries no capture time and is dated on arrival.
+---@param budget integer? lines at most this call; 64 by default
+---@return launcher.log_stream.line[] lines oldest first, empty when nothing is new
+function M.take_published(budget)
+    local lines = {}
+    local wall_at_zero = stream.epoch()
+    for index, item in ipairs(stream.drain(budget)) do
+        local at = item.at or M.uptime() or 0
+        lines[index] = {seq = item.seq,
+                        text = M.stamp(at, wall_at_zero) .. "  " .. item.body}
+    end
+    return lines
 end
 
 -- The filesystem this module writes through.
@@ -413,6 +441,10 @@ local function emit(level, facility, msg)
     local at = M.uptime()
     for line in (msg .. "\n"):gmatch("(.-)\n") do
         local body = ("%s [%s] %s"):format(level,facility,line)
+        -- For followers, from THIS state and not by way of main: a line a
+        -- worker logs is with the RPC server whether or not the main
+        -- thread ever runs again (launcher.log_stream).
+        stream.publish(at, body)
         -- A state that does not draw HANDS THE LINE OVER and keeps nothing:
         -- no local copy that nothing reads, and above all NO FILE WRITE.
         -- Appending to the log file means a filesystem request, and the

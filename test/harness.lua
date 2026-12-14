@@ -29,6 +29,13 @@ local function channel(name)
         clear = function() H.channels[name] = {} end,
         ---@return integer
         getCount = function() return #q() end,
+        -- One interpreter runs everything here, so "atomic" is free; what
+        -- has to match love is the call: the function gets the channel.
+        ---@param self table
+        ---@param work fun(channel: table, ...: any): any
+        ---@param ... any
+        ---@return any
+        performAtomic = function(self, work, ...) return work(self, ...) end,
     }
 end
 

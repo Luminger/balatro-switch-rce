@@ -7,6 +7,7 @@ mod archive;
 mod encoding;
 mod install;
 mod kit;
+mod logs;
 mod run;
 mod stage;
 mod status;
@@ -30,6 +31,8 @@ enum Command {
     Run(run::RunArgs),
     /// Show what is running: build, image, state and clients
     Status(status::StatusArgs),
+    /// Print the launcher's log and keep following it
+    Logs(logs::LogsArgs),
     /// Load Lua modules into a running Lua state, until the title restarts
     Stage(stage::StageArgs),
     /// List the accounts this title has a save for, and which one is running
@@ -121,6 +124,7 @@ fn main() -> ExitCode {
     let outcome = match cli.command {
         Command::Run(args) => run::run(args),
         Command::Status(args) => status::status(args),
+        Command::Logs(args) => logs::logs(args),
         Command::Stage(args) => stage::stage(args),
         Command::Slots(args) => install::slots(args),
         Command::Install(args) => install::install(args),

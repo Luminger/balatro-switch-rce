@@ -151,10 +151,20 @@ local fds, bind_why = services.bind(adapter, {{name = "rpc", port = cfg.port}})
 if not fds then fatal(tostring(bind_why)) return end
 say(("listening on %s:%d"):format(tostring(cfg.ip), cfg.port))
 
+-- The log as it happens. Every state hands each line it logs to a channel;
+-- this VM is the only one that drains it, and writes the lines to whoever
+-- is following. Nothing on that path goes through the main thread, so a
+-- follower keeps getting what workers say while main is busy or wedged -
+-- which is when a log is worth most.
+local log = require("launcher.log")
+
 local server = services.rpc({io = adapter:transport(), rpc = mods["launcher.rpc"]},
                             fds.rpc, {
     clock = timing.now,
     idle_timeout = cfg.idle_timeout or 30,
+    ---@param budget integer?
+    ---@return launcher.log_stream.line[]
+    log_source = function(budget) return log.take_published(budget) end,
     -- This server runs in a worker: eval defaults to right here, and
     -- target="main" goes over the rings.
     eval_target = "worker",

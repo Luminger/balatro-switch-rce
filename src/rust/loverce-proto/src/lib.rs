@@ -10,6 +10,7 @@
 //! [`Client::settle`] learns its outcome afterwards from the server's
 //! journal, by request digest. Sending a request twice could run it twice.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -19,6 +20,11 @@ use serde_json::{json, Map, Value};
 
 pub const DEFAULT_PORT: u16 = 9026;
 pub const OPENER: &[u8] = b"JSONRPC/1\n";
+/// An empty frame: a length with nothing after it. It is not a request and
+/// is never answered; it says the sender is still there. A follower answers
+/// every `log` frame with one, which is how the launcher tells a follower
+/// that is quiet from one that is gone.
+pub const HEARTBEAT: &[u8] = &[0, 0, 0, 0];
 /// Payloads always run in the launcher's own state: the worker that serves
 /// RPC only looks like the launcher.
 pub const PAYLOAD_TARGET: Target = Target::Main;
@@ -324,12 +330,76 @@ pub struct Timing {
     pub duration: f64,
 }
 
+/// One answer about the log: the lines themselves, and where they sit in
+/// the launcher's one numbering of them.
+///
+/// The numbers are the whole point. "Nothing new" and "I missed some" look
+/// alike in a stream of bare text, so every batch says which line it starts
+/// at: a reader whose own position is lower than `first` lost the lines in
+/// between, and knows exactly how many.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogBatch {
+    /// The number of the first line in this batch; with none, where the
+    /// next one will be.
+    pub first: u64,
+    /// The number of the newest line the launcher has.
+    pub last: u64,
+    /// How many lines the launcher is holding for a reader that joins.
+    pub held: u64,
+    pub lines: Vec<String>,
+    /// Set on the last batch of a subscription the launcher ended itself,
+    /// with its reason. The connection is closed after it.
+    pub end: Option<String>,
+    /// In the answer to a subscription: the longest the launcher will leave
+    /// this follower in silence, in seconds. Longer than about twice that
+    /// with nothing arriving means the console is gone.
+    pub keepalive: Option<f64>,
+}
+
+impl LogBatch {
+    fn read(value: &Value) -> Result<LogBatch> {
+        let number = |key: &str| value.get(key).and_then(Value::as_u64);
+        let lines = match value.get("lines") {
+            Some(Value::Array(lines)) => lines
+                .iter()
+                .filter_map(|line| line.as_str().map(str::to_string))
+                .collect(),
+            _ => return Err(transport(format!("not a log batch: {value}"))),
+        };
+        match (number("first"), number("last")) {
+            (Some(first), Some(last)) => Ok(LogBatch {
+                first,
+                last,
+                held: number("held").unwrap_or(0),
+                lines,
+                end: value.get("end").and_then(Value::as_str).map(str::to_string),
+                keepalive: value.get("keepalive").and_then(Value::as_f64),
+            }),
+            _ => Err(transport(format!("not a log batch: {value}"))),
+        }
+    }
+
+    /// How many lines were lost between `after` and this batch. A reader
+    /// that has read nothing yet has lost nothing.
+    pub fn missed(&self, after: u64) -> u64 {
+        if after == 0 {
+            return 0;
+        }
+        self.first.saturating_sub(after + 1)
+    }
+}
+
 pub struct Client {
     host: String,
     port: u16,
     timeout: Duration,
     stream: Option<TcpStream>,
     next_id: u64,
+    /// Frames the launcher sent of its own accord - log lines - that arrived
+    /// while a reply was being waited for. A subscribed connection carries
+    /// both, so a call must put these aside rather than mistake one for its
+    /// answer.
+    notices: VecDeque<Value>,
 }
 
 impl Client {
@@ -340,6 +410,7 @@ impl Client {
             timeout,
             stream: None,
             next_id: 1,
+            notices: VecDeque::new(),
         }
     }
 
@@ -358,14 +429,12 @@ impl Client {
 
     pub fn close(&mut self) {
         self.stream = None;
+        self.notices.clear();
     }
 
-    fn exchange(&mut self, payload: &[u8], want_reply: bool) -> std::io::Result<Option<Value>> {
+    /// Read one frame, whatever it is.
+    fn read_frame(&mut self) -> std::io::Result<Value> {
         let stream = self.stream.as_mut().expect("connect() ran");
-        stream.write_all(&frame(payload))?;
-        if !want_reply {
-            return Ok(None);
-        }
         let mut length = [0u8; 4];
         stream.read_exact(&mut length)?;
         let length = u32::from_le_bytes(length) as usize;
@@ -377,8 +446,41 @@ impl Client {
         let mut body = vec![0u8; length];
         stream.read_exact(&mut body)?;
         serde_json::from_str(&String::from_utf8_lossy(&body))
-            .map(Some)
             .map_err(|e| std::io::Error::other(format!("reply is not JSON: {e}")))
+    }
+
+    /// Answer a frame the launcher sent of its own accord, so it knows this
+    /// end is still reading. A heartbeat that cannot be written is not an
+    /// error of its own: the connection is broken, and the next read says so.
+    fn beat(&mut self) {
+        if let Some(stream) = self.stream.as_mut() {
+            let _ = stream.write_all(HEARTBEAT);
+        }
+    }
+
+    /// A frame the launcher sent of its own accord: a method and no id.
+    fn is_notice(frame: &Value) -> bool {
+        frame.get("method").is_some() && frame.get("id").is_none_or(Value::is_null)
+    }
+
+    fn exchange(&mut self, payload: &[u8], want_reply: bool) -> std::io::Result<Option<Value>> {
+        let stream = self.stream.as_mut().expect("connect() ran");
+        stream.write_all(&frame(payload))?;
+        if !want_reply {
+            return Ok(None);
+        }
+        loop {
+            let frame = self.read_frame()?;
+            // Log lines queued behind the reply, from a subscription this
+            // same connection asked for. They are kept, not dropped: the
+            // caller gets them from `next_log`.
+            if Self::is_notice(&frame) {
+                self.beat();
+                self.notices.push_back(frame);
+                continue;
+            }
+            return Ok(Some(frame));
+        }
     }
 
     /// One request, one result.
@@ -475,6 +577,104 @@ impl Client {
     pub fn stage_module(&mut self, name: &str, source: &str, target: Target) -> Result<Value> {
         let options = EvalOptions::target(target).with_timeout(60.0);
         self.eval(&stage_chunk(name, source), &options)
+    }
+
+    /// The end of the launcher's log, without following it.
+    pub fn tail_logs(&mut self, from: Option<u64>) -> Result<LogBatch> {
+        LogBatch::read(&self.call("log.tail", Some(json!({ "from": from })))?)
+    }
+
+    /// Follow the log on this connection: what the launcher holds comes back
+    /// at once, and every line after it arrives by itself, without being
+    /// asked for. Read them with [`Client::next_log`].
+    ///
+    /// The connection stays usable for ordinary calls, but it has to be
+    /// READ: every batch is answered with a heartbeat as it is read, and a
+    /// follower the launcher hears nothing from for about twice its
+    /// keepalive is told so and closed. `keepalive` asks for a shorter one
+    /// than the launcher's default of 25 s (1 to 60 s); the answer says
+    /// which applies.
+    pub fn subscribe_logs(
+        &mut self,
+        from: Option<u64>,
+        keepalive: Option<f64>,
+    ) -> Result<LogBatch> {
+        let mut params = Map::new();
+        params.insert("from".into(), json!(from));
+        if let Some(keepalive) = keepalive {
+            params.insert("keepalive".into(), json!(keepalive));
+        }
+        LogBatch::read(&self.call("log.subscribe", Some(Value::Object(params)))?)
+    }
+
+    /// Stop following. The reply says what the subscription had reached.
+    pub fn unsubscribe_logs(&mut self) -> Result<Value> {
+        self.call("log.unsubscribe", None)
+    }
+
+    /// The next batch of log lines the launcher sends, waiting at most
+    /// `wait` for one.
+    ///
+    /// `Ok(None)` means the wait ran out with the launcher silent, which is
+    /// not an error: a quiet launcher logs nothing. It does NOT mean the
+    /// launcher is alive - the server writes an empty batch every so often
+    /// precisely so that a dead peer is found - so a caller that waits
+    /// longer than that keepalive and gets nothing has lost the console.
+    pub fn next_log(&mut self, wait: Duration) -> Result<Option<LogBatch>> {
+        if let Some(notice) = self.notices.pop_front() {
+            return LogBatch::read(notice.get("params").unwrap_or(&Value::Null)).map(Some);
+        }
+        self.connect()?;
+        let stream = self.stream.as_ref().expect("connect() ran");
+        // Wait for the first byte without taking it. Timing out here loses
+        // nothing; timing out part-way through a frame would leave the rest
+        // of it to be read as the start of the next one.
+        let restore = stream.read_timeout().ok().flatten();
+        stream
+            .set_read_timeout(Some(wait))
+            .map_err(|e| transport(format!("set read timeout: {e}")))?;
+        let waited = stream.peek(&mut [0u8; 1]);
+        let _ = stream.set_read_timeout(restore);
+        match waited {
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(None)
+            }
+            Err(e) => {
+                self.close();
+                return Err(transport(e.to_string()));
+            }
+        }
+        let frame = self.read_frame();
+        match frame {
+            Ok(frame) if Self::is_notice(&frame) => {
+                self.beat();
+                LogBatch::read(frame.get("params").unwrap_or(&Value::Null)).map(Some)
+            }
+            Ok(frame) => {
+                // A reply with nobody waiting for it: the connection's
+                // framing is no longer understood, so it is not reused.
+                self.close();
+                Err(transport(format!(
+                    "unexpected reply while following: {frame}"
+                )))
+            }
+            Err(e) => {
+                self.close();
+                Err(transport(match e.kind() {
+                    std::io::ErrorKind::UnexpectedEof => "connection closed by peer".to_string(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                        "timed out in the middle of a frame".to_string()
+                    }
+                    _ => e.to_string(),
+                }))
+            }
+        }
     }
 
     /// The server's ring of recent requests after `after_seq`.

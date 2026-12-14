@@ -65,6 +65,16 @@ Log records include an explicit one-letter severity and a separate facility,
 for example `ctx.log.info("APP", "ready")` → `I [APP] ready`. Facilities are
 closed and `[OPERATOR]` is reserved for actionable messages.
 
+**Logging is also how a payload reports progress.** Every line goes to the
+screen and to whoever is following (`loverce logs <ip>`, or
+`LauncherClient.follow_logs()` from a script), pushed as it is written. A
+payload that runs for minutes is watched that way while the call that
+started it is still waiting for its result. One that does its work in its
+own `love.thread` logs from there with the same functions: those lines
+reach a follower without passing through the main thread, so they keep
+arriving while main is busy and remain readable if it wedges. No status
+channel and no polling call are needed.
+
 Raising is fine - the RPC layer returns the error and a traceback. Returning
 `nil, "reason"` is for conditions the payload expects and can explain.
 
@@ -73,9 +83,9 @@ Raising is fine - the RPC layer returns the error and a traceback. Returning
 On the **main thread**, always: `loverce run --payload` pushes with eval target `main`.
 
 The RPC server normally serves from a worker thread, and that worker's state
-is deliberately not the launcher's - `launcher.log` and
-`launcher.fingerprint` are no-op stubs there and `love` is a shim holding one
-borrowed C function. A payload evaluated in a worker would therefore answer
+is deliberately not the launcher's - `launcher.fingerprint` is a stub there,
+`launcher.log` hands its lines on rather than keeping them, and `love` is a
+shim holding one borrowed C function. A payload evaluated in a worker would therefore answer
 from something that merely looks like the launcher, so
 `src/lua/launcher/payload.lua` refuses to run anywhere else instead of reporting
 a half-truth.

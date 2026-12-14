@@ -33,7 +33,8 @@ sys.path.insert(0, str(ROOT / "build"))
 sys.path.insert(0, str(ROOT / "clients" / "python"))
 import build  # noqa: E402
 import games  # noqa: E402
-from loverce_rpc import LauncherClient, RpcError, RpcTransportError, OPENER, frame  # noqa: E402
+from loverce_rpc import (  # noqa: E402
+    DEFAULT_PORT, LauncherClient, LogFollower, RpcError, RpcTransportError, OPENER, frame)
 
 # Per-image capability expectations are independent of what a running image
 # reports. Missing an offset cannot silently turn a release feature into an
@@ -535,6 +536,170 @@ def check_missing_module(host: str) -> list[str]:
     return ["main+worker: a missing module is an ordinary error, and the title survives it"]
 
 
+def check_log_follow(host: str) -> list[str]:
+    """The log as it is pushed, end to end: a state logs, a follower reads.
+
+    Offline tests pin each half of this - what a publisher does, what the
+    server writes - but not the join between them, which is love.thread
+    channels crossing Lua states on a real title. Here a line is written in
+    main and one in the worker, and both must arrive, unasked for, on a
+    connection that subscribed. Then the main thread is held up on purpose
+    and the worker logs again: that line must arrive WHILE main is still
+    stuck, because the path does not go through main.
+    """
+    token = secrets.token_hex(6)
+    with LauncherClient(host, timeout=30) as rpc:
+        # Where the server's request journal stands, to prove at the end
+        # that following asked for nothing.
+        requests_before = rpc.ping()["seq"]
+        opening = rpc.subscribe_logs()
+        if not isinstance(opening, dict) or "lines" not in opening:
+            raise TestFailure(f"log.subscribe answered {opening!r}")
+        if not opening["lines"]:
+            raise TestFailure("the launcher is holding no log lines at all")
+        after = opening["last"]
+
+        # Written in main, which owns the console.
+        rpc.eval(f'require("launcher.log").info("APP", "follow {token} main")',
+                 target="main", timeout=10)
+        # Written in the worker that serves this connection.
+        rpc.eval(f'require("launcher.log").info("RPC", "follow {token} worker")')
+
+        want = {f"follow {token} main", f"follow {token} worker"}
+        seen: list[str] = []
+        deadline = time.time() + 30
+        while want and time.time() < deadline:
+            batch = rpc.next_log(wait=5.0)
+            if batch is None:
+                continue
+            if batch["first"] > after + 1:
+                raise TestFailure(
+                    f"a gap opened while following: had {after}, got {batch['first']}")
+            after = max(after, batch["last"])
+            for line in batch["lines"]:
+                seen.append(line)
+                want = {text for text in want if text not in line}
+        if want:
+            raise TestFailure(f"these lines never arrived: {sorted(want)}; "
+                              f"what did: {seen[-5:]}")
+
+        # Now with the main thread stuck. Another connection has it log a
+        # line and then sleep; while it sleeps it draws nothing and drains
+        # nothing, which is what a long payload or a wedged native call
+        # looks like. Both that line and one the worker logs meanwhile must
+        # arrive before main comes back.
+        held_up: dict = {}
+
+        def hold_main() -> None:
+            try:
+                with LauncherClient(host, timeout=40) as other:
+                    held_up["woke"] = other.eval(
+                        f'require("launcher.log").info("APP", "follow {token} busy main") '
+                        'love.timer.sleep(6) return "woke"', target="main", timeout=30)
+            except (RpcError, RpcTransportError) as exc:
+                held_up["error"] = exc
+
+        sleeper = threading.Thread(target=hold_main, daemon=True)
+        sleeper.start()
+        time.sleep(1.0)
+        rpc.eval(f'require("launcher.log").info("RPC", "follow {token} wedged")')
+        awaited = {f"follow {token} busy main", f"follow {token} wedged"}
+        deadline = time.time() + 4
+        while awaited and time.time() < deadline:
+            batch = rpc.next_log(wait=1.0)
+            if batch is None:
+                continue
+            after = max(after, batch["last"])
+            for line in batch["lines"]:
+                awaited = {text for text in awaited if text not in line}
+        still_stuck = sleeper.is_alive()
+        sleeper.join(timeout=40)
+        if held_up.get("woke") != "woke":
+            raise TestFailure(f"holding the main thread up did not work: {held_up!r}")
+        if awaited:
+            raise TestFailure(f"not pushed while main was stuck: {sorted(awaited)}")
+        if not still_stuck:
+            raise TestFailure("main was no longer stuck when the worker's line arrived; "
+                              "this run proved nothing about the wedge")
+
+        # Nothing was asked for in between: every line above arrived because
+        # the launcher wrote it. The server's journal lists every request it
+        # has had since this began, and they are exactly the ones made here:
+        # one subscription, the four evals, and this question.
+        asked = sorted(entry["method"] for entry in rpc.journal(requests_before))
+        if asked != sorted(["log.subscribe", "eval", "eval", "eval", "eval", "journal"]):
+            raise TestFailure(f"following made requests of its own: {asked}")
+
+        stopped = rpc.unsubscribe_logs()
+        if stopped.get("following") is not False or stopped.get("was_following") is not True:
+            raise TestFailure(f"log.unsubscribe answered {stopped!r}")
+        rpc.eval(f'require("launcher.log").info("APP", "after {token}")',
+                 target="main", timeout=10)
+        if rpc.next_log(wait=2.0) is not None:
+            raise TestFailure("the launcher kept pushing after log.unsubscribe")
+
+        # One look without following, from the same connection.
+        tail = rpc.tail_logs(after)
+        if not any(f"after {token}" in line for line in tail["lines"]):
+            raise TestFailure(f"log.tail did not have the line written after it: {tail!r}")
+
+        # A follower that has gone must be found, and one that is there must
+        # not be taken for one. Two followers, both asking to be checked on
+        # every second: one answers (the library's background follower), the
+        # other is a bare socket that reads what it is sent and says nothing,
+        # which is all a vanished client's network stack does.
+        clients_before = rpc.ping()["clients"]
+        answering = LogFollower(host, keepalive=1).start()
+        started = time.time()
+        ghost_end = None
+        with socket.create_connection((host, DEFAULT_PORT), timeout=20) as ghost:
+            request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "log.subscribe",
+                                  "params": {"keepalive": 1}}).encode()
+            ghost.sendall(OPENER + frame(request))
+            pending = b""
+            try:
+                while ghost_end is None:
+                    chunk = ghost.recv(65536)
+                    if not chunk:
+                        break
+                    pending += chunk
+                    while len(pending) >= 4:
+                        size = int.from_bytes(pending[:4], "little")
+                        if len(pending) < 4 + size:
+                            break
+                        message = json.loads(pending[4:4 + size])
+                        pending = pending[4 + size:]
+                        ghost_end = (message.get("params") or {}).get("end") or ghost_end
+                # After its reason, the connection is closed from the console.
+                closed = ghost_end is not None and ghost.recv(65536) == b""
+            except OSError as exc:
+                raise TestFailure(f"a silent follower was never dropped: {exc}") from exc
+        took = time.time() - started
+        if not (ghost_end or "").startswith("nothing heard from this follower"):
+            raise TestFailure(f"a silent follower was ended with {ghost_end!r}")
+        if not closed:
+            raise TestFailure("a silent follower was told why but not closed")
+        # Two missed keepalives of 1 s and the margin: 7 s, by the console's clock.
+        if not 5.0 <= took <= 15.0:
+            raise TestFailure(f"a silent follower was dropped after {took:.1f} s, not about 7")
+        if not answering.alive or answering.error:
+            raise TestFailure(f"a follower that answers was dropped too: {answering.error!r}")
+        # And one that hangs up is gone at once: its slot is free again
+        # without waiting for any timeout.
+        answering.stop()
+        deadline = time.time() + 3
+        while rpc.ping()["clients"] != clients_before and time.time() < deadline:
+            time.sleep(0.1)
+        if rpc.ping()["clients"] != clients_before:
+            raise TestFailure("a follower that closed its connection still holds a client slot")
+    return ["main+worker: log lines are pushed to a follower as they are written, "
+            "unasked for, and stop when it unsubscribes",
+            "main+worker: lines logged while the main thread is stuck (by main before it "
+            "blocked, by the worker meanwhile) reach the follower before main comes back",
+            f"followers: one that says nothing is told so and dropped ({took:.1f} s at a 1 s "
+            "keepalive), one that answers is kept, one that hangs up frees its slot at once"]
+
+
 def find_cli() -> Path | None:
     """The `loverce` binary to exercise: $LOVERCE, a local release build, or PATH."""
     named = os.environ.get("LOVERCE")
@@ -653,6 +818,42 @@ def check_cli(host: str, cli: Path) -> list[str]:
     if "title " not in again.stdout or "loading the console side" in again.stdout:
         raise TestFailure(f"loverce slots reloaded its console side: {again.stdout.strip()[:300]}")
 
+    # The log: one look, and following. Following is a process that stays,
+    # so it is started, given a line to print, and stopped.
+    marker = f"cli follow {token}"
+    once = loverce("logs", host, "--once", "--numbers")
+    numbered = [line for line in once.stdout.splitlines() if re.match(r"\s*\d+  ", line)]
+    if not numbered or len(numbered) != len(once.stdout.splitlines()):
+        raise TestFailure(f"loverce logs --once --numbers printed {once.stdout[:200]!r}")
+    follower = subprocess.Popen([str(cli), "logs", host], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+    try:
+        got: list[str] = []
+        reader = threading.Thread(
+            target=lambda: got.extend(iter(follower.stdout.readline, "")), daemon=True)
+        reader.start()
+        # Wait for what the launcher already held, so the marker below can
+        # only have arrived by being pushed.
+        deadline = time.time() + 20
+        while not got and time.time() < deadline:
+            time.sleep(0.1)
+        if not got:
+            raise TestFailure("loverce logs printed nothing of what the launcher holds")
+        with LauncherClient(host, timeout=30) as rpc:
+            rpc.eval(f'require("launcher.log").info("APP", "{marker}")',
+                     target="main", timeout=10)
+        deadline = time.time() + 20
+        while not any(marker in line for line in got) and time.time() < deadline:
+            time.sleep(0.1)
+        if not any(marker in line for line in got):
+            raise TestFailure(f"loverce logs did not print a line written while it followed; "
+                              f"last: {got[-3:]}")
+        if follower.poll() is not None:
+            raise TestFailure(f"loverce logs stopped following: exit {follower.returncode}")
+    finally:
+        follower.kill()
+        follower.wait(timeout=10)
+
     # Nothing listening is a transport error, with its own exit code.
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -661,7 +862,8 @@ def check_cli(host: str, cli: Path) -> list[str]:
     if "transport error (request NOT re-sent)" not in refused.stderr:
         raise TestFailure("loverce did not report a refused connection as a transport error")
     return ["loverce: status, run (worker, main, payload file and directory, --time, errors), "
-            "stage and the account survey work, and agree with the Python client"]
+            "stage, logs (once and following) and the account survey work, and agree with "
+            "the Python client"]
 
 
 def check_rpc_protocol(host: str, mode: str) -> list[str]:
@@ -1217,6 +1419,8 @@ def run_case(data: dict, label: str, timeout: int = 150,
         mark("timekeeping")
         verdict["checks"].extend(check_missing_module(case["rpc_host"]))
         mark("missing_module")
+        verdict["checks"].extend(check_log_follow(case["rpc_host"]))
+        mark("log_follow")
         cli = find_cli()
         if cli:
             verdict["checks"].extend(check_cli(case["rpc_host"], cli))
@@ -1238,6 +1442,9 @@ def run_case(data: dict, label: str, timeout: int = 150,
             # The replacement workers must have inherited the same clock.
             verdict["checks"].extend(check_timekeeping(case["rpc_host"], root))
             mark("timekeeping_after_rebind")
+            # And must be the ones the log is handed to now.
+            verdict["checks"].extend(check_log_follow(case["rpc_host"]))
+            mark("log_follow_after_rebind")
         if deep_account:
             # This path sends profile/save IPC. On some emulator HLE builds,
             # GetProfile never answers and main wedges; run it last, on a

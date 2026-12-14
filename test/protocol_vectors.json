@@ -162,6 +162,19 @@
   }
  ],
  "payload_target": "main",
+ "heartbeat_frame_hex": "00000000",
+ "log": {
+  "comment": "Following the log: both clients send these methods, and both treat a frame with this method and no id as a line the launcher sent of its own accord.",
+  "methods": {
+   "tail": "log.tail",
+   "subscribe": "log.subscribe",
+   "unsubscribe": "log.unsubscribe"
+  },
+  "notification_method": "log",
+  "batch_fields": ["first", "last", "held", "lines"],
+  "end_field": "end",
+  "keepalive_field": "keepalive"
+ },
  "app_error_names": {
   "100": "compile error",
   "101": "runtime error",

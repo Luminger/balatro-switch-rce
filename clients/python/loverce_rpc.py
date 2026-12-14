@@ -22,11 +22,18 @@ from __future__ import annotations
 
 import json as _json
 import socket
+import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
 DEFAULT_PORT = 9026
 OPENER = b"JSONRPC/1\n"
+# An empty frame: a length with nothing after it. Not a request, never
+# answered; it says the sender is still there. A follower answers every
+# `log` frame with one, which is how the launcher tells a follower that is
+# quiet from one that is gone.
+HEARTBEAT = b"\x00\x00\x00\x00"
 
 APP_ERROR_NAMES = {
     100: "compile error",
@@ -183,6 +190,11 @@ class LauncherClient:
         self.timeout = timeout
         self._sock: socket.socket | None = None
         self._next_id = 1
+        # Frames the launcher sent of its own accord - log lines - that
+        # arrived while a reply was being waited for. A subscribed
+        # connection carries both, so a call puts these aside instead of
+        # mistaking one for its answer.
+        self._notices: list[dict] = []
 
     # ------------------------------------------------------------ transport
     def connect(self) -> None:
@@ -197,6 +209,7 @@ class LauncherClient:
             raise RpcTransportError(f"connect {self.host}:{self.port}: {e}") from e
 
     def close(self) -> None:
+        self._notices.clear()
         if self._sock is not None:
             try:
                 self._sock.close()
@@ -216,6 +229,14 @@ class LauncherClient:
         while n > 0:
             try:
                 b = self._sock.recv(min(n, 65536))
+            except (TimeoutError, socket.timeout) as e:
+                # A read that ran out of time having taken nothing is the
+                # caller's to decide about: following a quiet log does that
+                # on purpose. One that already has bytes is a frame cut in
+                # half, which no caller can do anything with.
+                if not parts:
+                    raise
+                raise RpcTransportError("timed out in the middle of a frame") from e
             except OSError as e:
                 raise RpcTransportError(f"recv: {e}") from e
             if not b:
@@ -224,11 +245,41 @@ class LauncherClient:
             n -= len(b)
         return b"".join(parts)
 
-    def _read_reply(self) -> dict:
+    def _read_frame(self) -> dict:
         length = int.from_bytes(self._recv_exact(4), "little")
         if length > 8 * 1024 * 1024:
             raise RpcTransportError(f"implausible reply length {length}")
-        return _json.loads(self._recv_exact(length).decode("utf-8", "replace"))
+        try:
+            body = self._recv_exact(length)
+        except (TimeoutError, socket.timeout) as e:
+            raise RpcTransportError("timed out in the middle of a frame") from e
+        return _json.loads(body.decode("utf-8", "replace"))
+
+    @staticmethod
+    def _is_notice(frame_: dict) -> bool:
+        """A frame the launcher sent by itself: a method and no id."""
+        return "method" in frame_ and frame_.get("id") is None
+
+    def _beat(self) -> None:
+        """Answer a frame the launcher sent by itself: this end still reads.
+
+        One that cannot be written is not an error of its own: the
+        connection is broken, and the next read says so.
+        """
+        try:
+            if self._sock is not None:
+                self._sock.sendall(HEARTBEAT)
+        except OSError:
+            pass
+
+    def _read_reply(self) -> dict:
+        while True:
+            frame_ = self._read_frame()
+            if self._is_notice(frame_):
+                self._beat()
+                self._notices.append(frame_)
+                continue
+            return frame_
 
     # ---------------------------------------------------------------- calls
     def call(self, method: str, params: dict | None = None,
@@ -354,6 +405,125 @@ class LauncherClient:
                  f'return "{name}"')
         return self.eval(chunk, target=target, timeout=timeout)
 
+    # ------------------------------------------------------------- the log
+    #
+    # The launcher's log, pushed rather than polled. The state that writes a
+    # line hands it to the state that serves RPC, which writes it to every
+    # connection that subscribed. Nothing here asks whether there is
+    # something new; it reads.
+    #
+    # Every batch carries the numbers of its lines, so "nothing new" and "I
+    # missed some" never look alike: compare `first` with the `last` already
+    # held.
+
+    def tail_logs(self, from_: int | None = None) -> dict:
+        """The end of the log, once. Subscribes to nothing.
+
+        Returns {"first", "last", "held", "lines"}.
+        """
+        return self.call("log.tail", {"from": from_})
+
+    def subscribe_logs(self, from_: int | None = None,
+                       keepalive: float | None = None) -> dict:
+        """Follow the log on this connection.
+
+        What the launcher holds comes back at once; every line after it
+        arrives by itself, read with next_log() or follow_logs(). The
+        connection stays usable for ordinary calls.
+
+        IT HAS TO BE READ. Every batch is answered with a heartbeat as it
+        is read, and a follower the launcher hears nothing from for about
+        twice its keepalive is told so and closed: that is how a client
+        that vanished is found. `keepalive` asks for a shorter one than the
+        default 25 s (1 to 60); the reply's "keepalive" says which applies.
+        Code that looks at the log only now and then wants LogFollower,
+        which reads in the background, or tail_logs().
+        """
+        params: dict = {"from": from_}
+        if keepalive is not None:
+            params["keepalive"] = keepalive
+        return self.call("log.subscribe", params)
+
+    def unsubscribe_logs(self) -> dict:
+        """Stop following. The reply says where the subscription stood."""
+        return self.call("log.unsubscribe")
+
+    def next_log(self, wait: float = 70.0) -> dict | None:
+        """The next batch of log lines, waiting at most `wait` seconds.
+
+        None means the launcher said nothing in that time. That is not an
+        error and not proof it is gone: the server writes an empty batch
+        every keepalive, so silence past about twice that is the connection
+        rather than the log. A batch with an "end" key is the last one: the
+        launcher ended the subscription and says why.
+        """
+        if self._notices:
+            return self._notices.pop(0).get("params") or {}
+        self.connect()
+        assert self._sock is not None
+        previous = self._sock.gettimeout()
+        self._sock.settimeout(wait)
+        try:
+            frame_ = self._read_frame()
+        except (TimeoutError, socket.timeout):
+            return None
+        except RpcTransportError:
+            self.close()
+            raise
+        finally:
+            if self._sock is not None:
+                self._sock.settimeout(previous)
+        if not self._is_notice(frame_):
+            # A reply with nobody waiting for it: this connection's framing
+            # is no longer understood, so it is not reused.
+            self.close()
+            raise RpcTransportError(f"unexpected reply while following: {frame_}")
+        self._beat()
+        return frame_.get("params") or {}
+
+    def follow_logs(self, from_: int | None = None, wait: float | None = None,
+                    keepalive: float | None = None):
+        """Yield log lines as the launcher writes them, forever.
+
+        Each item is (number, text). A gap - lines written while this was
+        not reading, and already dropped by the launcher - is yielded as
+        (number, None) before the first line after it, so a caller never
+        silently stitches two pieces of a log together.
+
+        The loop that consumes this has to keep consuming: the launcher is
+        only answered when a batch is read (see subscribe_logs). Use
+        LogFollower when the consumer may be busy elsewhere.
+
+        Raises RpcTransportError when the launcher stops sending even its
+        keepalive, which is what a closed title or a lost network looks
+        like, and when the launcher ends the subscription itself: it heard
+        nothing from this follower, or a newer follower took its place (at
+        most two connections follow at once).
+        """
+        batch = self.subscribe_logs(from_, keepalive)
+        yield from self._follow(batch, 0 if from_ is None else from_, wait)
+
+    def _follow(self, batch: dict, after: int, wait: float | None):
+        """follow_logs from a subscription that has already been answered."""
+        if wait is None:
+            wait = 2 * float(batch.get("keepalive") or 25.0) + 20
+        while True:
+            first = int(batch.get("first", after + 1))
+            if after and first > after + 1:
+                yield (first, None)
+            for index, line in enumerate(batch.get("lines") or []):
+                yield (first + index, line)
+            after = max(after, int(batch.get("last", after)))
+            if batch.get("end"):
+                raise RpcTransportError(
+                    f"the launcher stopped sending the log: {batch['end']}")
+            batch = self.next_log(wait)
+            if batch is None:
+                raise RpcTransportError(
+                    f"the launcher sent nothing for {wait:g} s, not even its "
+                    "keepalive: the title was closed, the console slept, or "
+                    "the network went")
+
     def journal(self, after_seq: int = 0) -> list[dict]:
         return self.call("journal", {"after_seq": after_seq})
 
@@ -430,3 +600,132 @@ class LauncherClient:
                         outcome.resolved = False
                 return outcome
         return JournalOutcome({"state": "absent"})
+
+
+class LogFollower:
+    """The launcher's log, collected in the background.
+
+    For code that looks at the log now and then - a test harness between
+    steps, a tool an LLM calls - rather than sitting in a loop reading it.
+    A thread with a connection of its own reads every line as the launcher
+    pushes it and answers the launcher's keepalives, so the subscription
+    stays alive however long the caller is busy; the lines wait here.
+
+        with LogFollower("192.168.1.20") as log:
+            client.run_payload("payloads/survey")
+            for number, line in log.lines(after=seen):
+                ...
+            hit = log.wait_for("campaign finished", timeout=600)
+
+    Lines are (number, text), numbered as the launcher numbers them. Where
+    lines were lost - dropped by the launcher before they could be sent, or
+    here because more than `keep` were waiting - there is a (number, None)
+    entry before the first line after the gap.
+
+    It does not reconnect. When the connection ends, `error` says why and
+    `alive` is false; what was collected stays readable.
+    """
+
+    def __init__(self, host: str, port: int = DEFAULT_PORT, keep: int = 5000,
+                 keepalive: float | None = None, timeout: float = 15.0):
+        self._client = LauncherClient(host, port, timeout)
+        self._keepalive = keepalive
+        self._keep = max(2, keep)
+        self._held: list[tuple[int, str | None]] = []
+        self._changed = threading.Condition()
+        self._thread: threading.Thread | None = None
+        self._stopping = False
+        #: Why following stopped, once it has; None while it is going.
+        self.error: Exception | None = None
+
+    @property
+    def alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> "LogFollower":
+        """Subscribe and start collecting. Raises if the launcher refuses."""
+        if self._thread is not None:
+            return self
+        # Subscribing here, not in the thread, so that a launcher that
+        # cannot be reached is an exception where the caller can see it.
+        opening = self._client.subscribe_logs(keepalive=self._keepalive)
+        lines = self._client._follow(opening, 0, None)
+        self._thread = threading.Thread(target=self._collect, args=(lines,),
+                                        name="loverce-log-follower", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        """Stop collecting and close the connection."""
+        self._stopping = True
+        sock = self._client._sock
+        if sock is not None:
+            # Closing a socket does not wake a thread blocked reading it;
+            # shutting it down does.
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+        self._client.close()
+
+    def __enter__(self) -> "LogFollower":
+        return self.start()
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
+    def _take(self, item: tuple[int, str | None]) -> None:
+        with self._changed:
+            self._held.append(item)
+            excess = len(self._held) - self._keep
+            if excess > 0:
+                # Drop the oldest, and one more to make room for a mark that
+                # says lines are missing before what is left.
+                del self._held[:excess + 1]
+                if self._held[0][1] is not None:
+                    self._held.insert(0, (self._held[0][0], None))
+            self._changed.notify_all()
+
+    def _collect(self, lines) -> None:
+        try:
+            for item in lines:
+                self._take(item)
+        except (RpcError, RpcTransportError, OSError) as exc:
+            if not self._stopping:
+                self.error = exc
+        finally:
+            with self._changed:
+                self._changed.notify_all()
+
+    def lines(self, after: int = 0) -> list[tuple[int, str | None]]:
+        """Everything collected with a number above `after`, oldest first."""
+        with self._changed:
+            return [item for item in self._held if item[0] > after]
+
+    def last(self) -> int:
+        """The number of the newest line collected; 0 when there is none."""
+        with self._changed:
+            return self._held[-1][0] if self._held else 0
+
+    def wait_for(self, text: str, timeout: float, after: int = 0) -> tuple[int, str] | None:
+        """Wait until a line containing `text` has been collected.
+
+        Looks at lines numbered above `after`, including ones already here.
+        Returns the first such (number, line), or None when the timeout runs
+        out or following stops first.
+        """
+        deadline = time.monotonic() + timeout
+        with self._changed:
+            while True:
+                for number, line in self._held:
+                    if number > after and line is not None and text in line:
+                        return (number, line)
+                # What has been looked at is not looked at again.
+                if self._held:
+                    after = max(after, self._held[-1][0])
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not self.alive:
+                    return None
+                self._changed.wait(min(remaining, 1.0))

@@ -152,6 +152,10 @@ enum Step {
     WrongId,
     /// Close the connection without answering.
     Drop,
+    /// Write log lines of the server's own accord, then answer the request
+    /// that was read. This is what a launcher a client is following does:
+    /// the notification and the reply share the connection.
+    LogThenResult(Value, Value),
 }
 
 fn read_frame(stream: &mut TcpStream) -> Option<Vec<u8>> {
@@ -189,6 +193,13 @@ fn server(connections: Vec<Vec<Step>>) -> (u16, thread::JoinHandle<Vec<Vec<u8>>>
                     }
                     Step::WrongId => json!({"jsonrpc": "2.0", "id": 999, "result": 1}),
                     Step::Drop => break,
+                    Step::LogThenResult(params, result) => {
+                        let notice = json!({"jsonrpc": "2.0", "method": "log", "params": params});
+                        stream
+                            .write_all(&frame(notice.to_string().as_bytes()))
+                            .unwrap();
+                        json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+                    }
                 };
                 stream
                     .write_all(&frame(reply.to_string().as_bytes()))
@@ -551,4 +562,191 @@ fn something_that_is_not_a_launcher_is_reported_as_such() {
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
+}
+
+// ------------------------------------------------------------ the log
+//
+// Following is the one thing the launcher starts by itself: a subscribed
+// connection carries frames nobody asked for. What has to hold is that a
+// client tells those from its replies, keeps them, and can say what it
+// missed.
+
+#[test]
+fn a_batch_says_where_it_sits_and_what_was_missed() {
+    let batch = LogBatch::read(&json!({"first": 7, "last": 9, "held": 3,
+                                       "lines": ["a", "b", "c"]}))
+    .unwrap();
+    assert_eq!(batch.lines.len(), 3);
+    assert_eq!(batch.missed(6), 0);
+    // Four lines written while this reader was away, and gone from the
+    // launcher's own hold: 3, 4, 5 and 6.
+    assert_eq!(batch.missed(2), 4);
+    // A reader that has read nothing has missed nothing: whatever the
+    // launcher dropped before it attached was never its to read.
+    assert_eq!(batch.missed(0), 0);
+    // An empty batch names where the next line will be, so a keepalive
+    // moves nobody's position.
+    let beat = LogBatch::read(&json!({"first": 10, "last": 9, "lines": []})).unwrap();
+    assert!(beat.lines.is_empty() && beat.missed(9) == 0);
+    assert!(beat.end.is_none());
+    // The launcher ends a subscription itself when a newer follower takes
+    // its place, and says so in a last batch.
+    let last = LogBatch::read(&json!({"first": 10, "last": 9, "lines": [],
+                                      "end": "displaced by a newer follower"}))
+    .unwrap();
+    assert_eq!(last.end.as_deref(), Some("displaced by a newer follower"));
+    assert_eq!(vectors()["log"]["end_field"], "end");
+    assert!(LogBatch::read(&json!({"first": 1})).is_err());
+    assert!(LogBatch::read(&json!("nothing")).is_err());
+}
+
+#[test]
+fn subscribing_asks_for_the_log_and_reads_what_arrives_unasked() {
+    let (port, done) = server(vec![vec![
+        Step::Result(json!({"first": 1, "last": 2, "held": 2, "lines": ["one", "two"]})),
+        // A line arrives before the reply to the ping that was sent next.
+        Step::LogThenResult(
+            json!({"first": 3, "last": 3, "held": 3, "lines": ["three"]}),
+            json!({"seq": 4}),
+        ),
+    ]]);
+    let mut c = client(port);
+    let opening = c.subscribe_logs(None, None).unwrap();
+    assert_eq!(opening.lines, vec!["one", "two"]);
+
+    // The ordinary call still gets its own answer, not the log line.
+    assert_eq!(c.ping().unwrap()["seq"], 4);
+    // And the line is not lost: it was put aside and comes back here.
+    let pushed = c.next_log(Duration::from_millis(50)).unwrap().unwrap();
+    assert_eq!(pushed.lines, vec!["three"]);
+    assert_eq!(pushed.missed(opening.last), 0);
+
+    drop(c);
+    let seen = done.join().unwrap();
+    let first: Value = serde_json::from_slice(&seen[0]).unwrap();
+    let methods = &vectors()["log"]["methods"];
+    assert_eq!(
+        first,
+        json!({"jsonrpc": "2.0", "id": 1, "method": methods["subscribe"],
+               "params": {"from": null}})
+    );
+}
+
+#[test]
+fn the_shared_vectors_name_what_following_sends_and_accepts() {
+    // Two clients, one protocol: the method names and the shape of a batch
+    // are fixed in the vectors file both are held to.
+    let v = vectors();
+    let methods = &v["log"]["methods"];
+    assert_eq!(methods["tail"], "log.tail");
+    assert_eq!(methods["subscribe"], "log.subscribe");
+    assert_eq!(methods["unsubscribe"], "log.unsubscribe");
+    assert_eq!(v["log"]["notification_method"], "log");
+    let batch = LogBatch::read(&json!({"first": 1, "last": 1, "held": 1, "lines": ["x"]})).unwrap();
+    for field in strings(&v["log"]["batch_fields"]) {
+        // Every field the vectors name is one this client reads.
+        match field.as_str() {
+            "first" => assert_eq!(batch.first, 1),
+            "last" => assert_eq!(batch.last, 1),
+            "held" => assert_eq!(batch.held, 1),
+            "lines" => assert_eq!(batch.lines, vec!["x"]),
+            other => panic!("the vectors name a batch field this client ignores: {other}"),
+        }
+    }
+}
+
+#[test]
+fn a_silent_launcher_is_not_an_error_and_a_gone_one_is() {
+    // Nothing on the wire: following waits, then says so without closing.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut opener = [0u8; 10];
+        stream.read_exact(&mut opener).unwrap();
+        // Hold the connection open, saying nothing, then close it.
+        thread::sleep(Duration::from_millis(120));
+        drop(stream);
+    });
+    let mut c = client(port);
+    c.connect().unwrap();
+    assert_eq!(c.next_log(Duration::from_millis(30)).unwrap(), None);
+    // The connection is still the same one: a quiet launcher is not a lost
+    // one, and nothing was re-sent.
+    let gone = loop {
+        match c.next_log(Duration::from_millis(60)) {
+            Ok(None) => continue,
+            other => break other,
+        }
+    };
+    assert!(
+        matches!(&gone, Err(Error::Transport { message, .. }) if message.contains("closed by peer")),
+        "{gone:?}"
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn a_reply_nobody_asked_for_ends_the_following() {
+    let (port, done) = server(vec![vec![Step::Result(
+        json!({"first": 1, "last": 1, "held": 1, "lines": ["only"]}),
+    )]]);
+    let mut c = client(port);
+    c.subscribe_logs(Some(0), None).unwrap();
+    // The scripted server answers nothing further and closes; a client that
+    // is following reports that rather than waiting for a frame that the
+    // protocol says will not come.
+    assert!(c.next_log(Duration::from_millis(200)).is_err());
+    done.join().unwrap();
+}
+
+#[test]
+fn every_pushed_batch_is_answered_with_a_heartbeat() {
+    // The launcher finds a follower that has gone by what it no longer
+    // sends, so a follower that IS there has to say so: one empty frame for
+    // every batch it reads, and nothing else.
+    assert_eq!(
+        unhex(vectors()["heartbeat_frame_hex"].as_str().unwrap()),
+        HEARTBEAT
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut opener = [0u8; 10];
+        stream.read_exact(&mut opener).unwrap();
+        let request: Value = serde_json::from_slice(&read_frame(&mut stream).unwrap()).unwrap();
+        let reply = json!({"jsonrpc": "2.0", "id": request["id"],
+                           "result": {"first": 1, "last": 0, "held": 0, "lines": [],
+                                      "keepalive": 2}});
+        stream
+            .write_all(&frame(reply.to_string().as_bytes()))
+            .unwrap();
+        let mut answers = Vec::new();
+        for number in 1..=2 {
+            let notice = json!({"jsonrpc": "2.0", "method": "log",
+                                "params": {"first": number, "last": number, "held": 1,
+                                           "lines": ["x"]}});
+            stream
+                .write_all(&frame(notice.to_string().as_bytes()))
+                .unwrap();
+            // What comes back for it: exactly one frame, and it is empty.
+            answers.push(read_frame(&mut stream).unwrap());
+        }
+        (request, answers)
+    });
+    let mut c = client(port);
+    let opening = c.subscribe_logs(Some(7), Some(2.0)).unwrap();
+    assert_eq!(opening.keepalive, Some(2.0));
+    assert_eq!(
+        c.next_log(Duration::from_secs(2)).unwrap().unwrap().first,
+        1
+    );
+    assert_eq!(
+        c.next_log(Duration::from_secs(2)).unwrap().unwrap().first,
+        2
+    );
+    let (request, answers) = server.join().unwrap();
+    assert_eq!(request["params"], json!({"from": 7, "keepalive": 2.0}));
+    assert_eq!(answers, vec![Vec::<u8>::new(), Vec::<u8>::new()]);
 }

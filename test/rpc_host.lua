@@ -470,9 +470,15 @@ return function(T, H)
         ---@return string
         local function slurp(path) local f = assert(io.open(path)); local s = f:read("*a"); f:close(); return s end
         local rpc = slurp("src/lua/launcher/rpc.lua")
+        -- Named as a require, not as a mention: the engine serves the log to
+        -- followers and says so in its comments, but it must not be able to
+        -- WRITE one. It takes the lines through an injected log_source and
+        -- loads no logging module of its own.
         T.check("the RPC engine never writes the save or logs per request",
-                not rpc:find("launcher%.log") and not rpc:find("%.append%(")
+                not rpc:find('require%("launcher%.log') and not rpc:find("%.append%(")
                 and not rpc:find("%.write%(") and not rpc:find("filesystem"))
+        T.check("and reads the log only through what it was given",
+                rpc:find("self%.log_source") ~= nil)
         local worker = slurp("src/lua/launcher/rpc_worker.lua")
         T.check("the RPC worker server is built with no per-request event sink",
                 not worker:find("on_event") and not worker:find("on_stage"))
