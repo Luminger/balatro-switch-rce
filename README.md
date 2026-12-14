@@ -283,9 +283,9 @@ target save, and every file is read back and compared after writing.
 
 Both work against every release. `loverce` brings the console side with it
 and loads it into the running launcher, so that launcher needs nothing of
-its own; and for these two commands it also speaks the earlier protocol of
-releases v1.0.0 and v1.1.0. Everything else assumes the current protocol,
-so such a launcher is updated first. This has run on hardware (OLED, Balatro
+its own; and for these two commands and `status` it also speaks the earlier
+protocol of releases v1.0.0 and v1.1.0. Everything else assumes the current
+protocol, so such a launcher is updated first. This has run on hardware (OLED, Balatro
 1.0.1o): from the published v1.0.0 and v1.1.0 archives and from two later
 builds, into an empty save and into saves holding an older build, with what
 landed compared against the archive independently of the launcher.

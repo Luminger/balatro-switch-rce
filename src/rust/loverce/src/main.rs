@@ -56,14 +56,15 @@ pub struct Connection {
 
 impl Connection {
     /// A client for the current protocol that waits at least `seconds` for
-    /// each reply. This is what every command uses except the two that
-    /// update a console.
+    /// each reply. This is what a command uses unless it has to recognise
+    /// an older launcher.
     pub fn client(&self, seconds: f64) -> Client {
         Client::new(self.host.clone(), self.port, self.wait(seconds))
     }
 
-    /// For updating a console, which may be running a release from before
-    /// the current protocol: find out which one it speaks first.
+    /// For finding out what is running and for updating it, where the
+    /// launcher may be a release from before the current protocol: find out
+    /// which one it speaks first.
     pub fn session(&self, seconds: f64) -> Result<Session, Failure> {
         Ok(Session::open(&self.host, self.port, self.wait(seconds))?)
     }
@@ -154,8 +155,8 @@ fn main() -> ExitCode {
             // sender closes, so to this protocol it simply never answers.
             if error.to_string().starts_with("no reply within") {
                 eprintln!(
-                    "if this launcher is release v1.0.0 or v1.1.0, only `loverce slots` and \
-                     `loverce install` reach it: update it first"
+                    "if this launcher is release v1.0.0 or v1.1.0 (`loverce status` tells), \
+                     update it first with `loverce slots` and `loverce install`"
                 );
             }
             ExitCode::from(2)
