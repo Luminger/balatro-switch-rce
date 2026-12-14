@@ -14,7 +14,7 @@ import sys
 
 from PIL import Image
 
-from emulator_test import TestFailure, load_profile, run_case
+from emulator_test import TestFailure, has_launcher_separator, load_profile, run_case
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = ROOT / "docs" / "screenshot.png"
@@ -32,13 +32,8 @@ def guest_frame(image: Image.Image) -> Image.Image:
     width, height = image.size
     if width < 1280 or width * 9 != height * 16:
         raise TestFailure(f"{width}x{height} is not a 16:9 guest framebuffer")
-    # The launcher's magenta separator closes its status bar across the
-    # whole frame, near the top.
-    for y in range(8, height // 6):
-        magenta = sum(1 for x in range(width)
-                      if (lambda p: p[0] > 170 and p[1] < 90 and p[2] > 80)(image.getpixel((x, y))))
-        if magenta >= width * 0.98:
-            return image
+    if has_launcher_separator(image):
+        return image
     raise TestFailure("launcher status separator absent; refuse to publish unknown pixels")
 
 

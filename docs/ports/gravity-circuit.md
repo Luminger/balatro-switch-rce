@@ -74,6 +74,17 @@ focus-triggered rebind. The Japanese cartridge's control metadata declares a
 payload and `.Gravity Circuit` save prefix. Emulator success is not a
 hardware verification of the Japanese-edition launcher.
 
+The Japanese cartridge (v1.0.8) has since run the shared launcher on a
+Switch OLED: image identity, every native probe including the frame backend
+and raw-SVC threads, a missing module as an ordinary error, worker-hosted
+RPC and FTP, the pushed log with the main thread held up, the `loverce`
+gate, and the play-the-game stick (either stick held down gives the title
+to the game; nothing held, or buttons held, gives the launcher).
+
+The small journal matters to anything that writes this save from outside
+the title: the whole payload written in one uncommitted pass overflows it
+and is rolled back. Committing every few files works.
+
 ## Open items
 
 - **There is no direct GC `frame_call4` gadget.** The candidate in
@@ -87,13 +98,13 @@ hardware verification of the Japanese-edition launcher.
   `frames` probe **only reports profile-driven construction**; it does
   not spawn a native frame thread. The separate, mandatory `threads` probe
   does: it spawns raw-SVC kernel threads that execute those frames with no
-  interpreter, and both editions passed it in the patched emulator. **OLED
-  native-thread runs remain open.** The shared SDK code and mount list have
+  interpreter, and both editions passed it in the patched emulator. The
+  Japanese cartridge also passed it on an OLED; **the Western edition has
+  not been run there.** The shared SDK code and mount list have
   separately been verified in a live Gravity Circuit 1.2.1 process.
 - **The Western 1.2.1 eShop update was not available for a local emulator rerun.**
   Its exact-image profile and the porter's live observations remain the
-  evidence for that patch. The physical cartridge was tested in the
-  emulator, not yet with the shared launcher on the OLED itself.
+  evidence for that patch.
 
 ## Build
 

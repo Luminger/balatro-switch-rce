@@ -47,6 +47,29 @@ class ScreenshotTests(unittest.TestCase):
         with self.assertRaisesRegex(screenshot.TestFailure, "separator absent"):
             screenshot.guest_frame(padded)
 
+    def test_a_passthrough_frame_is_told_from_the_launcher_and_from_nothing(self):
+        # What the passthrough check asks of the frame on screen: it must not
+        # be the launcher's console, and something must be drawn on it.
+        import emulator_test
+        launcher = self.launcher_frame()
+        self.assertTrue(emulator_test.has_launcher_separator(launcher))
+        blank = Image.new("RGB", (1920, 1080), (0, 0, 0))
+        self.assertFalse(emulator_test.has_launcher_separator(blank))
+        self.assertEqual(emulator_test.drawn_fraction(blank), 0.0)
+        # A menu on a black background: a title bar and a few lines of text.
+        menu = blank.copy()
+        draw = ImageDraw.Draw(menu)
+        draw.rectangle((660, 300, 1260, 360), fill=(200, 60, 90))
+        draw.rectangle((880, 480, 1040, 580), fill=(240, 240, 240))
+        self.assertFalse(emulator_test.has_launcher_separator(menu))
+        self.assertGreater(emulator_test.drawn_fraction(menu), 0.005)
+        # A magenta object in a game is not the launcher's separator: that
+        # one runs the whole width of the frame.
+        game = Image.new("RGB", (1920, 1080), (20, 60, 120))
+        ImageDraw.Draw(game).rectangle((200, 60, 1500, 64), fill=(237, 51, 173))
+        self.assertFalse(emulator_test.has_launcher_separator(game))
+        self.assertGreater(emulator_test.drawn_fraction(game), 0.0)
+
     def test_blank_or_wrong_window_cannot_be_published(self):
         with self.assertRaises(screenshot.TestFailure):
             screenshot.guest_frame(Image.new("RGB", (1280, 720)))

@@ -77,10 +77,11 @@ SDK table merely because most offsets happen to coincide.
 
 ## Open items
 
-- **`conf.lua` shadowing is unverified here.** The port shadowed only
-  `main.lua` and created a window at a guessed 1280x720. The shared
-  launcher ships both entry points and requests window 0x0, which is what
-  makes LÖVE use the console's native resolution.
+- **`conf.lua` shadowing is unverified here, and no longer matters.** The
+  save's `conf.lua` only runs the game's own, so the title starts with
+  Arco's configuration whether it reads the save's file or the game's. The
+  shared `main.lua` opens a native-size window when that configuration
+  left none.
 - **The unified worker path still needs a hardware pass on this profile.**
   The image-specific timer, sleep and synchronization entries are now
   recorded from the matching NSOs. The v0 and v1.1.0 builds each passed

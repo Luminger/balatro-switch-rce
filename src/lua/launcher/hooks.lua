@@ -2,11 +2,11 @@
 --
 -- Two facts drive the design:
 --
--- 1. We run BEFORE the app assigns its callbacks (conf.lua is loaded before
---    main.lua), so there is nothing to wrap yet. A metatable on the `love`
---    table catches the assignments when they happen - which is also what
---    makes this work unchanged whether the host is our standalone main.lua
---    or the game's.
+-- 1. Callbacks are assigned at different times. The launcher starts from
+--    love.load, after its main.lua has assigned its own, so those are
+--    wrapped in place; anything assigned later is caught by a metatable on
+--    the `love` table when it happens, and verify() re-wraps what was
+--    overwritten.
 -- 2. The stock love.threaderror, read out of this build's embedded
 --    callbacks.lua, is:
 --        function love.threaderror(t, err) error("Thread error ...", 0) end

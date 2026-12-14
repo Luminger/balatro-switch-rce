@@ -207,15 +207,36 @@ log, and verifies that both RPC and FTP come back. `--stress-io` raises the
 FTP transfer to 128 KiB. These are opt-in so the default still exercises
 multiple SDK data chunks without repeatedly spending time on stress volume.
 
-`--passthrough [CHORD]` (default `zl`; e.g. `zr` or `zl+zr`) proves the
-game escape hatch end to end. It stages the launcher as usual, then relaunches
-holding the chord: the clone's keyboard player is enabled, the window is
-given input focus and `xdotool` holds the mapped keys (ZL is `Q`, ZR is `O`
-in the template) through boot. The run passes only if the game reaches its
-own `baseline_ready_pattern` with the launcher installed **and** the launcher
-RPC never answers - i.e. the game, not the launcher, took the title. A normal
-run (no chord) is the negative control: the launcher serves. `xdotool` comes
-from the `.#emulator` shell.
+`--passthrough [CHORD]` (default `ls_down`; e.g. `rs_down` or
+`ls_down+rs_down`) checks that a chord at boot gives the title to the game.
+It stages the launcher as usual, then launches with the chord held: the
+clone's keyboard player is enabled, the window is given input focus and
+`xdotool` holds the mapped keys (left stick down is `S`, right stick down is
+`K` in the template) through boot. A button (`zl`) is the negative control:
+the launcher's chords are stick directions only, so that run must fail, and
+does. The run passes only on what each side leaves behind:
+
+- the launcher's RPC port stays shut for 45 s (it serves about ten seconds
+  after the title loads), and the emulator never sees it bound;
+- no launcher log or phase file appears in any save slot - the launcher
+  writes both on every boot, and a hand-over that failed writes why;
+- the guest framebuffer, captured by the emulator, is neither the
+  launcher's console nor blank. It is kept in the private run directory for
+  review. Files the game changed in its save are recorded when it changes
+  any; not every game does at startup.
+
+An earlier version of this check watched the RPC port for eight seconds
+after a readiness line that the launcher prints too. It passed while the
+launcher was still starting, and the feature it vouched for had never
+worked: `love.filesystem.mount` refuses the game's source, so the game's
+`main.lua` was never reached. A normal run (no chord) is the negative
+control: the launcher serves. `xdotool` comes from the `.#emulator` shell.
+
+The emulator reports any held key to the title from the first frame. A
+console does not: there a *button* that is down when the title starts stays
+unreported until it is released, and only a held stick comes through. That
+is why chords are stick directions and nothing else, and it cannot be seen
+here: the emulator would report a held button just as readily.
 `--deep-account` separately exercises account session reuse, profile open,
 nickname and save-space queries **after** the network checks. Two separate
 faults were isolated:

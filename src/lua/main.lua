@@ -1,7 +1,7 @@
--- Savedata copy of the cart's main.lua, which SHADOWS it - so Balatro never
--- runs: no require of game/globals, no G, no asset load, no sound/save
--- manager threads. What remains is LÖVE 11.4 + LuaJIT + ffi on the console,
--- booting in about a second.
+-- Savedata copy of the game's main.lua, which SHADOWS it - so the game
+-- never runs: none of its modules, no asset load, no sound or save threads.
+-- What remains is LÖVE + LuaJIT + ffi on the console, booting in about a
+-- second. This is the launcher's one entry point, on every title.
 --
 -- Still the same process and NPDM: same granted services, savedata-only
 -- filesystem, no SD on retail. A Lua shell inside that sandbox, not an
@@ -13,12 +13,33 @@
 -- started its FTP listener, modules can instead be replaced in-place.
 -- Everything here is pcall'd.
 
--- Some titles' romfs conf.lua runs before save data is mounted, so their
--- `t.window = false` cannot be shadowed by our savedata conf.lua and LÖVE
--- never opens a window. The condition is "no window by the time we boot",
--- not any particular title: if one is already open (our conf.lua ran and
--- requested 0x0) leave it; otherwise open one at the console's native
--- resolution. This keys on the actual window state, never on the title.
+-- FIRST, BEFORE ANYTHING OF THE LAUNCHER EXISTS: is the game wanted
+-- instead? Hold a configured chord (either stick down, by default) while
+-- the title starts and this file hands over to the game's own main.lua and
+-- is done.
+-- LÖVE then goes on to the game's love.run as if this file had never been
+-- here: nothing below is defined, nothing of the launcher is loaded but
+-- the module that made the decision.
+do
+    local found, passthrough = pcall(require, "launcher.passthrough")
+    if found then
+        local asked, game_main, why = pcall(passthrough.at_boot, love, io)
+        if asked and game_main then return game_main(...) end
+        if not asked or why then
+            -- Asked for and not there, or chords that cannot be held: say
+            -- so, and be the launcher.
+            pcall(love.filesystem.append, "launcher_log.txt",
+                  "[main] not handing over to the game: "
+                  .. tostring(asked and why or game_main) .. "; starting the launcher\n")
+        end
+    end
+end
+
+-- Some games' conf.lua asks for no window (`t.window = false`) and opens
+-- one itself later, in code that does not run here. The condition is "no
+-- window by the time we boot", not any particular title: if one is already
+-- open leave it; otherwise open one at the console's native resolution.
+-- This keys on the actual window state, never on the title.
 if arg == nil then arg = {} end
 
 ---@return nil
@@ -40,28 +61,10 @@ local function ensure_window()
     pcall(window.setTitle, "LOVE 2D Switch RCE")
 end
 
--- love.run below calls this with the parsed argv; it is forwarded to the
--- game's own love.load when a passthrough chord is held, and otherwise
--- unused.
----@param args table? the parsed command-line arguments
+-- love.run below calls this. The launcher starts here and nowhere else.
 ---@return nil
-function love.load(args)
+function love.load()
     ensure_window()
-    -- Hold a configured chord (ZL or ZR by default) to play the game
-    -- instead of the launcher. If the game cannot be started, carry on and
-    -- boot the launcher as usual.
-    local ok_pt, passthrough = pcall(require, "launcher.passthrough")
-    if ok_pt and love.joystick and love.joystick.getJoysticks then
-        local held = pcall(love.joystick.getJoysticks) and passthrough.held(love.joystick.getJoysticks())
-        if held then
-            local ran, why = passthrough.run_game(love, args)
-            if ran then return end
-            pcall(love.filesystem.append, "launcher_log.txt",
-                  "[main] game passthrough requested but the game would not start: "
-                  .. tostring(why) .. "; booting the launcher\n")
-        end
-    end
-    -- conf.lua normally booted the launcher already; reuse it if so.
     local ok, mod = pcall(require, "launcher.app")
     if ok then
         mod.boot()

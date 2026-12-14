@@ -57,8 +57,10 @@ executable is a LÖVE runtime that loads `conf.lua` and `main.lua` from
 romfs. LÖVE's `love.filesystem` mounts the **savedata ahead of romfs**, so
 identically-named files in savedata shadow their romfs counterparts. A
 save that carries `.lovegame/conf.lua`, `.lovegame/main.lua` and
-`.lovegame/launcher/*.lua` therefore replaces the game's own entry points: the
-title boots straight into a standalone launcher instead of Balatro. The
+`.lovegame/launcher/*.lua` therefore replaces the game's own `main.lua`: the
+title boots straight into a standalone launcher instead of Balatro. (The
+save's `conf.lua` only runs the game's own, so the title starts with the
+configuration its game wrote.) The
 save is written with an ordinary save manager (JKSV) on a hacked console,
 or on Switch 2 it simply arrives with the official transfer, which moves
 the save verbatim.
@@ -77,11 +79,19 @@ the save verbatim.
   and socket rebind recovery after sleep/wake. Save logging is a switch
   (`log.set_file_logging(false)`) for heap-sensitive work; the console is
   unaffected.
-- **Play the game instead**: hold **ZL or ZR** while the title starts and
-  the launcher steps aside and runs the game normally. The chord is
-  configurable in `src/lua/launcher/passthrough.lua` (`M.CHORDS`) - single
-  buttons or combinations such as ZL+ZR. If the game cannot be started the
-  launcher just comes up as usual.
+- **Play the game instead**: **hold either stick down** while the title
+  starts and the launcher hands the title to the game before anything of
+  the launcher exists: the game runs from its own `main.lua`, in its own
+  main loop. It is checked once, as the title starts: nothing waits and
+  nothing is shown. A stick and not a button, because a title cannot see a
+  button that was already down when it started - the system withholds it
+  until it is released (measured on an OLED, down to the SDK's own
+  `nn::hid::GetNpadState`), while a held stick is reported at once.
+  Atmosphère's own hold-a-button overrides read the pads as a system
+  module, which a title cannot. The chords are configurable in
+  `src/lua/launcher/passthrough.lua` (`M.CHORDS`): any direction of either
+  stick, alone or combined. Buttons are not offered. If the game cannot be
+  started the launcher comes up as usual and its log says why.
 - **Native calls with the full AArch64 ABI**: `love.ffi.declare` turns any
   address in the title's process into an ordinary Lua function, with up to
   eight integer/pointer and eight float/double arguments and a
@@ -118,7 +128,7 @@ for the quirks is in
 | ---------------------------- | ------------------------ | ------------------------------------------ | -------------------------------------------- |
 | Balatro                      | `balatro`                | `0100CD801CE5E000` (1.0.1f, 1.0.1o)        | Switch 1 and Switch 2 compatibility mode    |
 | Gravity Circuit (Western)    | `gravity-circuit`        | `01008D9019128000` (v0, v655360)           | Switch 1 unified port (1.2.1 live)          |
-| Gravity Circuit (Japan)      | `gravity-circuit-japan`  | `010030F01AF7E000` (1.0.8)                 | 1.0.8 cartridge owned; emulator-tested      |
+| Gravity Circuit (Japan)      | `gravity-circuit-japan`  | `010030F01AF7E000` (1.0.8)                 | 1.0.8 cartridge on a Switch OLED            |
 | Arco                         | `arco`                   | `0100E6601ACB6000` / `...6800` (v0, v1.1.0, v1.2.0*) | Switch 1 unified; Switch 2 on earlier port |
 
 Titles are declared in [`build/games.py`](build/games.py) and images in
@@ -144,13 +154,13 @@ launcher, so the ports now run the same code as Balatro rather than a copy
 of an earlier revision of it. Per-image notes are in
 [`docs/ports/`](docs/ports/).
 
-The renderer and launcher are shared, while window startup remains title
-specific. Balatro uses the shared `conf.lua` to request native resolution;
-Arco ships it too, but its shadowing still needs an independent check.
-Gravity Circuit loads its romfs `conf.lua` before savedata is
-mounted; that config disables the window and cannot be shadowed. Its shared
-`main.lua` therefore repairs the nil argument table and opens the known-good
-native-size window (`setMode(0, 0)`) before starting the same console renderer.
+The renderer and launcher are shared, and so is how they start: from
+`main.lua`, on every title. Each title starts with its own game's
+`conf.lua` - the save's `conf.lua` does nothing but run it, and a title
+that reads `conf.lua` before its save is mounted reads the game's directly.
+Where that configuration asks for no window (Gravity Circuit's does), the
+shared `main.lua` repairs the nil argument table and opens a native-size
+window (`setMode(0, 0)`) before starting the same console renderer.
 
 The ports rode an earlier revision of the native-call chain. They now get
 the current one, including worker threads, shared-memory transport and the
@@ -196,10 +206,11 @@ The opt-in, private-profile emulator integration runner is described in
 title before testing the launcher. Both Balatro images, Arco v0 and v1.1.0,
 and the Western v0 and Japanese 1.0.8 Gravity Circuit images passed
 worker-hosted RPC/FTP, account-survey, stress and rebind checks in a patched
-Ryujinx-derived emulator (`build/ryubing-closed-session.patch`). A
-shared-launcher **hardware** check on the Japanese cartridge remains
-outstanding, and the Western 1.2.1 and Arco 1.2.0 updates were not locally
-rerun (*Arco v1.2.0 remains the porter's image claim*). Emulator observations
+Ryujinx-derived emulator (`build/ryubing-closed-session.patch`). The
+Japanese 1.0.8 cartridge has also run the shared launcher on a Switch OLED:
+the native probes including raw-SVC threads, RPC, FTP, the pushed log and
+the play-the-game stick. The Western 1.2.1 and Arco 1.2.0 updates were not
+locally rerun (*Arco v1.2.0 remains the porter's image claim*). Emulator observations
 are not hardware verification; no copyrighted title content, keys or firmware
 are shipped.
 

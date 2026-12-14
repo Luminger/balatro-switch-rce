@@ -167,10 +167,15 @@ class ProfileTests(unittest.TestCase):
             (root / "Config.json").write_text(json.dumps({
                 "enable_keyboard": False, "disable_input_when_out_of_focus": True,
                 "input_config": [{"backend": "WindowKeyboard",
+                                  "left_joycon_stick": {"stick_down": "S"},
+                                  "right_joycon_stick": {"stick_down": "K"},
                                   "left_joycon": {"button_zl": "Q"},
                                   "right_joycon": {"button_zr": "O"}}]}))
             keys = runner.enable_keyboard_player(root, ["zl"])
             self.assertEqual(keys, ["q"])
+            # The launcher's default chords are stick directions.
+            self.assertEqual(runner.enable_keyboard_player(root, ["ls_down"]), ["s"])
+            self.assertEqual(runner.enable_keyboard_player(root, ["rs_down"]), ["k"])
             self.assertEqual(runner.enable_keyboard_player(root, ["zl", "zr"]), ["q", "o"])
             # The clone is reconfigured so the keyboard player is active.
             cfg = json.loads((root / "Config.json").read_text())

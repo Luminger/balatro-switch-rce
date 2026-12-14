@@ -7,8 +7,9 @@ its save identity, Nintendo application id and which source files ship.
 
 For Balatro the install flow is:
 
-    .lovegame/conf.lua          shadows the cart's conf.lua -> requires launcher.app
-    .lovegame/main.lua          shadows the cart's main.lua -> Balatro skipped
+    .lovegame/conf.lua          shadows the cart's conf.lua -> runs the cart's own
+    .lovegame/main.lua          shadows the cart's main.lua -> the launcher, or the
+                                game when a stick is held as the title starts
     .lovegame/launcher/*.lua          guarded native-call layer (no automatic SDK calls)
 
 That works because love.filesystem resolves savedata ahead of the romfs game

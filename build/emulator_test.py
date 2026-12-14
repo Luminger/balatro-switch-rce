@@ -165,6 +165,45 @@ def load_profile(filename: Path) -> dict:
     return data
 
 
+# How long a passthrough boot is watched for the launcher. The launcher
+# serves about ten seconds after the title loads; this is several times that.
+PASSTHROUGH_WATCH_SECONDS = 45
+
+
+def has_launcher_separator(image) -> bool:
+    """Is this guest frame the launcher's console?
+
+    The launcher's magenta separator closes its status bar across the whole
+    frame, near the top. Nothing a game draws does that.
+    """
+    image = image.convert("RGB")
+    width, height = image.size
+    for y in range(8, height // 6):
+        magenta = sum(1 for x in range(width)
+                      if (lambda p: p[0] > 170 and p[1] < 90 and p[2] > 80)(image.getpixel((x, y))))
+        if magenta >= width * 0.98:
+            return True
+    return False
+
+
+def drawn_fraction(image) -> float:
+    """How much of a frame is something other than its most common colour.
+
+    A title that draws nothing presents one colour. A menu on a black
+    background is a few percent; a blank frame is none.
+    """
+    small = image.convert("RGB").resize((320, 180))
+    colours = small.getcolors(320 * 180) or []
+    background = max((count for count, _ in colours), default=320 * 180)
+    return 1.0 - background / (320 * 180)
+
+
+def save_files(slot: Path) -> dict[str, str]:
+    """Every file under a save slot, relative to it, with a digest of its contents."""
+    return {str(path.relative_to(slot)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in slot.rglob("*") if path.is_file()}
+
+
 def stage_archive(archive: Path, target: Path, identity: str) -> dict[str, bytes]:
     """Copy only the built save payload, excluding JKSV metadata and directories."""
     if not target.is_dir():
@@ -1118,8 +1157,16 @@ def capture_screenshot(process: subprocess.Popen, root: Path) -> Path:
     return output
 
 
-# Chord names to the clone Config.json keyboard mapping that holds them.
+# Chord names to the clone Config.json keyboard mapping that holds them. The
+# launcher's chords are stick directions. The buttons are here as the
+# negative control: held at boot, they must NOT give the title to the game.
 CHORD_KEY_PATH = {
+    "ls_down": ("left_joycon_stick", "stick_down"), "ls_up": ("left_joycon_stick", "stick_up"),
+    "ls_left": ("left_joycon_stick", "stick_left"),
+    "ls_right": ("left_joycon_stick", "stick_right"),
+    "rs_down": ("right_joycon_stick", "stick_down"), "rs_up": ("right_joycon_stick", "stick_up"),
+    "rs_left": ("right_joycon_stick", "stick_left"),
+    "rs_right": ("right_joycon_stick", "stick_right"),
     "zl": ("left_joycon", "button_zl"), "zr": ("right_joycon", "button_zr"),
     "l": ("left_joycon", "button_l"), "r": ("right_joycon", "button_r"),
     "a": ("right_joycon", "button_a"), "b": ("right_joycon", "button_b"),
@@ -1340,9 +1387,13 @@ def run_case(data: dict, label: str, timeout: int = 150,
         mark("save_slot_staging")
         if passthrough is not None:
             # The launcher is installed, but a chord is held at boot: the
-            # game must run (reach its OWN readiness event) and the launcher
-            # must NOT serve. This proves the escape hatch end to end.
+            # game must run and the launcher must not. What proves it is
+            # what each of them leaves behind, not how long something took:
+            # an earlier version of this check watched the RPC port for
+            # eight seconds and passed while the launcher was still booting.
             keys = enable_keyboard_player(root, passthrough)
+            slots = [within(root, relative) for relative in case["save_relatives"]]
+            before = {slot: save_files(slot) for slot in slots}
             with log.open("wb") as output, ChordHolder(keys) as holder:
                 process = subprocess.Popen([str(data["executable"]), "--root-data-dir",
                                             str(root), str(case["image"])], stdout=output,
@@ -1351,26 +1402,78 @@ def run_case(data: dict, label: str, timeout: int = 150,
                 deadline = time.monotonic() + timeout
                 wait_for_log(process, guest_log, game.app_id, case["title_label"],
                              deadline, fallback_log=log)
-                # The game's own readiness event, the same one the vanilla
-                # control used: reaching it with the launcher installed means
-                # the game, not the launcher, took the title.
                 wait_for_baseline_ready(process, guest_log, log,
                                         case["baseline_ready_pattern"], deadline)
                 if not holder.held:
                     raise TestFailure("could not hold the passthrough chord on the emulator window")
-                verdict["checks"].append(
-                    "held " + "+".join(passthrough) + "; game reached its readiness event")
-                # And the launcher must be absent: a short RPC probe that
-                # MUST fail, or the takeover was not actually skipped.
-                until = time.monotonic() + 8
+                # The launcher serves within about ten seconds of the title
+                # loading, in every recorded run. Watch for several times
+                # that; the port must stay shut the whole time.
+                until = time.monotonic() + PASSTHROUGH_WATCH_SECONDS
                 while time.monotonic() < until:
+                    if process.poll() is not None:
+                        raise TestFailure("the title died while the chord was held")
+                    answered = False
                     try:
                         with LauncherClient(case["rpc_host"], timeout=2) as rpc:
                             rpc.ping()
-                        raise TestFailure("launcher RPC answered; passthrough did NOT skip the takeover")
+                        answered = True
                     except (OSError, RpcTransportError, RpcError):
                         time.sleep(1)
-                verdict["checks"].append("launcher never served while the chord was held")
+                    if answered:
+                        raise TestFailure("the launcher's RPC answered: the chord did not "
+                                          "keep the launcher from starting")
+            verdict["checks"].append(
+                "held " + "+".join(passthrough) + f": the launcher's RPC stayed shut for "
+                f"{PASSTHROUGH_WATCH_SECONDS} s and the title kept running")
+            # The launcher writes its log and its phase file into the save
+            # on every boot, and a hand-over that failed writes why. Neither
+            # may be there. And the game leaves files of its own.
+            # What is on the screen, taken by the emulator from the guest's
+            # own framebuffer. It stays in the private run directory.
+            from PIL import Image  # only this check looks at pixels
+            with Image.open(capture_screenshot(process, root)) as frame:
+                is_launcher = has_launcher_separator(frame)
+                drawn = drawn_fraction(frame)
+            mark("emulator_screenshot_capture")
+            launcher_traces, game_files = [], []
+            for slot in slots:
+                after = save_files(slot)
+                for name in sorted(after):
+                    if before[slot].get(name) == after[name]:
+                        continue
+                    (launcher_traces if Path(name).name.startswith("launcher_")
+                     else game_files).append(name)
+            if launcher_traces:
+                detail = ""
+                for slot in slots:
+                    for trace in slot.rglob("launcher_log.txt"):
+                        detail = trace.read_text(errors="replace").strip().splitlines()[0][:200]
+                raise TestFailure(f"the launcher ran: it wrote {sorted(set(launcher_traces))}"
+                                  + (f"; its log begins: {detail}" if detail else ""))
+            emulator_text = (log.read_text(errors="replace")
+                             + (guest_log.read_text(errors="replace") if guest_log.exists() else ""))
+            if f"Tcp/{DEFAULT_PORT}" in emulator_text:
+                raise TestFailure("the emulator saw the launcher bind its RPC port")
+            verdict["checks"].append("the launcher left no trace: no log or phase file in the "
+                                     "save, no listening socket")
+            # With the launcher gone, the one thing left that can draw is
+            # the game. So: a frame that is not the launcher's console and
+            # is not blank.
+            if is_launcher:
+                raise TestFailure("the frame on screen is the launcher's console")
+            if drawn < 0.005:
+                raise TestFailure(f"the title is showing a blank frame ({drawn:.2%} of it drawn): "
+                                  "nothing shows the game ran")
+            verdict["checks"].append(
+                f"the title is drawing a frame that is not the launcher's ({drawn:.0%} of it "
+                "is not background); captured for manual review")
+            # Not every game writes to its save at startup; where one does,
+            # that is recorded too.
+            verdict["passthrough_game_files"] = sorted(set(game_files))
+            if game_files:
+                verdict["checks"].append(
+                    f"the game changed {len(set(game_files))} file(s) of its own in the save")
             mark("passthrough_game_takeover")
             verdict["status"] = "passed"
             return root
@@ -1499,9 +1602,10 @@ def main() -> int:
                         help="capture an untracked emulator screenshot for manual review")
     parser.add_argument("--account-control", action="store_true",
                         help="diagnose two identical acc:u0 count requests on fresh sessions")
-    parser.add_argument("--passthrough", nargs="?", const="zl", metavar="CHORD",
-                        help="hold a chord (default zl; e.g. zr or zl+zr) at boot and "
-                             "assert the game runs and the launcher does not")
+    parser.add_argument("--passthrough", nargs="?", const="ls_down", metavar="CHORD",
+                        help="hold a chord (default ls_down; e.g. rs_down or "
+                             "ls_down+rs_down) at boot and assert the game runs and the "
+                             "launcher does not")
     args = parser.parse_args()
     chord = None
     if args.passthrough is not None:

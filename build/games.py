@@ -30,9 +30,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # registry exists to avoid.
 SRC = ROOT / "src" / "lua"
 # The entry points a LÖVE title loads first. Both are shipped to every
-# title: conf.lua runs before main.lua and is where window 0x0 selects the
-# console's native resolution, and main.lua shadows the game's own so it
-# never runs.
+# title: main.lua shadows the game's own and is where the launcher starts
+# (or hands over to the game); conf.lua only runs the game's conf.lua, and
+# is shipped so that it replaces the one earlier builds put there.
 TOP_LEVEL = (("conf.lua", "conf.lua"), ("main.lua", "main.lua"))
 # (subdir-relative-to-SRC, suffixes to include). Assets are part of the
 # identity: see TRACKED in launcher/fingerprint.lua, which must enumerate
